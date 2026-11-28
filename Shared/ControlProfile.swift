@@ -949,7 +949,7 @@ enum EdgeScrollSensitivity {
 }
 
 struct ReceiverControlPreferences: Codable, Equatable {
-    static let schemaVersion = 26
+    static let schemaVersion = 27
 
     var version = schemaVersion
     var trayEnabled = true
@@ -1545,6 +1545,9 @@ struct ReceiverControlPreferencesRepository {
             value.version = 24
         }
         if value.version < 26 { value.version = 26 }
+        // 27: Auto-Pan (`autoPan`). Nothing to migrate (absent reads as On); the number lets
+        // an older build that saves keep it (`keepingNewerFields`).
+        if value.version < 27 { value.version = 27 }
         // Old Function Tray profiles predate `ShortcutItem.systemImage`.
         // Resolve current canonical metadata by ID without rewriting the
         // user's visibility, order, or group choices; a tray still at an

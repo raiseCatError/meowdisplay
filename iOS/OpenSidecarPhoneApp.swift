@@ -591,13 +591,13 @@ struct ReceiverScreen: View {
     private var whatsNewMustYield: Bool {
         let prompt = model.receiver.pairingPrompt
         return model.receiver.connected || prompt.pending != nil || prompt.confirmedLocally != nil
-            || model.receiver.pendingSessionApproval != nil
+            || model.receiver.pendingSessionApproval != nil || model.receiver.awaitingSenderApprovalName != nil
+            || requiredUpdate != nil || recommendedUpdate != nil
     }
 
     /// What's New may come up: Home with no session or demo, and nothing else asking for attention.
     private var whatsNewCanShow: Bool {
         route == .idle && !whatsNewMustYield && !showSettings && !showOnboarding && !showDataSuggestion
-            && requiredUpdate == nil && recommendedUpdate == nil
     }
 
     /// After a moment, so a Mac reconnecting at launch goes first.
@@ -1630,6 +1630,7 @@ struct ReceiverScreen: View {
         .onChange(of: route) { _ in presentWhatsNewSoon() }
         .onChange(of: showSettings) { _ in presentWhatsNewSoon() }
         .onChange(of: showOnboarding) { _ in presentWhatsNewSoon() }
+        .onChange(of: showDataSuggestion) { _ in presentWhatsNewSoon() }
         .onChange(of: whatsNewMustYield) { mustYield in
             if mustYield, showWhatsNew {
                 // Never in front of a session, a pairing or an invitation: it comes back on Home.
@@ -4031,6 +4032,7 @@ struct VideoLayerView: UIViewRepresentable {
             relativeHardwarePointerLocation = nil
             onHardwarePointer?(n)
             guard allowsInput, let n else { return }
+            endAutoPanEligibility()
             receiver?.sendPointerMove(x: n.x, y: n.y)
         }
 
@@ -4042,6 +4044,7 @@ struct VideoLayerView: UIViewRepresentable {
                 let windowTrackpad = videoEnabled && (n.map { workspacePaneKind?($0) == .trackpad } ?? false)
                 hardwareScrollOnTrackpad = windowTrackpad
                 if videoEnabled, let n, !windowTrackpad {
+                    endAutoPanEligibility()
                     receiver?.sendPointerMove(x: n.x, y: n.y)
                 }
             }
@@ -5543,12 +5546,13 @@ struct VideoLayerView: UIViewRepresentable {
             let moved = point != cursorNorm
             if moved { noteCursorMoved() }
             cursorNorm = point
+            // The view moves first (when it follows), so the pointer is laid out once, where it lands.
+            if moved { followCursorIfNeeded() }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             cursorLayer.isHidden = !videoEnabled || !cursorVisible || cursorLayer.contents == nil
             updateCursorLayout()
             CATransaction.commit()
-            if moved { followCursorIfNeeded() }
         }
 
         // MARK: Auto-Pan (Mirror, Extend)
@@ -5559,9 +5563,13 @@ struct VideoLayerView: UIViewRepresentable {
         /// finger or hardware pointer that already points where it wants to be.
         private var lastRelativePointerMove: CFTimeInterval = -.infinity
         /// Covers the reports still on their way after the fingers stop.
-        private static let autoPanFollowWindow: CFTimeInterval = 0.5
+        private static let autoPanFollowWindow: CFTimeInterval = 0.75
 
         func setAutoPanEnabled(_ enabled: Bool) { autoPanEnabled = enabled }
+
+        /// Absolute input (a finger, a pointer over the picture, a scroll that places the
+        /// pointer) puts the pointer where it points: nothing for the view to follow.
+        private func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
 
         /// Auto-Pan (`EdgeAutoPan`): keeps the drawn Mac pointer inside the screen's edges while
         /// this device moves it across a picture zoomed in by hand, as the Overview pane does.
@@ -5574,7 +5582,10 @@ struct VideoLayerView: UIViewRepresentable {
                   !manualViewportGestureActive, currentTransform.isValid else { return }
             let base = presentationBase()
             guard base.isValid else { return }
-            let visible = bounds.inset(by: safeAreaInsets)
+            var visible = bounds.inset(by: safeAreaInsets)
+            // Above the docked keyboard while it is open.
+            if let keyboard = keyboardVisibleRect { visible = visible.intersection(keyboard) }
+            guard !visible.isNull, !visible.isEmpty else { return }
             let content = EdgeAutoPan.boundingBox(of: currentTransform.displayedRect,
                                                   radians: currentTransform.rotationRadians)
             let cursor = currentTransform.viewPoint(forRemote: cursorNorm)
@@ -6477,6 +6488,7 @@ struct VideoLayerView: UIViewRepresentable {
             // M4 typing-focus anchor: the primary single-finger press is
             // the "meaningful primary interaction" (PRODUCT/FOCUS rules).
             noteAnchorIfOnDisplay(viewPoint: pendingDownPoint, normalized: CGPoint(x: p.x, y: p.y))
+            endAutoPanEligibility()
             receiver?.sendTouch(phase: "began", x: p.x, y: p.y)
         }
 
@@ -6644,6 +6656,7 @@ struct VideoLayerView: UIViewRepresentable {
             for command in commands {
                 switch command {
                 case .moveAbsolute(let x, let y):
+                    endAutoPanEligibility()
                     if videoEnabled { receiver.sendPointerMove(x: x, y: y) }
                 case .moveRelative(let dx, let dy):
                     lastRelativePointerMove = CACurrentMediaTime()

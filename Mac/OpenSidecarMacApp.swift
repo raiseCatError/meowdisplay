@@ -92,14 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // for the modes that need it to avoid stranding the user without a
         // menu-bar icon or Dock icon to bring the UI back.
         if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
-            MacSettingsWindow.show()
+            MacSettingsWindow.show(offeringWhatsNew: false)   // the check below offers it, once calm
         }
         // What's New after an update: only at a launch the person made, and not over a device
         // that connected straight away (then it waits for Settings).
         if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                if SenderController.shared.sessions.isEmpty { MacWhatsNew.showPendingIfAny() }
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny() }
         }
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()

@@ -21,10 +21,36 @@ enum MacWhatsNew {
                                                              usedBefore: usedBefore)
     }
 
-    /// The waiting notes, if there are any.
+    private static var yieldTimer: Timer?
+
+    /// Nothing that must not wait behind the notes: no device connected or asking (pairing,
+    /// a session or control request), and this Mac isn't being used as a display.
+    static var isCalm: Bool {
+        let c = SenderController.shared
+        return c.sessions.isEmpty && !c.receiverModeEnabled && c.pairingMessage == nil
+            && c.sessionApprovalPrompt.approvals.entries.isEmpty && c.inputControlPrompt.pending == nil
+    }
+
+    private static func stopYieldTimer() {
+        yieldTimer?.invalidate()
+        yieldTimer = nil
+    }
+
+    /// The waiting notes, if there are any and nothing else needs the person. Put away again
+    /// (still waiting, not seen) if something does while they are up.
     static func showPendingIfAny() {
-        guard let version = pending, let release = WhatsNewCatalog.release(version) else { return }
+        guard let version = pending, let release = WhatsNewCatalog.release(version), isCalm else { return }
         show(release, marksSeen: version)
+        yieldTimer?.invalidate()
+        yieldTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard let w = window, w.isVisible, pending != nil else { stopYieldTimer(); return }
+                if !isCalm {
+                    w.orderOut(nil)   // not closed: it comes back the next time Settings opens
+                    stopYieldTimer()
+                }
+            }
+        }
     }
 
     /// This release's notes (or the newest there are), from Settings.

@@ -1025,7 +1025,9 @@ final class WorkspaceModel: ObservableObject {
     /// The view the Mac shows in pane `id` after following the pointer (Auto-Pan), while this
     /// receiver still asks for the view it was moved from; nil otherwise.
     func followedZoom(_ id: String) -> WorkspacePaneZoom? {
-        guard let tile = layout.tiles[id], let f = tileState(id)?.followed, f.applies(to: tile) else { return nil }
+        // The same window as the state describes: another tab with the same view never takes it.
+        guard let tile = layout.tiles[id], let state = tileState(id), state.windowID == tile.source?.windowID,
+              let f = state.followed, f.applies(to: tile) else { return nil }
         return f.zoom
     }
 

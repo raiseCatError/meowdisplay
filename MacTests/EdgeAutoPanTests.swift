@@ -133,7 +133,7 @@ final class EdgeAutoPanTests: XCTestCase {
         XCTAssertEqual(target.point.x, 850, accuracy: 0.01, "the pointer reaches the part that was hidden")
         XCTAssertEqual(t.pointer.x * 2000, 880, accuracy: 0.01, "and stays on the band")
         let followed = t.takeFollowedTiles()
-        XCTAssertEqual(followed["a"]?.before.centerX, 0.5)
+        XCTAssertEqual(followed["a"]?.asked.centerX, 0.5)
         XCTAssertEqual(followed["a"]?.now.centerX ?? 0, 0.66, accuracy: 1e-9)
         XCTAssertEqual(t.assignment("a")?.zoom.centerX ?? 0, 0.66, accuracy: 1e-9)
         XCTAssertTrue(t.takeFollowedTiles().isEmpty, "taken once")
@@ -151,6 +151,42 @@ final class EdgeAutoPanTests: XCTestCase {
         t.autoPan = WorkspaceAutoPanWire(panes: false, overview: false, floats: true)
         _ = t.resolveRelative(dx: 100, dy: 0)
         XCTAssertGreaterThan(t.assignment("a")?.zoom.centerX ?? 0, 0.5)
+    }
+
+    func testFreeAnglesAndFittedPanesStayStillAndATurnedDesktopNeverReachesTheNextDisplay() throws {
+        var t = zoomedPane()
+        t.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: true)
+        var a = try XCTUnwrap(t.assignment("a"))
+        a.rotation = WorkspaceRotation(degrees: 45)
+        _ = t.update(assignments: [a])
+        t.setActive("a")
+        _ = t.resolveRelative(dx: 3000, dy: 3000)
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX, 0.5, "a free angle: no follow (empty corners)")
+
+        a.rotation = .none
+        a.zoom = .identity
+        _ = t.update(assignments: [a])
+        t.setActive("a")
+        _ = t.resolveRelative(dx: 3000, dy: 0)
+        XCTAssertTrue(t.takeFollowedTiles().isEmpty, "Fit at 1x shows everything: nothing to follow")
+
+        // Fill at 1x crops a wide window in a square pane: it follows.
+        var d = WorkspaceInputTargeting()
+        d.canvas = CGSize(width: 1000, height: 1000)
+        let key = WorkspaceSource.displayKey(7)
+        d.windowFrames = [key: CGRect(x: 0, y: 0, width: 2000, height: 1000)]
+        var desk = WorkspaceTileAssignment(tileID: "d", rect: .init(x: 0, y: 0, width: 1, height: 1), windowID: key,
+                                           windowGeneration: 1, pid: 0, bundleID: "", follow: .window,
+                                           rotation: WorkspaceRotation(degrees: 180), fit: .fill, assignmentGeneration: 1)
+        desk.displayID = 7
+        _ = d.update(assignments: [desk])
+        d.setActive("d")
+        d.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: true)
+        d.placePointer(at: WorkspacePoint(x: 0.5, y: 0.5))
+        let left = try XCTUnwrap(d.resolveRelative(dx: -5000, dy: 0))
+        XCTAssertLessThan(left.point.x, 2000, "turned 180°, the pane's left edge is the display's right edge: never past it")
+        XCTAssertGreaterThan(left.point.x, 1999)
+        XCTAssertFalse(d.takeFollowedTiles().isEmpty, "Fill at 1x follows")
     }
 
     // MARK: Setting and wire

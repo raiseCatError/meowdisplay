@@ -34,6 +34,11 @@ struct WorkspaceTileAssignment: Equatable, Sendable {
     /// This pane's own zoom (0.7x-8x of its fit/fill size) and centre. The whole source is
     /// always captured; the zoom is applied when composing, never as a capture crop.
     var zoom = WorkspacePaneZoom.identity
+    /// The zoom the receiver asked for, once Auto-Pan moved `zoom` away from it; nil while
+    /// `zoom` is the requested one.
+    var requestedZoom: WorkspacePaneZoom? = nil
+    /// What the receiver asked for.
+    var askedZoom: WorkspacePaneZoom { requestedZoom ?? zoom }
     /// The receiver's counter for this pane's view: echoed once a frame with it was composed.
     var viewEpoch = 0
     /// Bumped whenever this tile's window changes: frames, held input and
@@ -259,6 +264,8 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private(set) var pointerKey: String?
     static let paneCursorLimit = 64
 
+    static let displayEdgeInset = 1e-3
+
     func transform(for a: WorkspaceTileAssignment) -> TileContentTransform? {
         guard let frame = drawnFrame(a.windowID), frame.width > 0, frame.height > 0 else { return nil }
         let tile = a.rect.scaled(to: WorkspaceSize(width: canvas.width, height: canvas.height))
@@ -281,7 +288,13 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private func global(_ a: WorkspaceTileAssignment, _ p: WorkspacePoint, clamped: Bool) -> CGPoint? {
         guard let t = transform(for: a), let frame = drawnFrame(a.windowID) else { return nil }
         let q = WorkspacePoint(x: p.x * canvas.width, y: p.y * canvas.height)
-        guard let s = clamped ? t.clampedSourcePoint(fromCanvas: q) : t.sourcePoint(fromCanvas: q) else { return nil }
+        guard var s = clamped ? t.clampedSourcePoint(fromCanvas: q) : t.sourcePoint(fromCanvas: q) else { return nil }
+        if WorkspaceSource.isDisplayKey(a.windowID) {
+            // A display's far edge is the next display's first column: stay on this one (a
+            // turned pane can put either edge under the pointer).
+            s = WorkspacePoint(x: min(s.x, max(frame.width - Self.displayEdgeInset, 0)),
+                               y: min(s.y, max(frame.height - Self.displayEdgeInset, 0)))
+        }
         return CGPoint(x: frame.minX + s.x, y: frame.minY + s.y)
     }
 
@@ -383,27 +396,30 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     /// with it near the pane's edges (`EdgeAutoPan`). Returns where the pointer lands after the
     /// view moved, or nil when the view stays (then the pointer is kept on the picture as before).
     private mutating func follow(_ a: WorkspaceTileAssignment, to p: WorkspacePoint) -> WorkspacePoint? {
-        guard followsPointer(a), let t = transform(for: a) else { return nil }
+        // A picture at a free angle has empty corners inside its box: only right angles follow.
+        guard followsPointer(a), a.rotation.isRightAngle, let t = transform(for: a) else { return nil }
         let content = t.contentRect
         guard content.width > 0, content.height > 0 else { return nil }
-        // On the picture, a hair inside its far edges (as `clamp`).
+        // On the picture, a hair inside both edges: turned, either edge can be the window's far one.
         let eps = 1e-6
-        let q = WorkspacePoint(x: min(max(p.x * canvas.width, content.x), max(content.maxX - eps, content.x)),
-                               y: min(max(p.y * canvas.height, content.y), max(content.maxY - eps, content.y)))
+        let q = WorkspacePoint(x: min(max(p.x * canvas.width, content.x + eps), max(content.maxX - eps, content.x)),
+                               y: min(max(p.y * canvas.height, content.y + eps), max(content.maxY - eps, content.y)))
         guard let zoom = t.following(cursor: q), let i = assignments.firstIndex(where: { $0.tileID == a.tileID }),
               let source = t.unclampedSourcePoint(fromCanvas: q) else { return nil }
         if followedTiles[a.tileID] == nil { followedTiles[a.tileID] = assignments[i].zoom }
+        assignments[i].requestedZoom = assignments[i].askedZoom
         assignments[i].zoom = zoom
         guard let moved = transform(for: assignments[i]) else { return nil }
         let r = moved.canvasPoint(fromSource: source)
         return WorkspacePoint(x: r.x / canvas.width, y: r.y / canvas.height)
     }
 
-    /// The panes whose view followed the pointer since the last call: their views before and now.
-    mutating func takeFollowedTiles() -> [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)] {
+    /// The panes whose view followed the pointer since the last call: the view each was asked
+    /// for, and the one it shows now.
+    mutating func takeFollowedTiles() -> [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)] {
         defer { followedTiles.removeAll() }
-        var out: [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)] = [:]
-        for (id, before) in followedTiles { if let a = assignment(id) { out[id] = (before, a.zoom) } }
+        var out: [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)] = [:]
+        for id in followedTiles.keys { if let a = assignment(id) { out[id] = (a.askedZoom, a.zoom) } }
         return out
     }
 

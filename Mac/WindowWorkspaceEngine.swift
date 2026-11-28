@@ -577,6 +577,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
     private var paneCameras: [String: PaneCamera] = [:]
     private var paneStatePending = false   // queue
+    /// Under `inputLock`: a `paneCamerasMoved` is already queued.
+    private var paneCameraPending = false
     private var overviewCursor: (point: WorkspacePoint, at: TimeInterval)?
     /// A sheet open on a tile's window ("Save changes?"), captured beside it and drawn over it.
     private var sheetCaptures: [String: WindowTileCapture] = [:]
@@ -1764,9 +1766,9 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             if a.isOverview {
                 tile["overview"] = true
                 tile["view"] = a.viewEpoch
-            } else if let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.zoom == c.applied {
-                // Followed the pointer (Auto-Pan): `zoom` is what shows, for this asked-for view.
-                tile[WorkspaceFollowedView.askedKey] = c.requested.wire
+            } else if let asked = a.requestedZoom, cameras[a.tileID]?.generation == a.assignmentGeneration {
+                // Followed the pointer (Auto-Pan): `zoom` is what is composed, for this asked-for view.
+                tile[WorkspaceFollowedView.askedKey] = asked.wire
             }
             if let d = a.displayID {
                 tile["display"] = Int(d)
@@ -2013,17 +2015,22 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
 
     // MARK: Auto-Pan in window and Full Desktop panes
 
-    /// Under `inputLock`. `list` with each followed pane's view in place of the one asked for,
-    /// while it is the same pane and the receiver still asks for the view it moved from (or the
-    /// list already carries it); every other camera is dropped.
+    /// Under `inputLock`. `list` with each followed pane's latest view in place of the one asked
+    /// for, while it is the same pane and the receiver still asks for the view it moved from
+    /// (compared with what was asked, never with an earlier followed view); every other camera
+    /// is dropped.
     private func applyingPaneCameras(_ list: [WorkspaceTileAssignment]) -> [WorkspaceTileAssignment] {
         var out = list
         var kept: [String: PaneCamera] = [:]
         for i in out.indices {
             let a = out[i]
             guard let c = paneCameras[a.tileID], c.generation == a.assignmentGeneration,
-                  c.rotation == a.rotation, c.fit == a.fit, a.zoom == c.requested || a.zoom == c.applied else { continue }
+                  c.rotation == a.rotation, c.fit == a.fit, a.askedZoom == c.requested else {
+                if a.requestedZoom != nil { out[i].zoom = a.askedZoom; out[i].requestedZoom = nil }
+                continue
+            }
             kept[a.tileID] = c
+            out[i].requestedZoom = c.requested
             out[i].zoom = c.applied
         }
         paneCameras = kept
@@ -2031,14 +2038,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
 
     /// Under `inputLock`. The pointer moved these panes' views (`WorkspaceInputTargeting.follow`).
-    private func notePaneFollow(_ followed: [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)]) {
+    private func notePaneFollow(_ followed: [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)]) {
         for (tile, move) in followed {
             guard let a = targeting.assignment(tile) else { continue }
             if var c = paneCameras[tile], c.generation == a.assignmentGeneration, c.rotation == a.rotation, c.fit == a.fit {
                 c.applied = move.now
                 paneCameras[tile] = c
             } else {
-                paneCameras[tile] = PaneCamera(generation: a.assignmentGeneration, requested: move.before,
+                paneCameras[tile] = PaneCamera(generation: a.assignmentGeneration, requested: move.asked,
                                                rotation: a.rotation, fit: a.fit, applied: move.now)
             }
         }
@@ -2048,11 +2055,16 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     /// of it (coalesced) so its next gesture starts from the picture it sees. The capture is of
     /// the whole window at the same scale, so it needs no change.
     private func paneCamerasMoved() {
-        let cameras = inputLock.withLock { paneCameras }
+        let cameras = inputLock.withLock { () -> [String: PaneCamera] in
+            paneCameraPending = false
+            return paneCameras
+        }
         var changed = false
         for i in assignments.indices {
             let a = assignments[i]
-            guard let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.zoom != c.applied else { continue }
+            guard let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.askedZoom == c.requested,
+                  a.zoom != c.applied else { continue }
+            assignments[i].requestedZoom = c.requested
             assignments[i].zoom = c.applied
             changed = true
         }
@@ -2130,7 +2142,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let followed = targeting.takeFollowedTiles()
         if !followed.isEmpty {
             notePaneFollow(followed)
-            queue.async { [weak self] in self?.paneCamerasMoved() }
+            if !paneCameraPending {
+                paneCameraPending = true
+                queue.async { [weak self] in self?.paneCamerasMoved() }
+            }
         }
         guard var target else { return nil }
         if target.windowID == WorkspaceSource.overviewKey, let a = targeting.assignment(target.tileID), let layout = overviewLayout(a) {
