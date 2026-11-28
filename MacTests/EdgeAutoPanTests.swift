@@ -143,6 +143,19 @@ final class EdgeAutoPanTests: XCTestCase {
         XCTAssertEqual(t.assignment("b")?.zoom, .identity, "other panes untouched")
     }
 
+    func testADirectTouchPrecisionMoveNeverMovesAPane() throws {
+        var t = zoomedPane()
+        t.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: false)
+        t.followsRelativeInput = false
+        let target = try XCTUnwrap(t.resolveRelative(dx: 700, dy: 0))
+        XCTAssertEqual(target.point.x, 750, accuracy: 0.01, "kept on what the pane shows")
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX, 0.5)
+        XCTAssertTrue(t.takeFollowedTiles().isEmpty)
+        t.followsRelativeInput = true
+        _ = t.resolveRelative(dx: 100, dy: 0)
+        XCTAssertGreaterThan(t.assignment("a")?.zoom.centerX ?? 0, 0.5, "Trackpad's pointer does")
+    }
+
     func testFloatsFollowOnlyWithTheirOwnSwitch() throws {
         var t = zoomedPane(float: true)
         t.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: false)

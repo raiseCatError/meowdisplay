@@ -204,6 +204,9 @@ enum InputMapPhase: Sendable { case down, drag, hover, up, scroll }
 protocol InputTargetMapper: AnyObject, Sendable {
     /// `x`/`y` nil: at the workspace pointer, moved by `dx`/`dy` canvas pixels.
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint?
+    /// Relative motion at the workspace pointer. `followsView`: a pane's view may follow it
+    /// (Auto-Pan) — Trackpad mode's pointer only, never a Direct Touch precision move.
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint?
     /// A scroll delta in canvas pixels -> Mac points for the tile under the
     /// pointer (scale and rotation applied).
     func scrollVector(dx: Double, dy: Double) -> CGVector
@@ -214,6 +217,12 @@ protocol InputTargetMapper: AnyObject, Sendable {
     /// Held input was cancelled (revoke, View Only, pause, lock, disconnect): end any drag
     /// binding, whose release will never arrive, so the next press goes where it lands.
     func cancelBinding()
+}
+
+extension InputTargetMapper {
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint? {
+        mapPointer(phase: phase, x: nil, y: nil, dx: dx, dy: dy)
+    }
 }
 
 /// Where one input event goes. Hover, active tile and the Mac's own focus are
@@ -367,7 +376,7 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
         guard canvas.width > 0, canvas.height > 0 else { return nil }
         var p = WorkspacePoint(x: pointer.x + dx / canvas.width, y: pointer.y + dy / canvas.height)
         if var a = assignment(boundTile) ?? assignment(activeTile) {
-            if let followed = follow(a, to: p) {
+            if followsRelativeInput, let followed = follow(a, to: p) {
                 p = followed
                 a = assignment(a.tileID) ?? a
             }
@@ -386,6 +395,10 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private(set) var followedTiles: [String: WorkspacePaneZoom] = [:]
 
     /// Whether pane `a` follows the pointer near its edges. The Overview pane has its own camera.
+    /// Whether the relative motion being resolved may move a pane's view: Trackpad mode's
+    /// pointer, not a Direct Touch precision move (`InputTargetMapper.mapRelativePointer`).
+    var followsRelativeInput = true
+
     func followsPointer(_ a: WorkspaceTileAssignment) -> Bool {
         guard !a.isOverview, !a.isLifted else { return false }
         return a.isFloat ? autoPan.floats : autoPan.panes

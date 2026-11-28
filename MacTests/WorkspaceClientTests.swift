@@ -981,6 +981,14 @@ final class OverviewPaneReceiverTests: XCTestCase {
                                                  unavailable: false, displays: [replugged, displays[1]])))
         state(WorkspaceSource.displayKey(85))
         XCTAssertEqual(m.followedZoom(pane), followed, "the same display under its new id")
+
+        // Another display now has the old id: its view is not this pane's.
+        var newcomer = display(displays[0].id, "Projector", x: 3840)
+        newcomer.displayUUID = UUID().uuidString
+        m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
+                                                 unavailable: false, displays: [replugged, displays[1], newcomer])))
+        state(WorkspaceSource.displayKey(displays[0].id))
+        XCTAssertNil(m.followedZoom(pane), "the display that took the old id")
     }
 
     func testOverviewTabKeepsTheCurrentLayoutAndRestoresFromDisk() throws {

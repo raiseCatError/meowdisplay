@@ -3799,6 +3799,7 @@ struct VideoLayerView: UIViewRepresentable {
         view.inputEngine.normalize = { [weak view] point in view?.normalized(point) }
         view.inputEngine.onPencil = { [weak receiver, weak view] phase, x, y, pressure, azimuth, altitude in
             guard view?.remoteInputAllowed == true else { return }
+            view?.endAutoPanEligibility()   // Pencil points where it is: nothing to follow
             // M4 typing-focus anchor: a real pencil touch-down counts as a
             // meaningful primary interaction; hover does not (PRODUCT RULE).
             if phase == "down" { view?.noteAnchorFromNormalized(x: x, y: y) }
@@ -3808,6 +3809,7 @@ struct VideoLayerView: UIViewRepresentable {
         }
         view.inputEngine.onProximity = { [weak receiver, weak view] entering, x, y in
             guard view?.remoteInputAllowed == true else { return }
+            view?.endAutoPanEligibility()
             receiver?.sendProximity(entering: entering, x: x, y: y)
         }
         view.inputEngine.install(on: view)
@@ -5584,7 +5586,7 @@ struct VideoLayerView: UIViewRepresentable {
 
         /// Absolute input (a finger, a pointer over the picture, a scroll that places the
         /// pointer) puts the pointer where it points: nothing for the view to follow.
-        private func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
+        func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
 
         /// Auto-Pan (`EdgeAutoPan`): keeps the drawn Mac pointer inside the screen's edges while
         /// this device moves it across a picture zoomed in by hand, as the Overview pane does.
@@ -6749,6 +6751,7 @@ struct VideoLayerView: UIViewRepresentable {
             guard let touch = touches.first,
                   let norm = normalized(touch.location(in: self)) else { return }
             lastNorm = norm
+            endAutoPanEligibility()
             // Pre-pv3-pencil-wire fallback: "began" is this path's down.
             if phase == "began" { noteAnchorFromNormalized(x: norm.x, y: norm.y) }
             if phase == "moved", let event {

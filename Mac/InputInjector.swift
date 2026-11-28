@@ -389,7 +389,8 @@ final class InputInjector {
         if let mapper = targetMapper {
             // The workspace pointer moves freely across tiles; the Mac pointer
             // follows only where that is safe (see WorkspaceInputTargeting).
-            guard let point = mapper.mapPointer(phase: pointerHeldButton == nil ? .hover : .drag, x: nil, y: nil, dx: dx, dy: dy) else { return }
+            guard let point = mapper.mapRelativePointer(phase: pointerHeldButton == nil ? .hover : .drag, dx: dx, dy: dy,
+                                                        followsView: trackpadPoints) else { return }
             postPointerMotion(to: point)
             return
         }
