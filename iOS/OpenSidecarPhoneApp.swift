@@ -78,6 +78,12 @@ struct ReceiverScreen: View {
     @State private var showSettings = false
     @State private var showPairedToast = false
     @State private var showOnboarding = false
+    /// What's New: the release whose notes wait to be shown (after an update), and whether they
+    /// are up. They wait for Home with no session, pairing, onboarding or other sheet.
+    @State private var whatsNewPending: String?
+    @State private var showWhatsNew = false
+    /// A session arrived while they were up: closed without counting as seen.
+    @State private var whatsNewInterrupted = false
     @State private var nagDismissed = false
     /// The one-time "Use less data" suggestion (#123).
     @State private var showDataSuggestion = false
@@ -581,6 +587,30 @@ struct ReceiverScreen: View {
         }
     }
 
+    /// What's New may come up: Home with no session or demo, and nothing else asking for attention.
+    private var whatsNewCanShow: Bool {
+        let prompt = model.receiver.pairingPrompt
+        return route == .idle && !model.receiver.connected && !showSettings && !showOnboarding && !showDataSuggestion
+            && requiredUpdate == nil && recommendedUpdate == nil
+            && prompt.pending == nil && prompt.confirmedLocally == nil
+    }
+
+    /// After a moment, so a Mac reconnecting at launch goes first.
+    private func presentWhatsNewSoon() {
+        guard whatsNewPending != nil, !showWhatsNew else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else { return }
+            showWhatsNew = true
+        }
+    }
+
+    private func whatsNewDismissed() {
+        defer { whatsNewInterrupted = false }
+        guard !whatsNewInterrupted, let version = whatsNewPending else { return }
+        WhatsNewStore().markSeen(version)
+        whatsNewPending = nil
+    }
+
     // Below the force floor → present the blocking gate (issue #135). The
     // fullScreenCover binding's setter is a no-op so the user can't dismiss it.
     private var requiredUpdate: VersionGate.Update? {
@@ -648,6 +678,10 @@ struct ReceiverScreen: View {
                        videoEnabled: videoEnabled,
                        showCursorLocator: controlStore.preferences.showCursorLocator,
                        cursorFadesWhenResting: workspaceVisible && model.workspace.windowMode && controlStore.autoHidden,
+                       autoPansCursor: !(workspaceVisible && model.workspace.windowMode)
+                           && (model.receiver.confirmedDisplayMode == .mirror ? controlStore.preferences.autoPan.allows(.mirror)
+                               : model.receiver.confirmedDisplayMode == .extend ? controlStore.preferences.autoPan.allows(.extend)
+                               : false),
                        keepPointerOnReceiverDisplay: controlStore.preferences.keepPointerOnReceiverDisplay,
                        pinchTarget: controlStore.preferences.pinchTarget,
                        rotateTarget: controlStore.preferences.rotateTarget,
@@ -1085,6 +1119,11 @@ struct ReceiverScreen: View {
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView { onboardingDismissed = true }
             }
+            .sheet(isPresented: $showWhatsNew, onDismiss: whatsNewDismissed) {
+                if let version = whatsNewPending, let release = WhatsNewCatalog.release(version) {
+                    WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
+                }
+            }
         }
         .ignoresSafeArea(edges: fullScreenSurface ? .all : [])
         .statusBarHidden(fullScreenSurface)
@@ -1461,7 +1500,9 @@ struct ReceiverScreen: View {
             model.workspace.withdrawControlForWindowShow = { [weak receiver = model.receiver] in
                 receiver?.requestAllowInput(false)
             }
+            model.workspace.autoPan = WorkspaceAutoPanWire(controlStore.preferences.autoPan)
         }
+        .onChange(of: controlStore.preferences.autoPan) { model.workspace.autoPan = WorkspaceAutoPanWire($0) }
         .onChange(of: model.receiver.session.allowsLiveInput) { live in
             withAnimation { inputPrompt.setSessionLive(live) }
         }
@@ -1575,6 +1616,22 @@ struct ReceiverScreen: View {
             // or the user already dismissed it.
             if !hasConnectedBefore && !onboardingDismissed {
                 showOnboarding = true
+            }
+            // Before anything below marks this device as used: a fresh install never sees it.
+            whatsNewPending = WhatsNewStore().evaluate(marketingVersion: WhatsNewStore.bundleMarketingVersion,
+                                                       usedBefore: hasConnectedBefore || onboardingDismissed)
+            presentWhatsNewSoon()
+        }
+        .onChange(of: route) { _ in presentWhatsNewSoon() }
+        .onChange(of: showSettings) { _ in presentWhatsNewSoon() }
+        .onChange(of: showOnboarding) { _ in presentWhatsNewSoon() }
+        .onChange(of: model.receiver.connected) { connected in
+            if connected, showWhatsNew {
+                // Never in front of a session: it comes back on Home.
+                whatsNewInterrupted = true
+                showWhatsNew = false
+            } else {
+                presentWhatsNewSoon()
             }
         }
         // Nor kept after the session ends: the next Mac says for itself.
@@ -3596,6 +3653,8 @@ struct VideoLayerView: UIViewRepresentable {
     let showCursorLocator: Bool
     /// Window mode with the controls auto-hidden: the drawn pointer fades once it rests too.
     var cursorFadesWhenResting = false
+    /// Auto-Pan for this mode's zoomed picture (Mirror or Extend; Window mode panes follow on the Mac).
+    var autoPansCursor = false
     let keepPointerOnReceiverDisplay: Bool
     let pinchTarget: ReceiverGestureTarget
     let rotateTarget: ReceiverGestureTarget
@@ -3683,6 +3742,7 @@ struct VideoLayerView: UIViewRepresentable {
         view.setVideoEnabled(videoEnabled)
         view.setCursorLocatorEnabled(showCursorLocator)
         view.setCursorFadesWhenResting(cursorFadesWhenResting)
+        view.setAutoPanEnabled(autoPansCursor)
         view.keepPointerOnReceiverDisplay = keepPointerOnReceiverDisplay
         view.setScrollRailFrames(scrollRailFrames)
         view.touchDivisions = touchDivisions
@@ -3844,6 +3904,7 @@ struct VideoLayerView: UIViewRepresentable {
         uiView.setWorkspaceTrackpadSelected(workspaceTrackpadSelected)
         uiView.setCursorLocatorEnabled(showCursorLocator)
         uiView.setCursorFadesWhenResting(cursorFadesWhenResting)
+        uiView.setAutoPanEnabled(autoPansCursor)
         uiView.keepPointerOnReceiverDisplay = keepPointerOnReceiverDisplay
         uiView.setScrollRailFrames(scrollRailFrames)
         uiView.touchDivisions = touchDivisions
@@ -5474,13 +5535,53 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private func drawCursor(at point: CGPoint) {
-            if point != cursorNorm { noteCursorMoved() }
+            let moved = point != cursorNorm
+            if moved { noteCursorMoved() }
             cursorNorm = point
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             cursorLayer.isHidden = !videoEnabled || !cursorVisible || cursorLayer.contents == nil
             updateCursorLayout()
             CATransaction.commit()
+            if moved { followCursorIfNeeded() }
+        }
+
+        // MARK: Auto-Pan (Mirror, Extend)
+
+        private var autoPanEnabled = false
+        /// When this device last moved the Mac pointer relatively (Trackpad). The picture follows
+        /// the pointer only then: never for a pointer someone moves at the Mac, and never for a
+        /// finger or hardware pointer that already points where it wants to be.
+        private var lastRelativePointerMove: CFTimeInterval = -.infinity
+        /// Covers the reports still on their way after the fingers stop.
+        private static let autoPanFollowWindow: CFTimeInterval = 0.5
+
+        func setAutoPanEnabled(_ enabled: Bool) { autoPanEnabled = enabled }
+
+        /// Auto-Pan (`EdgeAutoPan`): keeps the drawn Mac pointer inside the screen's edges while
+        /// this device moves it across a picture zoomed in by hand, as the Overview pane does.
+        /// Moves only the local view (nothing goes to the Mac), only while more of the picture
+        /// lies past that edge, and never during a pinch or Move View.
+        private func followCursorIfNeeded() {
+            guard autoPanEnabled, videoEnabled, workspacePinch == nil, cursorOffDisplay == nil, cursorVisible,
+                  manualZoom.scale > ManualViewportState.minScale + 1e-3,
+                  CACurrentMediaTime() - lastRelativePointerMove < Self.autoPanFollowWindow,
+                  !manualViewportGestureActive, currentTransform.isValid else { return }
+            let base = presentationBase()
+            guard base.isValid else { return }
+            let visible = bounds.inset(by: safeAreaInsets)
+            let content = EdgeAutoPan.boundingBox(of: currentTransform.displayedRect,
+                                                  radians: currentTransform.rotationRadians)
+            let cursor = currentTransform.viewPoint(forRemote: cursorNorm)
+            guard let move = EdgeAutoPan.shift(cursor: cursor, visible: visible, content: content) else { return }
+            var next = manualZoom
+            next.panX += move.dx
+            next.panY += move.dy
+            next = next.clamped(against: base.displayedRect)
+            guard next != manualZoom else { return }
+            manualZoom = next
+            setNeedsLayout()
+            layoutIfNeeded()
         }
 
         private func startCursorLink() {
@@ -6540,6 +6641,7 @@ struct VideoLayerView: UIViewRepresentable {
                 case .moveAbsolute(let x, let y):
                     if videoEnabled { receiver.sendPointerMove(x: x, y: y) }
                 case .moveRelative(let dx, let dy):
+                    lastRelativePointerMove = CACurrentMediaTime()
                     if trackpad {
                         receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true,
                                                          confined: keepPointerOnReceiverDisplay,

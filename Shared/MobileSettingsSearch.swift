@@ -144,6 +144,7 @@ enum MobileSettingsSearchIndex {
         .init("localViewNavigation", String(localized: "Allow Local View Navigation"), .gestures, keywords: ["pan", "zoom", "move", "view", "viewport", "inspect"]),
         .init("moveView", String(localized: "Move View"), .gestures, keywords: ["pan", "viewport"], availability: .padOnly),
         .init("resetView", String(localized: "Reset View"), .gestures, keywords: ["viewport", "double tap"]),
+        .init("autoPan", String(localized: "Auto-Pan"), .gestures, keywords: ["edge", "follow pointer", "follow cursor", "pan", "zoom", "scroll view", "mirror", "extend", "window mode", "overview", "floating"]),
         // Controls
         .init("controlLayout", String(localized: "Control Layout"), .controls, keywords: ["strip", "overlay", "custom", "sidecar", "rail"], availability: .padOnly),
         .init("controlEdges", String(localized: "Main Controls"), .controls, keywords: ["function controls", "edge", "left", "right", "top", "bottom", "position"], availability: .padOnly),
@@ -185,6 +186,7 @@ enum MobileSettingsSearchIndex {
         // About
         .init("version", String(localized: "Version"), .about, keywords: ["about", "github", "mac app"]),
         .init("rate", String(localized: "Rate MeowDisplay"), .about, keywords: ["review", "app store", "stars"]),
+        .init("whatsNew", String(localized: "What's New"), .about, keywords: ["release notes", "new features", "update", "changes"]),
         // Developer (DEBUG builds only — filtered with its category)
         .init("notchDebug", String(localized: "Notch Debug Overlay"), .developer, keywords: ["debug"]),
         .init("audioDiagnostics", String(localized: "Audio Diagnostics"), .developer, keywords: ["aac", "pcm"]),

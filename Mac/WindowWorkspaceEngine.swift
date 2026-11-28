@@ -565,6 +565,18 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
     private var overviewCamera: OverviewCamera?
     private var overviewStatePending = false   // queue
+    /// Under `inputLock`: window and Full Desktop panes (floats too) whose view followed the
+    /// pointer (Auto-Pan), kept while the receiver asks for the view they moved from: the same
+    /// pane, zoom, turn and fit. A pane move or resize keeps it.
+    private struct PaneCamera {
+        let generation: UInt64
+        let requested: WorkspacePaneZoom
+        let rotation: WorkspaceRotation
+        let fit: WorkspaceFit
+        var applied: WorkspacePaneZoom
+    }
+    private var paneCameras: [String: PaneCamera] = [:]
+    private var paneStatePending = false   // queue
     private var overviewCursor: (point: WorkspacePoint, at: TimeInterval)?
     /// A sheet open on a tile's window ("Save changes?"), captured beside it and drawn over it.
     private var sheetCaptures: [String: WindowTileCapture] = [:]
@@ -1097,7 +1109,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             changed = true
         }
         if changed {
-            if inputLock.withLock({ targeting.update(assignments: assignments) }) { releaseHeldInput?() }
+            let release = inputLock.withLock { () -> Bool in
+                assignments = applyingPaneCameras(assignments)
+                return targeting.update(assignments: assignments)
+            }
+            if release { releaseHeldInput?() }
         }
     }
 
@@ -1125,6 +1141,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }, uniquingKeysWith: { a, _ in a })
         let release = inputLock.withLock { () -> Bool in
             targeting.windowFrames.merge(knownFrames) { _, new in new }
+            targeting.autoPan = WorkspaceAutoPanWire(wire: obj[WorkspaceAutoPanWire.key])
+            assignments = applyingPaneCameras(assignments)
             let r = targeting.update(assignments: assignments)
             if let focus = obj["focus"] as? String { targeting.setActive(focus) }
             return r
@@ -1534,7 +1552,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let v = layout.globalVector(fromPane: dx, dy)
         guard let g = layout.clampToDisplays(WorkspacePoint(x: base.x + v.x, y: base.y + v.y)) else { return nil }
         overviewCursor = (g, ProcessInfo.processInfo.systemUptime)
-        let followed = layout.following(cursor: g)
+        let followed = targeting.autoPan.overview ? layout.following(cursor: g) : layout
         if followed.center != layout.center {
             layout = followed
             setOverviewCamera(layout, tile: a.tileID)
@@ -1721,8 +1739,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     private func setState(_ tile: String, _ state: String) { tileState[tile] = state }
 
     private func sendState(force: Bool = false) {
-        let (t, decision) = inputLock.withLock {
-            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID))
+        let (t, decision, cameras) = inputLock.withLock {
+            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID), paneCameras)
         }
         let tiles: [[String: Any]] = assignments.map { a in
             let entry = catalog[a.windowID]
@@ -1746,6 +1764,9 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             if a.isOverview {
                 tile["overview"] = true
                 tile["view"] = a.viewEpoch
+            } else if let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.zoom == c.applied {
+                // Followed the pointer (Auto-Pan): `zoom` is what shows, for this asked-for view.
+                tile[WorkspaceFollowedView.askedKey] = c.requested.wire
             }
             if let d = a.displayID {
                 tile["display"] = Int(d)
@@ -1990,6 +2011,63 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }
     }
 
+    // MARK: Auto-Pan in window and Full Desktop panes
+
+    /// Under `inputLock`. `list` with each followed pane's view in place of the one asked for,
+    /// while it is the same pane and the receiver still asks for the view it moved from (or the
+    /// list already carries it); every other camera is dropped.
+    private func applyingPaneCameras(_ list: [WorkspaceTileAssignment]) -> [WorkspaceTileAssignment] {
+        var out = list
+        var kept: [String: PaneCamera] = [:]
+        for i in out.indices {
+            let a = out[i]
+            guard let c = paneCameras[a.tileID], c.generation == a.assignmentGeneration,
+                  c.rotation == a.rotation, c.fit == a.fit, a.zoom == c.requested || a.zoom == c.applied else { continue }
+            kept[a.tileID] = c
+            out[i].zoom = c.applied
+        }
+        paneCameras = kept
+        return out
+    }
+
+    /// Under `inputLock`. The pointer moved these panes' views (`WorkspaceInputTargeting.follow`).
+    private func notePaneFollow(_ followed: [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)]) {
+        for (tile, move) in followed {
+            guard let a = targeting.assignment(tile) else { continue }
+            if var c = paneCameras[tile], c.generation == a.assignmentGeneration, c.rotation == a.rotation, c.fit == a.fit {
+                c.applied = move.now
+                paneCameras[tile] = c
+            } else {
+                paneCameras[tile] = PaneCamera(generation: a.assignmentGeneration, requested: move.before,
+                                               rotation: a.rotation, fit: a.fit, applied: move.now)
+            }
+        }
+    }
+
+    /// `queue`. The pointer moved a pane's view: the next frame draws it, and the receiver hears
+    /// of it (coalesced) so its next gesture starts from the picture it sees. The capture is of
+    /// the whole window at the same scale, so it needs no change.
+    private func paneCamerasMoved() {
+        let cameras = inputLock.withLock { paneCameras }
+        var changed = false
+        for i in assignments.indices {
+            let a = assignments[i]
+            guard let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.zoom != c.applied else { continue }
+            assignments[i].zoom = c.applied
+            changed = true
+        }
+        guard changed else { return }
+        dirty = true
+        if !paneStatePending {
+            paneStatePending = true
+            queue.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self else { return }
+                self.paneStatePending = false
+                if self.running { self.sendState() }
+            }
+        }
+    }
+
     /// A sheet capture that shows its whole window: stop it, its window's capture has the sheet.
     private func dropSheetInTree(tile: String, sheet: UInt32) {
         guard let capture = sheetCaptures[tile], capture.windowID == sheet else { return }
@@ -2048,6 +2126,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         case .drag, .hover: target = x == nil ? targeting.resolveRelative(dx: dx, dy: dy) : targeting.resolve(.move, at: p)
         case .up: target = x == nil ? targeting.resolveAtPointer(.up) : targeting.resolve(.up, at: p)
         case .scroll: target = targeting.resolveAtPointer(.scroll)
+        }
+        let followed = targeting.takeFollowedTiles()
+        if !followed.isEmpty {
+            notePaneFollow(followed)
+            queue.async { [weak self] in self?.paneCamerasMoved() }
         }
         guard var target else { return nil }
         if target.windowID == WorkspaceSource.overviewKey, let a = targeting.assignment(target.tileID), let layout = overviewLayout(a) {

@@ -353,10 +353,58 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     mutating func resolveRelative(dx: Double, dy: Double) -> Target? {
         guard canvas.width > 0, canvas.height > 0 else { return nil }
         var p = WorkspacePoint(x: pointer.x + dx / canvas.width, y: pointer.y + dy / canvas.height)
-        if let a = assignment(boundTile) ?? assignment(activeTile), let box = pointerBox(a) {
-            p = Self.clamp(p, to: box)
+        if var a = assignment(boundTile) ?? assignment(activeTile) {
+            if let followed = follow(a, to: p) {
+                p = followed
+                a = assignment(a.tileID) ?? a
+            }
+            if let box = pointerBox(a) { p = Self.clamp(p, to: box) }
         }
         return resolve(.move, at: p)
+    }
+
+    // MARK: Auto-Pan (Trackpad mode, mice)
+
+    /// What the receiver asked to follow (`WorkspaceAutoPanWire`); an older receiver: Overview only.
+    var autoPan = WorkspaceAutoPanWire.legacy
+
+    /// Panes whose view the pointer moved since the engine last looked (`takeFollowedTiles`),
+    /// with the view each had before.
+    private(set) var followedTiles: [String: WorkspacePaneZoom] = [:]
+
+    /// Whether pane `a` follows the pointer near its edges. The Overview pane has its own camera.
+    func followsPointer(_ a: WorkspaceTileAssignment) -> Bool {
+        guard !a.isOverview, !a.isLifted else { return false }
+        return a.isFloat ? autoPan.floats : autoPan.panes
+    }
+
+    /// Relative motion to normalized canvas point `p` in pane `a`, as the Overview pane does it:
+    /// the pointer moves over the pane's whole picture (not only what shows), and the view moves
+    /// with it near the pane's edges (`EdgeAutoPan`). Returns where the pointer lands after the
+    /// view moved, or nil when the view stays (then the pointer is kept on the picture as before).
+    private mutating func follow(_ a: WorkspaceTileAssignment, to p: WorkspacePoint) -> WorkspacePoint? {
+        guard followsPointer(a), let t = transform(for: a) else { return nil }
+        let content = t.contentRect
+        guard content.width > 0, content.height > 0 else { return nil }
+        // On the picture, a hair inside its far edges (as `clamp`).
+        let eps = 1e-6
+        let q = WorkspacePoint(x: min(max(p.x * canvas.width, content.x), max(content.maxX - eps, content.x)),
+                               y: min(max(p.y * canvas.height, content.y), max(content.maxY - eps, content.y)))
+        guard let zoom = t.following(cursor: q), let i = assignments.firstIndex(where: { $0.tileID == a.tileID }),
+              let source = t.unclampedSourcePoint(fromCanvas: q) else { return nil }
+        if followedTiles[a.tileID] == nil { followedTiles[a.tileID] = assignments[i].zoom }
+        assignments[i].zoom = zoom
+        guard let moved = transform(for: assignments[i]) else { return nil }
+        let r = moved.canvasPoint(fromSource: source)
+        return WorkspacePoint(x: r.x / canvas.width, y: r.y / canvas.height)
+    }
+
+    /// The panes whose view followed the pointer since the last call: their views before and now.
+    mutating func takeFollowedTiles() -> [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)] {
+        defer { followedTiles.removeAll() }
+        var out: [String: (before: WorkspacePaneZoom, now: WorkspacePaneZoom)] = [:]
+        for (id, before) in followedTiles { if let a = assignment(id) { out[id] = (before, a.zoom) } }
+        return out
     }
 
     // MARK: Pane cursors (Trackpad mode)

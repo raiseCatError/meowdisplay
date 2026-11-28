@@ -1159,6 +1159,9 @@ struct ReceiverControlPreferences: Codable, Equatable {
     /// lives beside the profiles rather than in them, and older builds see
     /// only a key they ignore.
     var showsCalculatorButton = false
+    /// Auto-Pan (`AutoPanPreference`): On by default. Settings saved before it existed read as
+    /// On; older builds ignore the key.
+    var autoPan = AutoPanPreference.standard
 
     init(profiles: [ControlProfile] = ControlProfileSlot.allCases.map { ControlProfile.canonical(slot: $0) },
          functionTrayProfiles: [FunctionTrayProfile] = ControlProfileSlot.allCases.map { FunctionTrayProfile.canonical(slot: $0) }) {
@@ -1306,6 +1309,7 @@ struct ReceiverControlPreferences: Codable, Equatable {
         // The saved choice stands, including one made while pre-release
         // 2.2 builds showed the button by default.
         showsCalculatorButton = try value(.showsCalculatorButton, fallback.showsCalculatorButton)
+        autoPan = (try? value(.autoPan, fallback.autoPan)) ?? fallback.autoPan
     }
 
     private enum LegacyCodingKeys: String, CodingKey {

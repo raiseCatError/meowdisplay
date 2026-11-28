@@ -169,6 +169,27 @@ struct RemoteTileItem: Equatable, Sendable {
     /// Applied camera and request revision for the live Overview pane.
     var overviewZoom: WorkspacePaneZoom? = nil
     var overviewViewEpoch: Int? = nil
+    /// A window or Full Desktop pane (or float) the Mac moved to follow the pointer (Auto-Pan):
+    /// what it shows now, for the view this receiver asked for.
+    var followed: WorkspaceFollowedView? = nil
+}
+
+/// A pane's view as the Mac moved it to follow the pointer (`asked` in the state): valid while
+/// this receiver still asks for the same zoom, turn and fit.
+struct WorkspaceFollowedView: Equatable, Sendable {
+    var zoom: WorkspacePaneZoom
+    var asked: WorkspacePaneZoom
+    var rotation: Int
+    var fit: String
+
+    static let askedKey = "asked"
+
+    func applies(to tile: WorkspaceTile) -> Bool {
+        let want = tile.zoom ?? .identity
+        return abs(want.scale - asked.scale) < 1e-6 && abs(want.centerX - asked.centerX) < 1e-6
+            && abs(want.centerY - asked.centerY) < 1e-6
+            && tile.rotation.rawValue == rotation && tile.fit.rawValue == fit
+    }
 }
 
 struct WorkspaceStateMessage: Equatable, Sendable {
@@ -325,7 +346,14 @@ enum WorkspaceEvent: Sendable {
                                       isFloat: t["layer"] as? String == "float",
                                       restorable: t[WindowFrameWire.tileRestorable] as? Bool ?? false,
                                       overviewZoom: u32(t, "window") == WorkspaceSource.overviewKey ? WorkspacePaneZoom(wire: t["zoom"]) : nil,
-                                      overviewViewEpoch: (t["view"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil })
+                                      overviewViewEpoch: (t["view"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil },
+                                      followed: u32(t, "window") == WorkspaceSource.overviewKey ? nil
+                                          : WorkspacePaneZoom(wire: t[WorkspaceFollowedView.askedKey]).flatMap { asked in
+                                              WorkspacePaneZoom(wire: t["zoom"]).map {
+                                                  WorkspaceFollowedView(zoom: $0, asked: asked, rotation: t["rotation"] as? Int ?? 0,
+                                                                        fit: t["fit"] as? String ?? WorkspaceFit.fit.rawValue)
+                                              }
+                                          })
             }
             let rejected = (obj["rejected"] as? [String: Any] ?? [:]).prefix(32).reduce(into: [String: String]()) { r, e in
                 if let v = e.value as? String { r[e.key] = v }
@@ -482,7 +510,7 @@ enum WorkspaceRequests {
                           displayID: (WorkspaceSource) -> UInt32? = { _ in nil },
                           viewEpoch: (String) -> Int? = { _ in nil },
                           floats: Bool = false, lifted: Set<String> = [],
-                          watch: [WorkspaceHeldWindow] = []) -> [String: Any] {
+                          watch: [WorkspaceHeldWindow] = [], autoPan: WorkspaceAutoPanWire? = nil) -> [String: Any] {
         var tiles: [[String: Any]] = []
         let floating = floats ? layout.floatIDs.filter { frames.tiles[$0] != nil } : []
         for id in layout.orderedTileIDs + floating {
@@ -515,6 +543,8 @@ enum WorkspaceRequests {
         if let focus, layout.tiles[focus]?.source?.isTrackpad != true { m["focus"] = focus }
         // Every window held here, shown or not (other tabs, tucked floats): the Mac says which closed.
         if !watch.isEmpty { m["watch"] = watch.prefix(128).map { ["window": Int($0.window), "gen": Int($0.generation)] } }
+        // Which panes the Mac moves to follow this device's pointer (Auto-Pan); older Macs ignore it.
+        if let autoPan { m[WorkspaceAutoPanWire.key] = autoPan.wire }
         return m
     }
 
@@ -829,6 +859,11 @@ final class WorkspaceModel: ObservableObject {
     /// Peek learns what to avoid: the screen (its top and bottom belong to the system's own edge
     /// gestures), then the fixed controls and Stage Peek's handle. Handles give way to all of it.
     @Published var edgeReservationsGlobal = WorkspaceEdgeReservations()
+    /// Which Window mode views the Mac moves to follow this device's pointer (Auto-Pan). Sent
+    /// with every layout; a change goes at once.
+    var autoPan = WorkspaceAutoPanWire(.standard) {
+        didSet { if autoPan != oldValue { scheduleThrottledSend() } }
+    }
     /// The first-use tip about circling while dragging (shown once, ever, on this device).
     @Published private(set) var placementTipVisible = false
     /// How far circling while dragging has got toward switching Pane / Floating (0...1), for the
@@ -986,6 +1021,13 @@ final class WorkspaceModel: ObservableObject {
     /// The workspace's size in points (what float sizes and flings are measured in).
     var space: WorkspaceSize { size }
     func tileState(_ id: String) -> RemoteTileItem? { remote?.tiles.first { $0.id == id } }
+
+    /// The view the Mac shows in pane `id` after following the pointer (Auto-Pan), while this
+    /// receiver still asks for the view it was moved from; nil otherwise.
+    func followedZoom(_ id: String) -> WorkspacePaneZoom? {
+        guard let tile = layout.tiles[id], let f = tileState(id)?.followed, f.applies(to: tile) else { return nil }
+        return f.zoom
+    }
 
     // MARK: Events
 
@@ -1634,7 +1676,8 @@ final class WorkspaceModel: ObservableObject {
                 : (isPinch || tile.zoom != nil || effectiveFit(id) == .fill) && windowSize(tile) != nil
             guard owned, px.width > 0, px.height > 0 else { zoomGesture = nil; zoomPreview = nil; return false }
             let overviewSize = overview?.union.map { WorkspaceSize(width: $0.width, height: $0.height) }
-            zoomGesture = (id, shown, overview?.paneZoom ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
+            // Begin from the picture on screen, which may have followed the Mac cursor.
+            zoomGesture = (id, shown, overview?.paneZoom ?? followedZoom(id) ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
             zoomPreview = nil
             if active != id { focus(id, raise: false) }   // zooming is this device's view only
             requestBackdrop(id)
@@ -3757,7 +3800,7 @@ final class WorkspaceModel: ObservableObject {
                                              displayID: { [weak self] in self?.display(for: $0)?.id },
                                              viewEpoch: { [weak self] in self?.viewEpochs[$0] },
                                              floats: canFloat, lifted: canLiftFloats ? liftedFloats.filter { sendable.isFloat($0) } : [],
-                                             watch: heldWindows(host: host)))
+                                             watch: heldWindows(host: host), autoPan: autoPan))
     }
 
     /// Every Mac window held here (shown, another tab, a float tucked or hidden) under the generation
@@ -4090,7 +4133,7 @@ extension WorkspaceModel {
     func floatContentTransform(_ id: String, width: Double, height: Double) -> TileContentTransform? {
         guard let tile = layout.tiles[id], let source = windowSize(tile), width > 0, height > 0 else { return nil }
         return TileContentTransform(tile: WorkspaceRect(x: 0, y: 0, width: width, height: height), source: source,
-                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: tile.zoom ?? .identity)
+                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: followedZoom(id) ?? tile.zoom ?? .identity)
     }
 
     /// The float's frame while the finger moves (kept usable; the Mac follows at most ~30 times a second).

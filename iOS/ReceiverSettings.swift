@@ -971,6 +971,7 @@ private struct GestureSettingsPage: View {
                     Text("Pan, zoom and rotate your own view of the Mac — until an edge of your Mac reaches the middle of the screen. This never sends anything to the Mac, so it works even in View Only. Two-finger scrolling always goes to the Mac.")
                 }
             }
+            AutoPanSettingsSection(controlStore: controlStore)
         }
         .navigationTitle(MobileSettingsCategory.gestures.title)
     }
@@ -988,6 +989,53 @@ private struct GestureSettingsPage: View {
                 SettingNote("Experimental app command mode")
             }
         }
+    }
+}
+
+/// Auto-Pan: On, Off, or Custom with a switch for each view. Manual panning and zooming
+/// never depend on it.
+private struct AutoPanSettingsSection: View {
+    @ObservedObject var controlStore: ReceiverControlStore
+
+    private var preference: AutoPanPreference { controlStore.preferences.autoPan }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Auto-Pan")
+                Picker("Auto-Pan", selection: Binding(
+                    get: { preference.mode },
+                    set: { mode in controlStore.update { $0.autoPan.mode = mode } })) {
+                    Text("On", comment: "Auto-Pan: every view").tag(AutoPanPreference.Mode.on)
+                    Text("Off", comment: "Auto-Pan: no view").tag(AutoPanPreference.Mode.off)
+                    Text("Custom", comment: "Auto-Pan: chosen views").tag(AutoPanPreference.Mode.custom)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .settingsAnchor("autoPan")
+            if preference.mode == .custom {
+                surfaceToggle(.mirror, "Mirror")
+                surfaceToggle(.extend, "Extend")
+                surfaceToggle(.panes, "Window Mode Panes")
+                surfaceToggle(.overview, "Display Overview")
+                surfaceToggle(.floats, "Floating Windows")
+            }
+        } header: {
+            Text("Auto-Pan")
+        } footer: {
+            Text("When you move the Mac pointer to the edge of a zoomed-in view, the view moves with it so you can keep going. It only moves while there is more of the Mac to show, and only for the pointer you move from this device. Window Mode Panes covers window and Full Desktop panes. Panning and zooming by hand always work.")
+        }
+    }
+
+    private func surfaceToggle(_ surface: AutoPanSurface, _ title: LocalizedStringKey) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { preference.custom.contains(surface) },
+            set: { on in
+                controlStore.update {
+                    if on { $0.autoPan.custom.insert(surface) } else { $0.autoPan.custom.remove(surface) }
+                }
+            }))
     }
 }
 
@@ -1647,6 +1695,13 @@ private struct AboutSettingsPage: View {
         _catModeTapCount = AppStorage(wrappedValue: 0, CatMode.tapCountDefaultsKey, store: defaults)
     }
     @State private var showCatModeUnlockedAlert = false
+    @State private var showWhatsNew = false
+
+    /// This release's notes, or the newest there are.
+    private var whatsNewRelease: WhatsNewRelease? {
+        WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion)
+            .flatMap(WhatsNewCatalog.release) ?? WhatsNewCatalog.latest
+    }
 
     private var catModeEnabled: Bool {
         CatMode.resolveEnabled(requestedEnabled: catModeEnabledStorage, unlocked: catModeUnlocked)
@@ -1662,6 +1717,17 @@ private struct AboutSettingsPage: View {
                     // before unlock.
                     .contentShape(Rectangle())
                     .onTapGesture { registerCatModeTap() }
+                if let release = whatsNewRelease {
+                    Button {
+                        showWhatsNew = true
+                    } label: {
+                        Label("What's New", systemImage: "sparkles")
+                    }
+                    .settingsAnchor("whatsNew")
+                    .sheet(isPresented: $showWhatsNew) {
+                        WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
+                    }
+                }
                 if let review = AppStore.writeReviewURL {
                     // Opens the App Store's review page. Nothing is asked for
                     // in the app and nothing remembers whether you rated.

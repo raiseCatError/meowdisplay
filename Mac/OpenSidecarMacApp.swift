@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Settle the presentation before Sparkle starts: on a first launch Sparkle writes the
         // flag `AppPresentationStore` reads as "MeowDisplay ran on this Mac before".
         _ = AppPresentationStore.resolve()
+        // Also before Sparkle: an update, not a fresh install, brings What's New.
+        MacWhatsNew.evaluateAtLaunch()
         updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         super.init()
     }
@@ -91,6 +93,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // menu-bar icon or Dock icon to bring the UI back.
         if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
             MacSettingsWindow.show()
+        }
+        // What's New after an update: only at a launch the person made, and not over a device
+        // that connected straight away (then it waits for Settings).
+        if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if SenderController.shared.sessions.isEmpty { MacWhatsNew.showPendingIfAny() }
+            }
         }
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
@@ -176,7 +185,8 @@ enum MacSettingsWindow {
     // app's single Sparkle updater.
     static var updater: SPUStandardUpdaterController?
 
-    static func show() {
+    /// `offeringWhatsNew`: false when something else needs the person's attention (a pairing).
+    static func show(offeringWhatsNew: Bool = true) {
         if window == nil {
             let splitVC = MacSettingsSplitViewController(
                 controller: SenderController.shared,
@@ -196,6 +206,7 @@ enum MacSettingsWindow {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if offeringWhatsNew { MacWhatsNew.showPendingIfAny() }
     }
 }
 
@@ -735,7 +746,7 @@ final class SenderController: ObservableObject {
                 // The Mirror-unavailable offer: bring Settings up, where its
                 // alert shows (MirrorUnavailableOfferAlert), as the
                 // standalone receiver does with its own window.
-                receiver.onNeedsAttention = { MacSettingsWindow.show() }
+                receiver.onNeedsAttention = { MacSettingsWindow.show(offeringWhatsNew: false) }
                 receiver.otherReceiverMessage = String(localized: "MeowDisplay Receiver is already using this Mac as a display. Quit it, and this Mac becomes a display here by itself.")
                 receiver.otherReceiverRunning = {
                     StandaloneReceiverConflict.isRunning(

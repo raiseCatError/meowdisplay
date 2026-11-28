@@ -1,0 +1,289 @@
+import CoreGraphics
+import XCTest
+
+/// Auto-Pan: the shared follow rule (`EdgeAutoPan`), Window mode panes following the relative
+/// pointer on the Mac, the setting and its wire form.
+final class EdgeAutoPanTests: XCTestCase {
+    // MARK: The rule
+
+    func testOneAxisFollowsOnlyInsideTheBandAndStopsAtThePictureEdge() {
+        func shift(_ p: Double, content: (Double, Double) = (-500, 1500)) -> Double {
+            EdgeAutoPan.contentShift(position: p, visibleLo: 0, visibleHi: 1000, margin: 120,
+                                     contentLo: content.0, contentHi: content.1)
+        }
+        XCTAssertEqual(shift(500), 0, "well inside: nothing moves")
+        XCTAssertEqual(shift(880), 0, "on the band's edge: nothing moves")
+        XCTAssertEqual(shift(900), -20, accuracy: 1e-9, "inside the right band: the picture moves left just enough")
+        XCTAssertEqual(shift(50), 70, accuracy: 1e-9, "inside the left band: the picture moves right")
+        XCTAssertEqual(shift(1400), -500, accuracy: 1e-9, "never past the picture's own edge")
+        XCTAssertEqual(shift(990, content: (-500, 1000)), 0, "nothing more past that edge: the view stays")
+        XCTAssertEqual(shift(990, content: (200, 800)), 0, "a centred smaller picture never moves")
+        XCTAssertEqual(shift(990, content: (0, 600)), 0, "an off-centre smaller one never moves away from the centre")
+        XCTAssertEqual(shift(10, content: (0, 600)), 110, accuracy: 1e-9, "only toward it")
+        XCTAssertEqual(shift(10, content: (0, 100)), 110, accuracy: 1e-9)
+        XCTAssertEqual(shift(990, content: (-900, 950)), 0, "panned past its edge by hand: kept")
+        XCTAssertEqual(shift(10, content: (-900, 950)), 110, accuracy: 1e-9, "unless following brings it back")
+        XCTAssertEqual(EdgeAutoPan.contentShift(position: 95, visibleLo: 0, visibleHi: 100, margin: 120,
+                                                contentLo: -100, contentHi: 300), -45, accuracy: 1e-9,
+                       "a band wider than half a tiny view is half the view")
+        XCTAssertEqual(EdgeAutoPan.contentShift(position: .nan, visibleLo: 0, visibleHi: 100, margin: 10,
+                                                contentLo: -100, contentHi: 300), 0)
+    }
+
+    func testAFittedPictureWithTheCursorInViewNeverMoves() {
+        let visible = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        XCTAssertNil(EdgeAutoPan.shift(cursor: CGPoint(x: 995, y: 300), visible: visible,
+                                       content: CGRect(x: 100, y: 0, width: 800, height: 600)))
+        let move = try? XCTUnwrap(EdgeAutoPan.shift(cursor: CGPoint(x: 995, y: 300), visible: visible,
+                                                    content: CGRect(x: -500, y: -300, width: 2000, height: 1200)))
+        XCTAssertEqual(move?.dx ?? 0, -67, accuracy: 1e-9)
+        XCTAssertEqual(move?.dy ?? 1, 0)
+    }
+
+    /// The Overview pane's follow was rewritten onto the shared rule: same views as before.
+    func testOverviewFollowingIsUnchangedByTheSharedRule() {
+        let displays = [OverviewPaneLayout.Display(id: 1, bounds: WorkspaceRect(x: 0, y: 0, width: 1920, height: 1080)),
+                        OverviewPaneLayout.Display(id: 2, bounds: WorkspaceRect(x: 1920, y: -200, width: 2152, height: 1440))]
+        let pane = WorkspaceRect(x: 40, y: 30, width: 900, height: 640)
+        func reference(_ l: OverviewPaneLayout, _ g: WorkspacePoint) -> WorkspacePoint {
+            guard let u = l.union, l.scale > 0 else { return l.center }
+            let p = l.panePoint(fromGlobal: g)
+            if l.scale <= l.fitScale, pane.contains(p) { return l.center }
+            let margin = 0.12 * min(pane.width, pane.height), c = l.center, scale = l.scale
+            func follow(_ position: Double, _ lo: Double, _ hi: Double, _ origin: Double, _ extent: Double, _ current: Double) -> Double {
+                let delta = position - min(max(position, lo + margin), hi - margin)
+                guard delta != 0 else { return current }
+                let half = min((hi - lo) / scale / 2, extent / 2)
+                let lower = min(origin + half, current), upper = max(origin + extent - half, current)
+                return min(max(current + delta / scale, lower), upper)
+            }
+            return WorkspacePoint(x: follow(p.x, pane.x, pane.maxX, u.x, u.width, c.x),
+                                  y: follow(p.y, pane.y, pane.maxY, u.y, u.height, c.y))
+        }
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<400 {
+            let zoom = Double.random(in: 0.7...8, using: &generator)
+            let center = WorkspacePoint(x: Double.random(in: -800...5000, using: &generator),
+                                        y: Double.random(in: -900...1600, using: &generator))
+            let l = OverviewPaneLayout(displays: displays, pane: pane, zoom: zoom, center: center,
+                                       fit: Bool.random(using: &generator) ? .fit : .fill)
+            let g = WorkspacePoint(x: Double.random(in: -100...4200, using: &generator),
+                                   y: Double.random(in: -300...1300, using: &generator))
+            let want = reference(l, g), got = l.following(cursor: g).center
+            XCTAssertEqual(got.x, want.x, accuracy: 1e-6 * max(1, abs(want.x)))
+            XCTAssertEqual(got.y, want.y, accuracy: 1e-6 * max(1, abs(want.y)))
+        }
+    }
+
+    func testAPaneFollowsInItsTurnedPicturesSpace() throws {
+        for rotation in [WorkspaceRotation.none, WorkspaceRotation(degrees: 90), WorkspaceRotation(degrees: 180),
+                         WorkspaceRotation(degrees: 270)] {
+            let t = TileContentTransform(tile: WorkspaceRect(x: 100, y: 50, width: 800, height: 600),
+                                         source: WorkspaceSize(width: 1600, height: 1000), rotation: rotation, fit: .fit,
+                                         zoom: WorkspacePaneZoom(scale: 3, centerX: 0.5, centerY: 0.5))
+            let cursor = WorkspacePoint(x: t.tile.maxX - 10, y: t.tile.midY)
+            let zoom = try XCTUnwrap(t.following(cursor: cursor), "\(rotation)")
+            let moved = TileContentTransform(tile: t.tile, source: t.source, rotation: rotation, fit: .fit, zoom: zoom)
+            let g = try XCTUnwrap(t.unclampedSourcePoint(fromCanvas: cursor))
+            XCTAssertEqual(moved.canvasPoint(fromSource: g).x, t.tile.maxX - 72, accuracy: 1e-6, "\(rotation): on the band")
+            XCTAssertEqual(moved.canvasPoint(fromSource: g).y, cursor.y, accuracy: 1e-6, "\(rotation): one axis only")
+            XCTAssertEqual(zoom.scale, 3, "never zooms")
+        }
+        let fitted = TileContentTransform(tile: WorkspaceRect(x: 0, y: 0, width: 800, height: 600),
+                                          source: WorkspaceSize(width: 1600, height: 1000), rotation: .none, fit: .fit)
+        XCTAssertNil(fitted.following(cursor: WorkspacePoint(x: 799, y: 300)), "a fitted pane never moves")
+    }
+
+    // MARK: Window mode panes on the Mac
+
+    private func zoomedPane(float: Bool = false) -> WorkspaceInputTargeting {
+        var t = WorkspaceInputTargeting()
+        t.canvas = CGSize(width: 2000, height: 1000)
+        t.windowFrames = [10: CGRect(x: 0, y: 0, width: 1000, height: 1000), 11: CGRect(x: 3000, y: 100, width: 1000, height: 500)]
+        var a = WorkspaceTileAssignment(tileID: "a", rect: .init(x: 0, y: 0, width: 0.5, height: 1), windowID: 10, windowGeneration: 1,
+                                        pid: 100, bundleID: "a", follow: .window, rotation: .none, fit: .fit, assignmentGeneration: 1)
+        a.zoom = WorkspacePaneZoom(scale: 2, centerX: 0.5, centerY: 0.5)
+        a.isFloat = float
+        _ = t.update(assignments: [
+            a,
+            WorkspaceTileAssignment(tileID: "b", rect: .init(x: 0.5, y: 0, width: 0.5, height: 1), windowID: 11, windowGeneration: 1,
+                                    pid: 200, bundleID: "b", follow: .window, rotation: .none, fit: .fit, assignmentGeneration: 2),
+        ])
+        t.setActive("a")
+        t.placePointer(at: WorkspacePoint(x: 0.25, y: 0.5))
+        return t
+    }
+
+    func testOlderReceiversKeepPanesStill() throws {
+        var t = zoomedPane()
+        XCTAssertEqual(t.autoPan, .legacy)
+        let target = try XCTUnwrap(t.resolveRelative(dx: 700, dy: 0))
+        XCTAssertEqual(target.point.x, 750, accuracy: 0.01, "kept on what the pane shows")
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX, 0.5)
+        XCTAssertTrue(t.takeFollowedTiles().isEmpty)
+    }
+
+    func testAZoomedPaneFollowsThePointerPastItsEdge() throws {
+        var t = zoomedPane()
+        t.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: false)
+        let inside = try XCTUnwrap(t.resolveRelative(dx: 300, dy: 0))
+        XCTAssertEqual(inside.point.x, 650, accuracy: 0.01, "outside the band: an ordinary move")
+        XCTAssertTrue(t.takeFollowedTiles().isEmpty)
+        let target = try XCTUnwrap(t.resolveRelative(dx: 400, dy: 0))
+        XCTAssertEqual(target.point.x, 850, accuracy: 0.01, "the pointer reaches the part that was hidden")
+        XCTAssertEqual(t.pointer.x * 2000, 880, accuracy: 0.01, "and stays on the band")
+        let followed = t.takeFollowedTiles()
+        XCTAssertEqual(followed["a"]?.before.centerX, 0.5)
+        XCTAssertEqual(followed["a"]?.now.centerX ?? 0, 0.66, accuracy: 1e-9)
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX ?? 0, 0.66, accuracy: 1e-9)
+        XCTAssertTrue(t.takeFollowedTiles().isEmpty, "taken once")
+        let end = try XCTUnwrap(t.resolveRelative(dx: 5000, dy: 0))
+        XCTAssertEqual(end.point.x, 1000, accuracy: 0.01, "at the window's edge the view stops")
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX ?? 0, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(t.assignment("b")?.zoom, .identity, "other panes untouched")
+    }
+
+    func testFloatsFollowOnlyWithTheirOwnSwitch() throws {
+        var t = zoomedPane(float: true)
+        t.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: false)
+        _ = t.resolveRelative(dx: 700, dy: 0)
+        XCTAssertEqual(t.assignment("a")?.zoom.centerX, 0.5)
+        t.autoPan = WorkspaceAutoPanWire(panes: false, overview: false, floats: true)
+        _ = t.resolveRelative(dx: 100, dy: 0)
+        XCTAssertGreaterThan(t.assignment("a")?.zoom.centerX ?? 0, 0.5)
+    }
+
+    // MARK: Setting and wire
+
+    func testTheSettingIsOnByDefaultAndReadsLeniently() throws {
+        XCTAssertEqual(ReceiverControlPreferences().autoPan, .standard)
+        XCTAssertEqual(AutoPanPreference.standard.mode, .on)
+        for surface in AutoPanSurface.allCases {
+            XCTAssertTrue(AutoPanPreference.standard.allows(surface))
+            XCTAssertFalse(AutoPanPreference(mode: .off).allows(surface))
+        }
+        let custom = AutoPanPreference(mode: .custom, custom: [.mirror, .floats])
+        XCTAssertEqual(AutoPanSurface.allCases.filter(custom.allows), [.mirror, .floats])
+        XCTAssertEqual(try JSONDecoder().decode(AutoPanPreference.self, from: JSONEncoder().encode(custom)), custom)
+        let newer = try JSONDecoder().decode(AutoPanPreference.self,
+                                             from: Data(#"{"mode":"smart","custom":["mirror","hologram"]}"#.utf8))
+        XCTAssertEqual(newer.mode, .on, "an unknown mode reads as On")
+        XCTAssertEqual(newer.custom, [.mirror], "an unknown view is dropped")
+        XCTAssertEqual(try JSONDecoder().decode(AutoPanPreference.self, from: Data("{}".utf8)), .standard)
+    }
+
+    func testSavedPreferencesWithoutAutoPanReadAsOnAndKeepEverythingElse() throws {
+        var saved = ReceiverControlPreferences.initial(isPad: false)
+        saved.hapticsEnabled = false
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+        object["autoPan"] = nil
+        let loaded = try JSONDecoder().decode(ReceiverControlPreferences.self,
+                                              from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(loaded.autoPan, .standard)
+        XCTAssertFalse(loaded.hapticsEnabled)
+        var off = saved
+        off.autoPan = AutoPanPreference(mode: .custom, custom: [.overview])
+        let back = try JSONDecoder().decode(ReceiverControlPreferences.self, from: JSONEncoder().encode(off))
+        XCTAssertEqual(back.autoPan, off.autoPan)
+        object["autoPan"] = "garbage"
+        let broken = try JSONDecoder().decode(ReceiverControlPreferences.self,
+                                              from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(broken.autoPan, .standard, "a damaged value never resets the other preferences")
+        XCTAssertFalse(broken.hapticsEnabled)
+    }
+
+    func testTheWorkspaceRequestCarriesWhatToFollow() {
+        XCTAssertEqual(WorkspaceAutoPanWire(wire: nil), .legacy, "an older receiver: the Overview pane only")
+        XCTAssertEqual(WorkspaceAutoPanWire(wire: "yes"), .legacy)
+        XCTAssertEqual(WorkspaceAutoPanWire(wire: ["panes": true]), WorkspaceAutoPanWire(panes: true, overview: false, floats: false))
+        let custom = WorkspaceAutoPanWire(AutoPanPreference(mode: .custom, custom: [.overview, .floats]))
+        XCTAssertEqual(WorkspaceAutoPanWire(wire: custom.wire), custom)
+        XCTAssertEqual(WorkspaceAutoPanWire(AutoPanPreference(mode: .off)), WorkspaceAutoPanWire(panes: false, overview: false, floats: false))
+        let layout = WorkspaceLayout()
+        let request = WorkspaceRequests.workspace(layout, frames: WorkspaceGeometry.frames(for: layout, in: WorkspaceSize(width: 100, height: 100)),
+                                                  host: "h", focus: nil, generation: { _ in nil }, autoPan: custom)
+        XCTAssertEqual(WorkspaceAutoPanWire(wire: request[WorkspaceAutoPanWire.key]), custom)
+        XCTAssertNil(WorkspaceRequests.workspace(layout, frames: WorkspaceGeometry.frames(for: layout, in: WorkspaceSize(width: 100, height: 100)),
+                                                 host: "h", focus: nil, generation: { _ in nil })[WorkspaceAutoPanWire.key])
+    }
+
+    func testTheReceiverReadsAFollowedViewOnlyForTheViewItAskedFor() throws {
+        let event = WorkspaceEvent.parse(type: WireMessage.workspaceState, ["tiles": [
+            ["id": "a", "window": 1, "gen": 1, "state": "live", "rotation": 90, "fit": "fill",
+             "zoom": [2.0, 0.7, 0.5], "asked": [2.0, 0.5, 0.5]],
+            ["id": "b", "window": 2, "gen": 1, "state": "live", "zoom": [2.0, 0.7, 0.5]],
+        ]])
+        guard case .state(let s)? = event else { return XCTFail("not parsed") }
+        let followed = try XCTUnwrap(s.tiles[0].followed)
+        XCTAssertEqual(followed.zoom, WorkspacePaneZoom(scale: 2, centerX: 0.7, centerY: 0.5))
+        XCTAssertNil(s.tiles[1].followed, "no `asked`: the pane shows what was asked for")
+        var tile = WorkspaceTile(id: "a", source: nil)
+        tile.zoom = WorkspacePaneZoom(scale: 2, centerX: 0.5, centerY: 0.5)
+        tile.rotation = WorkspaceRotation(degrees: 90)
+        tile.fit = .fill
+        XCTAssertTrue(followed.applies(to: tile))
+        tile.zoom = WorkspacePaneZoom(scale: 2.5, centerX: 0.5, centerY: 0.5)
+        XCTAssertFalse(followed.applies(to: tile), "a newer pinch here wins")
+        tile.zoom = WorkspacePaneZoom(scale: 2, centerX: 0.5, centerY: 0.5)
+        tile.fit = .fit
+        XCTAssertFalse(followed.applies(to: tile))
+    }
+}
+
+/// What's New: shown once after an update, never after a fresh install or a new build of the
+/// same release.
+final class WhatsNewTests: XCTestCase {
+    func testReleaseKeysIgnoreBuildsAndPatchesAndDevBuildsShowTheNewest() {
+        XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: "2.2.0"), "2.2")
+        XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: "2.2.3"), "2.2")
+        XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: "2.10"), "2.10")
+        XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: "0.0.0"), WhatsNewCatalog.latest?.version)
+        XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: nil), WhatsNewCatalog.latest?.version)
+        XCTAssertTrue(WhatsNewPolicy.isVersion("2.9", olderThan: "2.10"))
+        XCTAssertFalse(WhatsNewPolicy.isVersion("2.2", olderThan: "2.2"))
+    }
+
+    func testTheDecision() {
+        let notes: (String) -> Bool = { $0 == "2.2" || $0 == "2.4" }
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.2", lastSeen: nil, usedBefore: false, hasNotes: notes),
+                       .markSeen("2.2"), "a fresh install: onboarding, not What's New")
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.2", lastSeen: nil, usedBefore: true, hasNotes: notes),
+                       .show("2.2"), "an update from a version before What's New")
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.2", lastSeen: "2.2", usedBefore: true, hasNotes: notes),
+                       .none, "seen: a new build of the same release shows nothing")
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.3", lastSeen: "2.2", usedBefore: true, hasNotes: notes),
+                       .markSeen("2.3"), "a release without notes is passed over")
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.4", lastSeen: "2.3", usedBefore: true, hasNotes: notes), .show("2.4"))
+        XCTAssertEqual(WhatsNewPolicy.decide(current: "2.2", lastSeen: "2.4", usedBefore: true, hasNotes: notes),
+                       .none, "an older build after a newer one")
+        XCTAssertEqual(WhatsNewPolicy.decide(current: nil, lastSeen: nil, usedBefore: true, hasNotes: notes), .none)
+    }
+
+    func testTheStoreRemembersAndNeverStepsBack() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WhatsNewTests-\(UUID().uuidString)"))
+        let store = WhatsNewStore(defaults: defaults)
+        XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: false))
+        XCTAssertEqual(store.lastSeen, "2.2", "a fresh install is marked at once")
+        defaults.removeObject(forKey: WhatsNewStore.lastSeenKey)
+        XCTAssertEqual(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "2.2")
+        XCTAssertNil(store.lastSeen, "shown, not yet seen: it comes back until dismissed")
+        XCTAssertEqual(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "2.2")
+        store.markSeen("2.2")
+        XCTAssertNil(store.evaluate(marketingVersion: "2.2.1", usedBefore: true))
+        store.markSeen("2.1")
+        XCTAssertEqual(store.lastSeen, "2.2")
+    }
+
+    func testEveryReleaseHasNotesForEveryPlatform() {
+        XCTAssertFalse(WhatsNewCatalog.releases.isEmpty)
+        for release in WhatsNewCatalog.releases {
+            XCTAssertEqual(Set(release.items.map(\.id)).count, release.items.count, "unique ids in \(release.version)")
+            for platform in WhatsNewPlatform.allCases {
+                let items = release.items(for: platform)
+                XCTAssertFalse(items.isEmpty, "\(release.version) on \(platform)")
+                XCTAssertLessThanOrEqual(items.count, 7, "brief")
+            }
+            XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: release.version), release.version)
+        }
+    }
+}

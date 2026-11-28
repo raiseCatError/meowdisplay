@@ -172,6 +172,11 @@ struct SystemSettingsView: View {
                     // non-interactive detail row.
                     .contentShape(Rectangle())
                     .onTapGesture { registerCatModeTap() }
+                Button {
+                    MacWhatsNew.showCurrent()
+                } label: {
+                    Label("What's New", systemImage: "sparkles")
+                }
                 Link(destination: ProjectLinks.gitHub) {
                     Label("MeowDisplay on GitHub", systemImage: "link")
                 }

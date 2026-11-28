@@ -2761,6 +2761,28 @@ doesn't know `gone` ignores it.
   an undoable edit, and undo never brings a closed window back. A window that closed while
   disconnected isn't removed (it shows as unavailable, as before).
 
+#### 6.10 addendum: Auto-Pan (`workspaceRequest` `autoPan`, `workspaceState` `asked`)
+
+Additive: a Mac that doesn't know `autoPan` ignores it; a receiver that doesn't know `asked`
+ignores it.
+
+- Receiver → Mac, in `workspaceRequest`: `"autoPan":{"panes":B,"overview":B,"floats":B}`, which
+  Window-mode views follow this receiver's relative pointer (Trackpad, mice) near their edges:
+  window and Full Desktop panes, the Overview pane, floating panes. A missing key inside the
+  object is false. A request without `autoPan` (older receivers) keeps the earlier behaviour: the
+  Overview pane follows, nothing else does.
+- Following uses the Overview pane's rule (`EdgeAutoPan`): within 12% of the pane's shorter side
+  of its edge, the view moves just enough to keep the pointer there, never past the picture's
+  edges, never zooming; a view panned past an edge by hand stays unless following brings it back.
+  The pointer then moves over the pane's whole picture, not only what shows. Absolute input
+  (touches, a pointer over the picture) never moves a view.
+- Mac → receiver, in `workspaceState`, for a window or display pane (or float) whose view
+  followed: `zoom` is the view shown and `"asked":[scale,cx,cy]` the requested zoom it moved
+  from. The Mac keeps the followed view while the receiver keeps asking for that zoom, rotation and
+  fit for the same pane (a move or resize keeps it); any other request, or a new pane generation,
+  drops it. The receiver starts its next pinch or pan, and draws a float it holds, from `zoom`
+  while `asked`, `rotation` and `fit` match what it asks for.
+
 #### 6.10 addendum: Add to Current Stage (`windowAction` `addToStage`)
 
 `{"type":"windowAction","action":"addToStage","window":ID,"gen":G}` (needs control, Window mode):

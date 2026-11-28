@@ -339,7 +339,7 @@ struct OverviewPaneLayout: Equatable, Sendable {
         var bounds: WorkspaceRect
     }
 
-    static let edgeMarginShare = 0.12
+    static let edgeMarginShare = EdgeAutoPan.marginShare
     static let scrollPixelsPerPoint = 2.0
     static let edgeInset = 1e-3
 
@@ -426,24 +426,23 @@ struct OverviewPaneLayout: Equatable, Sendable {
         OverviewPaneLayout(displays: displays, pane: pane, zoom: zoom, center: g, fit: transform.fit)
     }
 
-    /// Follow a moving cursor near the pane edges. Automatic panning stops at the arrangement
-    /// edges while manual panning can leave empty space around the displays.
+    /// Follow a moving cursor near the pane edges (`EdgeAutoPan`, the rule every zoomable view
+    /// shares). Automatic panning stops at the arrangement edges while manual panning can leave
+    /// empty space around the displays.
     func following(cursor g: WorkspacePoint) -> OverviewPaneLayout {
         guard let u = union, scale > 0 else { return self }
         let p = panePoint(fromGlobal: g)
         if scale <= fitScale, pane.contains(p) { return self }
-        let margin = Self.edgeMarginShare * min(pane.width, pane.height)
+        let margin = EdgeAutoPan.margin(width: pane.width, height: pane.height)
         let c = center
-        func follow(_ position: Double, _ lo: Double, _ hi: Double, _ origin: Double, _ extent: Double, _ current: Double) -> Double {
-            let delta = position - min(max(position, lo + margin), hi - margin)
-            guard delta != 0 else { return current }
-            let half = min((hi - lo) / scale / 2, extent / 2)
-            // Keep a manually panned view where it is unless following the cursor brings it back.
-            let lower = min(origin + half, current), upper = max(origin + extent - half, current)
-            return min(max(current + delta / scale, lower), upper)
-        }
-        let next = WorkspacePoint(x: follow(p.x, pane.x, pane.maxX, u.x, u.width, c.x),
-                                  y: follow(p.y, pane.y, pane.maxY, u.y, u.height, c.y))
+        let lo = panePoint(fromGlobal: WorkspacePoint(x: u.x, y: u.y))
+        let hi = panePoint(fromGlobal: WorkspacePoint(x: u.maxX, y: u.maxY))
+        // The arrangement moves by the shift; the camera's centre the other way.
+        let dx = EdgeAutoPan.contentShift(position: p.x, visibleLo: pane.x, visibleHi: pane.maxX, margin: margin,
+                                          contentLo: lo.x, contentHi: hi.x)
+        let dy = EdgeAutoPan.contentShift(position: p.y, visibleLo: pane.y, visibleHi: pane.maxY, margin: margin,
+                                          contentLo: lo.y, contentHi: hi.y)
+        let next = WorkspacePoint(x: c.x - dx / scale, y: c.y - dy / scale)
         return next == c ? self : centered(on: next)
     }
 
