@@ -28,18 +28,14 @@ final class LocalCalculatorTourTests: XCTestCase {
     @MainActor
     private func tour(prefix: String) {
         enterDemo()
-        revealControls(calculatorButton)
-        XCTAssertTrue(calculatorButton.waitForExistence(timeout: 5), "shown by default")
-        snapshot("\(prefix)-01-default")
-
-        setCalculatorInFunctionTrayEditor(shown: false)
         revealControls(element("Settings"))
-        XCTAssertFalse(calculatorButton.exists, "removed from Edit Function Tray")
-        snapshot("\(prefix)-02-removed")
+        XCTAssertFalse(calculatorButton.exists, "hidden by default")
+        snapshot("\(prefix)-01-default")
 
         setCalculatorInFunctionTrayEditor(shown: true)
         revealControls(calculatorButton)
-        XCTAssertTrue(calculatorButton.waitForExistence(timeout: 5), "added back from Edit Function Tray")
+        XCTAssertTrue(calculatorButton.waitForExistence(timeout: 5), "added from Edit Function Tray")
+        snapshot("\(prefix)-02-added")
 
         let buttonFrame = calculatorButton.frame
         calculatorButton.tap()
@@ -99,6 +95,11 @@ final class LocalCalculatorTourTests: XCTestCase {
         sleep(1)
         XCTAssertFalse(result.exists, "its button closes it again")
         snapshot("\(prefix)-06-closed")
+
+        setCalculatorInFunctionTrayEditor(shown: false)
+        revealControls(element("Settings"))
+        XCTAssertFalse(calculatorButton.exists, "removed from Edit Function Tray")
+        snapshot("\(prefix)-07-removed")
 
         app.buttons["Exit Demo"].tap()
     }
