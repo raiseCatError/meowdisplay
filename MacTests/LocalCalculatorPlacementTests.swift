@@ -257,6 +257,14 @@ final class LocalCalculatorPlacementTests: XCTestCase {
         }
     }
 
+    func testSavesKeepTheRevisionEarlier22BuildsLookFor() throws {
+        var off = ReceiverControlPreferences.initial(isPad: false)
+        off.showsCalculatorButton = false
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(off)) as? [String: Any])
+        XCTAssertEqual(object["calculatorDefaultRevision"] as? Int, 1,
+                       "a rollback to a round 6 build must not see a missing revision and turn the button on")
+    }
+
     func testADowngradeAndSaveLosesOnlyTheButtonChoice() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "LocalCalculatorPlacementTests-\(UUID().uuidString)"))
         let repository = ReceiverControlPreferencesRepository(defaults: defaults)

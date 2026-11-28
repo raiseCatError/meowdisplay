@@ -1724,7 +1724,12 @@ private struct AboutSettingsPage: View {
                         Label("What's New", systemImage: "sparkles")
                     }
                     .settingsAnchor("whatsNew")
-                    .sheet(isPresented: $showWhatsNew) {
+                    .sheet(isPresented: $showWhatsNew, onDismiss: {
+                        // Read here: Home doesn't show this release again.
+                        if release.version == WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion) {
+                            WhatsNewStore().markSeen(release.version)
+                        }
+                    }) {
                         WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
                     }
                 }

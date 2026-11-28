@@ -604,6 +604,12 @@ struct ReceiverScreen: View {
     private func presentWhatsNewSoon() {
         guard whatsNewPending != nil, !showWhatsNew else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            // Already read from Settings › About: nothing waits.
+            if let version = whatsNewPending, let seen = WhatsNewStore().lastSeen,
+               !WhatsNewPolicy.isVersion(seen, olderThan: version) {
+                whatsNewPending = nil
+                return
+            }
             guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else { return }
             showWhatsNew = true
         }
@@ -4091,6 +4097,7 @@ struct VideoLayerView: UIViewRepresentable {
                             _ = workspaceTouch?(n)
                             continue
                         }
+                        endAutoPanEligibility()
                         receiver.sendPointerMove(x: n.x, y: n.y)
                         receiver.sendPointerDown(button: button, clickCount: max(t.tapCount, 1),
                                                  workspacePoint: workspaceTouch == nil ? nil : n)
@@ -4108,6 +4115,7 @@ struct VideoLayerView: UIViewRepresentable {
                     if !videoEnabled || held.windowTrackpad {
                         moveRelativeHardwarePointer(to: location, windowTrackpad: held.windowTrackpad)
                     } else if let n = currentTransform.remotePoint(forView: location) {
+                        endAutoPanEligibility()
                         receiver.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
                     }
                 default:
@@ -5567,6 +5575,12 @@ struct VideoLayerView: UIViewRepresentable {
 
         func setAutoPanEnabled(_ enabled: Bool) { autoPanEnabled = enabled }
 
+        private static func isRightAngle(_ radians: CGFloat) -> Bool {
+            guard radians.isFinite else { return false }
+            let quarters = radians / (.pi / 2)
+            return abs(quarters - quarters.rounded()) < 1e-3
+        }
+
         /// Absolute input (a finger, a pointer over the picture, a scroll that places the
         /// pointer) puts the pointer where it points: nothing for the view to follow.
         private func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
@@ -5578,6 +5592,8 @@ struct VideoLayerView: UIViewRepresentable {
         private func followCursorIfNeeded() {
             guard autoPanEnabled, videoEnabled, workspacePinch == nil, cursorOffDisplay == nil, cursorVisible,
                   manualZoom.scale > ManualViewportState.minScale + 1e-3,
+                  // A picture turned to a free angle has empty corners inside its box.
+                  Self.isRightAngle(manualZoom.rotationRadians),
                   CACurrentMediaTime() - lastRelativePointerMove < Self.autoPanFollowWindow,
                   !manualViewportGestureActive, currentTransform.isValid else { return }
             let base = presentationBase()

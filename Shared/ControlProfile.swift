@@ -1159,6 +1159,9 @@ struct ReceiverControlPreferences: Codable, Equatable {
     /// lives beside the profiles rather than in them, and older builds see
     /// only a key they ignore.
     var showsCalculatorButton = false
+    /// Written as 1 and never read: pre-release 2.2 builds (round 6 and earlier) turned the
+    /// button on once when it was missing, so a rollback to one keeps an Off choice.
+    private(set) var calculatorDefaultRevision = 1
     /// Auto-Pan (`AutoPanPreference`): On by default. Settings saved before it existed read as
     /// On; older builds ignore the key.
     var autoPan = AutoPanPreference.standard

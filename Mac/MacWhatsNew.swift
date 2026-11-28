@@ -27,7 +27,8 @@ enum MacWhatsNew {
     /// a session or control request), and this Mac isn't being used as a display.
     static var isCalm: Bool {
         let c = SenderController.shared
-        return c.sessions.isEmpty && !c.receiverModeEnabled && c.pairingMessage == nil
+        return c.sessions.isEmpty && !c.receiverModeEnabled
+            && c.pairingPrompt.pending == nil && c.pairingPrompt.confirmedLocally == nil
             && c.sessionApprovalPrompt.approvals.entries.isEmpty && c.inputControlPrompt.pending == nil
     }
 

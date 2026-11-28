@@ -2070,9 +2070,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }
         guard changed else { return }
         dirty = true
+        // Soon after the frame that shows it, so a pinch started on that frame starts from it.
         if !paneStatePending {
             paneStatePending = true
-            queue.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            queue.asyncAfter(deadline: .now() + 0.03) { [weak self] in
                 guard let self else { return }
                 self.paneStatePending = false
                 if self.running { self.sendState() }

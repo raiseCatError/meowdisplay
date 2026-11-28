@@ -1026,7 +1026,9 @@ final class WorkspaceModel: ObservableObject {
     /// receiver still asks for the view it was moved from; nil otherwise.
     func followedZoom(_ id: String) -> WorkspacePaneZoom? {
         // The same window as the state describes: another tab with the same view never takes it.
-        guard let tile = layout.tiles[id], let state = tileState(id), state.windowID == tile.source?.windowID,
+        guard let tile = layout.tiles[id], let source = tile.source, let state = tileState(id),
+              // A display may come back under another id; it is still this pane's display.
+              source.isDisplay ? WorkspaceSource.isDisplayKey(state.windowID) : state.windowID == source.windowID,
               let f = state.followed, f.applies(to: tile) else { return nil }
         return f.zoom
     }
