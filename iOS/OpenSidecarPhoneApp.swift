@@ -587,12 +587,17 @@ struct ReceiverScreen: View {
         }
     }
 
+    /// Something that must not wait behind What's New: a session, a pairing or an invitation.
+    private var whatsNewMustYield: Bool {
+        let prompt = model.receiver.pairingPrompt
+        return model.receiver.connected || prompt.pending != nil || prompt.confirmedLocally != nil
+            || model.receiver.pendingSessionApproval != nil
+    }
+
     /// What's New may come up: Home with no session or demo, and nothing else asking for attention.
     private var whatsNewCanShow: Bool {
-        let prompt = model.receiver.pairingPrompt
-        return route == .idle && !model.receiver.connected && !showSettings && !showOnboarding && !showDataSuggestion
+        route == .idle && !whatsNewMustYield && !showSettings && !showOnboarding && !showDataSuggestion
             && requiredUpdate == nil && recommendedUpdate == nil
-            && prompt.pending == nil && prompt.confirmedLocally == nil
     }
 
     /// After a moment, so a Mac reconnecting at launch goes first.
@@ -1625,9 +1630,9 @@ struct ReceiverScreen: View {
         .onChange(of: route) { _ in presentWhatsNewSoon() }
         .onChange(of: showSettings) { _ in presentWhatsNewSoon() }
         .onChange(of: showOnboarding) { _ in presentWhatsNewSoon() }
-        .onChange(of: model.receiver.connected) { connected in
-            if connected, showWhatsNew {
-                // Never in front of a session: it comes back on Home.
+        .onChange(of: whatsNewMustYield) { mustYield in
+            if mustYield, showWhatsNew {
+                // Never in front of a session, a pairing or an invitation: it comes back on Home.
                 whatsNewInterrupted = true
                 showWhatsNew = false
             } else {
