@@ -13,6 +13,10 @@ let macAppURL = ProjectLinks.gitHub
 
 @main
 struct OpenSidecarPhoneApp: App {
+    init() {
+        _ = WhatsNewLaunch.pending
+    }
+
     var body: some Scene {
         WindowGroup {
             #if DEBUG
@@ -46,6 +50,18 @@ struct OpenSidecarPhoneApp: App {
             #endif
         }
     }
+}
+
+/// What's New for this launch (`WhatsNewCatalog`), decided once before any view appears, so
+/// nothing in the launch (a first connection, closing onboarding) can make a fresh install look
+/// like an update.
+enum WhatsNewLaunch {
+    static let pending: String? = {
+        let defaults = UserDefaults.standard
+        return WhatsNewStore(defaults: defaults).evaluate(
+            marketingVersion: WhatsNewStore.bundleMarketingVersion,
+            usedBefore: defaults.bool(forKey: "hasConnectedBefore") || defaults.bool(forKey: "onboardingDismissed"))
+    }()
 }
 
 // MARK: - Shake to open settings
@@ -1628,9 +1644,8 @@ struct ReceiverScreen: View {
             if !hasConnectedBefore && !onboardingDismissed {
                 showOnboarding = true
             }
-            // Before anything below marks this device as used: a fresh install never sees it.
-            whatsNewPending = WhatsNewStore().evaluate(marketingVersion: WhatsNewStore.bundleMarketingVersion,
-                                                       usedBefore: hasConnectedBefore || onboardingDismissed)
+            // Decided at launch, before anything marked this device as used (`WhatsNewLaunch`).
+            whatsNewPending = WhatsNewLaunch.pending
             presentWhatsNewSoon()
         }
         .onChange(of: route) { _ in presentWhatsNewSoon() }
