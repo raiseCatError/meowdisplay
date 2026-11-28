@@ -2197,10 +2197,7 @@ extension ReceiverControlOverlay {
         if store.isPad { tray = tray.filter { $0.modifier != nil } }
         let function = store.preferences.functionTrayCanBeShown
             ? store.activeFunctionTrayProfile.visibleGroups(landscape: landscape).flatMap { $0 } : []
-        // Phone-style trays (iPhone, a compact iPad window) stand on their side in landscape
-        // (`ControlTrayGeometry`); the roomy iPad's modifiers keep their strip.
-        let axis: ControlTrayAxis = !store.isPad && landscape ? .vertical : .horizontal
-        return ControlRearrangeContent(tray: tray, function: function, axis: axis)
+        return ControlRearrangeContent(tray: tray, function: function)
     }
 
     fileprivate func rearrangeSheet() -> some View {
