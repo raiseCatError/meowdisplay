@@ -2767,7 +2767,8 @@ Additive: a Mac that doesn't know `autoPan` ignores it; a receiver that doesn't 
 ignores it.
 
 - Receiver → Mac, in `workspaceRequest`: `"autoPan":{"panes":B,"overview":B,"floats":B}`, which
-  Window-mode views follow this receiver's relative pointer (Trackpad, mice) near their edges:
+  Window-mode views follow this receiver's Trackpad-mode relative pointer (`pointer`
+  `moveRelative` with `trackpadPoints`) near their edges:
   window and Full Desktop panes, the Overview pane, floating panes. A missing key inside the
   object is false. A request without `autoPan` (older receivers) keeps the earlier behaviour: the
   Overview pane follows, nothing else does.
@@ -2775,13 +2776,16 @@ ignores it.
   of its edge, the view moves just enough to keep the pointer there, never past the picture's
   edges, never zooming; a view panned past an edge by hand stays unless following brings it back.
   The pointer then moves over the pane's whole picture, not only what shows. Absolute input
-  (touches, a pointer over the picture) never moves a view.
+  (touches, a pointer over the picture) and relative moves without `trackpadPoints` (Direct
+  Touch's precision move) never move a window or display pane's view.
 - Mac → receiver, in `workspaceState`, for a window or display pane (or float) whose view
-  followed: `zoom` is the view shown and `"asked":[scale,cx,cy]` the requested zoom it moved
-  from. The Mac keeps the followed view while the receiver keeps asking for that zoom, rotation and
-  fit for the same pane (a move or resize keeps it); any other request, or a new pane generation,
-  drops it. The receiver starts its next pinch or pan, and draws a float it holds, from `zoom`
-  while `asked`, `rotation` and `fit` match what it asks for.
+  followed and a frame drawing it went out: `zoom` is that drawn view, `"asked":[scale,cx,cy]` the
+  requested zoom it moved from and `view` the request's view epoch it answers (until such a frame,
+  the state reports the asked view with no `asked`). The Mac keeps the followed view while the
+  receiver keeps asking for that zoom, rotation and fit for the same pane (a move or resize keeps
+  it); any other request, or a new pane generation, drops it. The receiver starts its next pinch or
+  pan, and draws a float it holds, from `zoom` while `view` is the epoch it last sent for that pane
+  and `asked`, `rotation` and `fit` match what it asks for.
 
 #### 6.10 addendum: Add to Current Stage (`windowAction` `addToStage`)
 

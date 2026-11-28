@@ -259,12 +259,13 @@ final class EdgeAutoPanTests: XCTestCase {
     func testTheReceiverReadsAFollowedViewOnlyForTheViewItAskedFor() throws {
         let event = WorkspaceEvent.parse(type: WireMessage.workspaceState, ["tiles": [
             ["id": "a", "window": 1, "gen": 1, "state": "live", "rotation": 90, "fit": "fill",
-             "zoom": [2.0, 0.7, 0.5], "asked": [2.0, 0.5, 0.5]],
+             "zoom": [2.0, 0.7, 0.5], "asked": [2.0, 0.5, 0.5], "view": 7],
             ["id": "b", "window": 2, "gen": 1, "state": "live", "zoom": [2.0, 0.7, 0.5]],
         ]])
         guard case .state(let s)? = event else { return XCTFail("not parsed") }
         let followed = try XCTUnwrap(s.tiles[0].followed)
         XCTAssertEqual(followed.zoom, WorkspacePaneZoom(scale: 2, centerX: 0.7, centerY: 0.5))
+        XCTAssertEqual(followed.viewEpoch, 7, "the request it answers")
         XCTAssertNil(s.tiles[1].followed, "no `asked`: the pane shows what was asked for")
         var tile = WorkspaceTile(id: "a", source: nil)
         tile.zoom = WorkspacePaneZoom(scale: 2, centerX: 0.5, centerY: 0.5)

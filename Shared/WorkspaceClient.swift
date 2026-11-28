@@ -181,6 +181,8 @@ struct WorkspaceFollowedView: Equatable, Sendable {
     var asked: WorkspacePaneZoom
     var rotation: Int
     var fit: String
+    /// The request's view epoch it answers (`view`); nil from a Mac that doesn't say.
+    var viewEpoch: Int? = nil
 
     static let askedKey = "asked"
 
@@ -351,7 +353,8 @@ enum WorkspaceEvent: Sendable {
                                           : WorkspacePaneZoom(wire: t[WorkspaceFollowedView.askedKey]).flatMap { asked in
                                               WorkspacePaneZoom(wire: t["zoom"]).map {
                                                   WorkspaceFollowedView(zoom: $0, asked: asked, rotation: t["rotation"] as? Int ?? 0,
-                                                                        fit: t["fit"] as? String ?? WorkspaceFit.fit.rawValue)
+                                                                        fit: t["fit"] as? String ?? WorkspaceFit.fit.rawValue,
+                                                                        viewEpoch: t["view"] as? Int)
                                               }
                                           })
             }
@@ -686,8 +689,9 @@ final class WorkspaceModel: ObservableObject {
             // Folded Mission Control notices last only while it stays open.
             if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] }
             followedViews = Dictionary(uniqueKeysWithValues: (remote?.tiles ?? []).compactMap { item in
-                guard let view = item.followed, let source = layout.tiles[item.id]?.source,
-                      echoDescribes(item, source) else { return nil }
+                // Only an answer to the request for the view this pane shows now.
+                guard let view = item.followed, let epoch = view.viewEpoch, epoch == viewEpochs[item.id],
+                      let source = layout.tiles[item.id]?.source, echoDescribes(item, source) else { return nil }
                 return (item.id, (source, view))
             })
         }

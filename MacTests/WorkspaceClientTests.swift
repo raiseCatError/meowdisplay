@@ -957,29 +957,42 @@ final class OverviewPaneReceiverTests: XCTestCase {
     /// Auto-Pan's followed view belongs to the display the Mac describes: a state still about
     /// another display (the tab shown before) never anchors this one, while a display that came
     /// back under a new id still does.
-    func testAFollowedViewAnchorsOnlyThePaneDisplayItDescribes() throws {
+    func testAFollowedViewAnchorsOnlyThePaneDisplayItDescribes() async throws {
         var displays = twoDisplays
         displays[0].displayUUID = UUID().uuidString
         displays[1].displayUUID = UUID().uuidString
-        let m = model(displays: displays)
+        var sent: [[String: Any]] = []
+        let m = model(displays: displays, sent: { sent.append($0) })
         m.choose(m.displayWindow(displays[0]), asNewTile: false)
         let pane = try XCTUnwrap(m.layout.orderedTileIDs.first)
-        func state(_ key: UInt32) {
+        // The view epoch of the latest request for the pane (after the send debounce).
+        func requestedEpoch() async throws -> Int {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let request = try XCTUnwrap(sent.last { $0["type"] as? String == WireMessage.workspaceRequest })
+            let tile = try XCTUnwrap((request["tiles"] as? [[String: Any]])?.first { $0["id"] as? String == pane })
+            return try XCTUnwrap(tile["view"] as? Int)
+        }
+        func state(_ key: UInt32, view: Int) {
             m.apply(WorkspaceEvent.parse(type: WireMessage.workspaceState, ["tiles": [
-                ["id": pane, "window": Int(key), "gen": 1, "state": "live", "zoom": [1.0, 0.6, 0.5], "asked": [1.0, 0.5, 0.5]],
+                ["id": pane, "window": Int(key), "gen": 1, "state": "live", "zoom": [1.0, 0.6, 0.5],
+                 "asked": [1.0, 0.5, 0.5], "view": view],
             ]])!)
         }
         let followed = WorkspacePaneZoom(scale: 1, centerX: 0.6, centerY: 0.5)
-        state(WorkspaceSource.displayKey(displays[0].id))
+        var epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch)
         XCTAssertEqual(m.followedZoom(pane), followed)
-        state(WorkspaceSource.displayKey(displays[1].id))
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch + 1000)
+        XCTAssertNil(m.followedZoom(pane), "an answer to another request")
+        state(WorkspaceSource.displayKey(displays[1].id), view: epoch)
         XCTAssertNil(m.followedZoom(pane), "another display's view")
 
         var replugged = displays[0]
         replugged.id = 85
         m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
                                                  unavailable: false, displays: [replugged, displays[1]])))
-        state(WorkspaceSource.displayKey(85))
+        epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(85), view: epoch)
         XCTAssertEqual(m.followedZoom(pane), followed, "the same display under its new id")
 
         // Another display now has the old id: its view is not this pane's.
@@ -987,15 +1000,23 @@ final class OverviewPaneReceiverTests: XCTestCase {
         newcomer.displayUUID = UUID().uuidString
         m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
                                                  unavailable: false, displays: [replugged, displays[1], newcomer])))
-        state(WorkspaceSource.displayKey(displays[0].id))
+        epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch)
         XCTAssertNil(m.followedZoom(pane), "the display that took the old id")
 
         // A view reported for this pane's display never carries over to what the pane shows next.
-        state(WorkspaceSource.displayKey(85))
+        state(WorkspaceSource.displayKey(85), view: epoch)
         XCTAssertEqual(m.followedZoom(pane), followed)
         m.choose(m.displayWindow(newcomer), asNewTile: false)
         XCTAssertEqual(m.layout.tiles[pane]?.source.flatMap { m.display(for: $0) }?.id, newcomer.id)
         XCTAssertNil(m.followedZoom(pane), "until the Mac reports on the newly shown display")
+        // A late report naming the reused id, for the request before the switch, isn't taken either.
+        let switched = try await requestedEpoch()
+        XCTAssertNotEqual(switched, epoch)
+        state(WorkspaceSource.displayKey(newcomer.id), view: epoch)
+        XCTAssertNil(m.followedZoom(pane))
+        state(WorkspaceSource.displayKey(newcomer.id), view: switched)
+        XCTAssertEqual(m.followedZoom(pane), followed, "its own report")
     }
 
     func testOverviewTabKeepsTheCurrentLayoutAndRestoresFromDisk() throws {

@@ -590,6 +590,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let requested: WorkspacePaneZoom
         let zoom: WorkspacePaneZoom
     }
+    /// What a frame composed now draws for `a`'s followed view (nil: it shows the asked view).
+    private static func drawnView(_ a: WorkspaceTileAssignment) -> DrawnPaneView? {
+        a.requestedZoom.map { DrawnPaneView(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch, requested: $0, zoom: a.zoom) }
+    }
     private static let paneStateInterval: TimeInterval = 0.03
     /// Under `inputLock`: a `paneCamerasMoved` is already queued.
     private var paneCameraPending = false
@@ -880,9 +884,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             }
             deliverFrame?(buffer)
             for a in assignments where a.isOnCanvas && !a.isOverview {
-                let view = a.requestedZoom.map {
-                    DrawnPaneView(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch, requested: $0, zoom: a.zoom)
-                }
+                let view = Self.drawnView(a)
                 // A followed view drawn for the first time (whichever path set it): tell the receiver.
                 if view != drawnPaneViews[a.tileID] {
                     if view != nil { paneStateAfterFrame = true }
@@ -895,6 +897,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 echoedViews.merge(changed) { _, new in new }
                 sendMessage?(["type": WireMessage.workspaceView, "tiles": changed])
             }
+        }
+        // Nothing drawn while a followed view waits: the next tick tries again.
+        if !didDeliver, assignments.contains(where: { $0.isOnCanvas && !$0.isOverview && Self.drawnView($0) != drawnPaneViews[$0.tileID] }) {
+            dirty = true
         }
         // A view Auto-Pan moved is now drawn: the receiver hears of it (coalesced; a later tick
         // sends what is still waiting, and that tick composes because `dirty` stays set). Nothing
@@ -1812,6 +1818,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                    d.viewEpoch == a.viewEpoch, d.requested == asked {
                     tile["zoom"] = d.zoom.wire
                     tile[WorkspaceFollowedView.askedKey] = asked.wire
+                    tile["view"] = a.viewEpoch   // the request this answers
                 } else {
                     tile["zoom"] = asked.wire
                 }
