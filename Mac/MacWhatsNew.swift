@@ -24,12 +24,14 @@ enum MacWhatsNew {
     private static var yieldTimer: Timer?
 
     /// Nothing that must not wait behind the notes: no device connected or asking (pairing,
-    /// a session or control request), and this Mac isn't being used as a display.
+    /// a session or control request), this Mac isn't being used as a display, and no update is
+    /// being checked for or installed.
     static var isCalm: Bool {
         let c = SenderController.shared
         return c.sessions.isEmpty && !c.receiverModeEnabled
             && c.pairingPrompt.pending == nil && c.pairingPrompt.confirmedLocally == nil
             && c.sessionApprovalPrompt.approvals.entries.isEmpty && c.inputControlPrompt.pending == nil
+            && MacSettingsWindow.updater?.updater.sessionInProgress != true
     }
 
     private static func stopYieldTimer() {

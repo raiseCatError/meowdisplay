@@ -954,6 +954,35 @@ final class OverviewPaneReceiverTests: XCTestCase {
         XCTAssertEqual(reloaded.layout.tiles[pane]?.source.flatMap { reloaded.display(for: $0) }?.id, 1)
     }
 
+    /// Auto-Pan's followed view belongs to the display the Mac describes: a state still about
+    /// another display (the tab shown before) never anchors this one, while a display that came
+    /// back under a new id still does.
+    func testAFollowedViewAnchorsOnlyThePaneDisplayItDescribes() throws {
+        var displays = twoDisplays
+        displays[0].displayUUID = UUID().uuidString
+        displays[1].displayUUID = UUID().uuidString
+        let m = model(displays: displays)
+        m.choose(m.displayWindow(displays[0]), asNewTile: false)
+        let pane = try XCTUnwrap(m.layout.orderedTileIDs.first)
+        func state(_ key: UInt32) {
+            m.apply(WorkspaceEvent.parse(type: WireMessage.workspaceState, ["tiles": [
+                ["id": pane, "window": Int(key), "gen": 1, "state": "live", "zoom": [1.0, 0.6, 0.5], "asked": [1.0, 0.5, 0.5]],
+            ]])!)
+        }
+        let followed = WorkspacePaneZoom(scale: 1, centerX: 0.6, centerY: 0.5)
+        state(WorkspaceSource.displayKey(displays[0].id))
+        XCTAssertEqual(m.followedZoom(pane), followed)
+        state(WorkspaceSource.displayKey(displays[1].id))
+        XCTAssertNil(m.followedZoom(pane), "another display's view")
+
+        var replugged = displays[0]
+        replugged.id = 85
+        m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
+                                                 unavailable: false, displays: [replugged, displays[1]])))
+        state(WorkspaceSource.displayKey(85))
+        XCTAssertEqual(m.followedZoom(pane), followed, "the same display under its new id")
+    }
+
     func testOverviewTabKeepsTheCurrentLayoutAndRestoresFromDisk() throws {
         let defaults = UserDefaults(suiteName: "OverviewTab-\(UUID().uuidString)")!
         let m = model(displays: twoDisplays, defaults: defaults)

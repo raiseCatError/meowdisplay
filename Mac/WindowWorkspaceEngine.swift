@@ -576,7 +576,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         var applied: WorkspacePaneZoom
     }
     private var paneCameras: [String: PaneCamera] = [:]
-    private var paneStatePending = false   // queue
+    /// `queue`: a followed view waits to be drawn; the state that tells the receiver goes out
+    /// right after the frame that shows it (`composeTick`), at most every `paneStateInterval`.
+    private var paneStateAfterFrame = false
+    private var lastPaneStateAt: TimeInterval = 0
+    private static let paneStateInterval: TimeInterval = 0.03
     /// Under `inputLock`: a `paneCamerasMoved` is already queued.
     private var paneCameraPending = false
     private var overviewCursor: (point: WorkspacePoint, at: TimeInterval)?
@@ -868,6 +872,17 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             if !changed.isEmpty {
                 echoedViews.merge(changed) { _, new in new }
                 sendMessage?(["type": WireMessage.workspaceView, "tiles": changed])
+            }
+        }
+        // A view Auto-Pan moved is now drawn: the receiver hears of it (coalesced; a later tick
+        // sends what is still waiting, and that tick composes because `dirty` stays set).
+        if paneStateAfterFrame {
+            if now - lastPaneStateAt >= Self.paneStateInterval {
+                paneStateAfterFrame = false
+                lastPaneStateAt = now
+                sendState()
+            } else {
+                dirty = true
             }
         }
     }
@@ -2070,15 +2085,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }
         guard changed else { return }
         dirty = true
-        // Soon after the frame that shows it, so a pinch started on that frame starts from it.
-        if !paneStatePending {
-            paneStatePending = true
-            queue.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-                guard let self else { return }
-                self.paneStatePending = false
-                if self.running { self.sendState() }
-            }
-        }
+        // Told after the frame that shows it, so a pinch started on that frame starts from it.
+        paneStateAfterFrame = true
     }
 
     /// A sheet capture that shows its whole window: stop it, its window's capture has the sheet.

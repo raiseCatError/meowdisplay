@@ -5091,6 +5091,7 @@ struct VideoLayerView: UIViewRepresentable {
         private func applyInputMode() {
             let mode = OverviewPaneInput.pointerMode(preferred: preferredInputMode, kind: sequencePaneKind)
             guard mode != pointerEngine.inputMode else { return }
+            endAutoPanEligibility()
             dispatchPointerCommands(pointerEngine.setInputModeKeepingTap(mode))
             schedulePointerPoll()
         }
@@ -6675,7 +6676,12 @@ struct VideoLayerView: UIViewRepresentable {
                     endAutoPanEligibility()
                     if videoEnabled { receiver.sendPointerMove(x: x, y: y) }
                 case .moveRelative(let dx, let dy):
-                    lastRelativePointerMove = CACurrentMediaTime()
+                    // Only Trackpad mode's pointer is followed; Direct Touch's precision move isn't.
+                    if pointerEngine.inputMode == .trackpad {
+                        lastRelativePointerMove = CACurrentMediaTime()
+                    } else {
+                        endAutoPanEligibility()
+                    }
                     if trackpad {
                         receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true,
                                                          confined: keepPointerOnReceiverDisplay,
