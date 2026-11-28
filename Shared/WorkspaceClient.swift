@@ -682,9 +682,19 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var stacked: [String] = []
     @Published private(set) var capacity = 1
     @Published private(set) var remote: WorkspaceStateMessage? {
-        // Folded Mission Control notices last only while it stays open.
-        didSet { if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] } }
+        didSet {
+            // Folded Mission Control notices last only while it stays open.
+            if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] }
+            followedViews = Dictionary(uniqueKeysWithValues: (remote?.tiles ?? []).compactMap { item in
+                guard let view = item.followed, let source = layout.tiles[item.id]?.source,
+                      echoDescribes(item, source) else { return nil }
+                return (item.id, (source, view))
+            })
+        }
     }
+    /// Auto-Pan views the Mac reported, each with the pane source it described when it arrived:
+    /// a later tab switch (or a display taking another's id) never inherits it.
+    private var followedViews: [String: (source: WorkspaceSource, view: WorkspaceFollowedView)] = [:]
     /// Shown for a few seconds after each connection: whether the Mac's Privacy Shield is on.
     @Published private(set) var privacyShieldNotice: Bool?
     private var privacyNoticeClear: DispatchWorkItem?
@@ -1025,15 +1035,19 @@ final class WorkspaceModel: ObservableObject {
     /// The view the Mac shows in pane `id` after following the pointer (Auto-Pan), while this
     /// receiver still asks for the view it was moved from; nil otherwise.
     func followedZoom(_ id: String) -> WorkspacePaneZoom? {
-        // The same window as the state describes: another tab with the same view never takes it.
-        guard let tile = layout.tiles[id], let source = tile.source, let state = tileState(id),
-              // A display known by its UUID is matched by the id it has now (it may have come back
-              // under another, and another display may have taken its old one).
-              source.isDisplay && source.displayUUID != nil
-                ? display(for: source).map { WorkspaceSource.displayKey($0.id) } == state.windowID
-                : state.windowID == source.windowID,
-              let f = state.followed, f.applies(to: tile) else { return nil }
-        return f.zoom
+        guard let tile = layout.tiles[id], let f = followedViews[id], tile.source == f.source,
+              f.view.applies(to: tile) else { return nil }
+        return f.view.zoom
+    }
+
+    /// Whether a state entry is about `source`: the same window, or for a display known by its
+    /// UUID, the id that display has now (it may have come back under another, and another
+    /// display may have taken its old one).
+    private func echoDescribes(_ item: RemoteTileItem, _ source: WorkspaceSource) -> Bool {
+        if source.isDisplay, source.displayUUID != nil {
+            return display(for: source).map { WorkspaceSource.displayKey($0.id) } == item.windowID
+        }
+        return item.windowID == source.windowID
     }
 
     // MARK: Events

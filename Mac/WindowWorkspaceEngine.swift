@@ -583,7 +583,13 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     /// `queue`: per followed pane, the view the last composed frame drew and the view asked for
     /// then. State echoes this, never a camera not yet drawn, so a receiver gesture starts from
     /// a picture it has.
-    private var drawnPaneViews: [String: (generation: UInt64, requested: WorkspacePaneZoom, zoom: WorkspacePaneZoom)] = [:]
+    private var drawnPaneViews: [String: DrawnPaneView] = [:]
+    private struct DrawnPaneView: Equatable {
+        let generation: UInt64
+        let viewEpoch: Int
+        let requested: WorkspacePaneZoom
+        let zoom: WorkspacePaneZoom
+    }
     private static let paneStateInterval: TimeInterval = 0.03
     /// Under `inputLock`: a `paneCamerasMoved` is already queued.
     private var paneCameraPending = false
@@ -874,7 +880,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             }
             deliverFrame?(buffer)
             for a in assignments where a.isOnCanvas && !a.isOverview {
-                drawnPaneViews[a.tileID] = a.requestedZoom.map { (a.assignmentGeneration, $0, a.zoom) }
+                let view = a.requestedZoom.map {
+                    DrawnPaneView(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch, requested: $0, zoom: a.zoom)
+                }
+                // A followed view drawn for the first time (whichever path set it): tell the receiver.
+                if view != drawnPaneViews[a.tileID] {
+                    if view != nil { paneStateAfterFrame = true }
+                    drawnPaneViews[a.tileID] = view
+                }
             }
             // The receiver holds its instant local zoom until a frame with its latest view is out.
             let changed = drawn.filter { echoedViews[$0.key] != $0.value }
@@ -1795,7 +1808,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             } else if let asked = a.requestedZoom, cameras[a.tileID]?.generation == a.assignmentGeneration {
                 // Followed the pointer (Auto-Pan): the view last drawn for this asked-for view (the
                 // asked one until a moved view is drawn).
-                if let d = drawnPaneViews[a.tileID], d.generation == a.assignmentGeneration, d.requested == asked {
+                if let d = drawnPaneViews[a.tileID], d.generation == a.assignmentGeneration,
+                   d.viewEpoch == a.viewEpoch, d.requested == asked {
                     tile["zoom"] = d.zoom.wire
                     tile[WorkspaceFollowedView.askedKey] = asked.wire
                 } else {
@@ -2101,9 +2115,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             changed = true
         }
         guard changed else { return }
+        // The next frame draws it; the receiver is told after that frame (`composeTick`).
         dirty = true
-        // Told after the frame that shows it, so a pinch started on that frame starts from it.
-        paneStateAfterFrame = true
     }
 
     /// A sheet capture that shows its whole window: stop it, its window's capture has the sheet.

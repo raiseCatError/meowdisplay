@@ -989,6 +989,13 @@ final class OverviewPaneReceiverTests: XCTestCase {
                                                  unavailable: false, displays: [replugged, displays[1], newcomer])))
         state(WorkspaceSource.displayKey(displays[0].id))
         XCTAssertNil(m.followedZoom(pane), "the display that took the old id")
+
+        // A view reported for this pane's display never carries over to what the pane shows next.
+        state(WorkspaceSource.displayKey(85))
+        XCTAssertEqual(m.followedZoom(pane), followed)
+        m.choose(m.displayWindow(newcomer), asNewTile: false)
+        XCTAssertEqual(m.layout.tiles[pane]?.source.flatMap { m.display(for: $0) }?.id, newcomer.id)
+        XCTAssertNil(m.followedZoom(pane), "until the Mac reports on the newly shown display")
     }
 
     func testOverviewTabKeepsTheCurrentLayoutAndRestoresFromDisk() throws {
