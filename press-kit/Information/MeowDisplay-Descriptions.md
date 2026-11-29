@@ -16,7 +16,7 @@ Stage Peek lists open windows and running apps so you can switch, search or add 
 Devices connect over USB or local Wi-Fi, or remotely over a private network you control, such as Tailscale. Devices are paired, sessions are encrypted, and the Mac decides who may control it.
 
 ## Longer overview
-MeowDisplay uses a Mac as the sender and an iPhone, iPad, Android device or another Mac as the receiver. Version 2.0 of the Mac app and the iPhone/iPad app is released. Android is in closed testing and does not yet have full parity with the Apple apps.
+MeowDisplay uses a Mac as the sender and an iPhone, iPad, Android device or another Mac as the receiver. Version 2.0 of the Mac app and the iPhone/iPad app is released. Android 2.0 is on Google Play and does not yet have full parity with the Apple apps.
 
 Display modes. Mirror shows the same display you see on the Mac. Extend adds a separate virtual display that macOS treats like any other monitor. Each connected device can have its own mode, so an iPad can extend while an iPhone shows windows.
 
@@ -46,7 +46,7 @@ MeowDisplay is free, with no subscription, and its source is published under GPL
 - Mac app (sender and receiver): macOS 14 or later
 - Separate receiver-only Mac app: macOS 12 or later
 - iPhone and iPad: iOS / iPadOS 16.4 or later, App Store — https://apps.apple.com/app/id6817552864
-- Android: Android 10 or later, closed testing only
+- Android: Android 10 or later, Google Play — https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android
 - Connections: USB (iPhone/iPad), local Wi-Fi, Remote Access over a private network such as Tailscale
 - Website: https://meowdisplay.app
 - Release notes: https://github.com/raiseCatError/meowdisplay/releases/tag/v2.0.0

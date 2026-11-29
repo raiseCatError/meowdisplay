@@ -1,8 +1,8 @@
 # Getting help
 
-For the current release, see [platform availability](README.md#platform-availability--november-2-2026).
-MeowDisplay 2.0 is stable on Mac and released on iPhone/iPad. Android 2.0
-is in closed testing and requires Mac 2.0. The main Mac app shares and
+For the current release, see [platform availability](README.md#platform-availability).
+MeowDisplay 2.1 is stable on Mac and released on iPhone/iPad. Android 2.0
+is on Google Play and works with Mac 2.0 or later. The main Mac app shares and
 receives; the separate Receiver-only app also remains available.
 
 For a bug report, include both app versions, OS versions, device models,

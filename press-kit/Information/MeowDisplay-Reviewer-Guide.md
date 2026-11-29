@@ -10,7 +10,7 @@ MeowDisplay is free. You do not need a review code, licence key or account.
 ## What it does not do
 - It does not run a cloud relay, account system or remote-access service. Remote Access needs a route you provide.
 - It is not a fleet-management or enterprise remote-support product.
-- Android is in closed testing and does not have every feature of the Apple apps.
+- Android 2.0 is on Google Play and does not have every feature of the Apple apps.
 - It does not replace Apple Sidecar or Universal Control and does not use them.
 
 ## What to install
