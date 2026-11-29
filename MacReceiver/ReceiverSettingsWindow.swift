@@ -456,6 +456,21 @@ struct ReceiverValueRow: View {
     }
 }
 
+/// Active Connection: the route the connection is on now (AWDL, LAN, Thunderbolt, Remote), with
+/// a line on what it is. Read only; it follows the live path.
+struct ReceiverActiveConnectionRow: View {
+    let status: ActiveConnectionStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ReceiverValueRow("Active Connection", value: status.label)
+            if let detail = status.detail { ReceiverCaption(verbatim: detail) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("activeConnection")
+    }
+}
+
 /// A caption under a control, styled like Mac Sender's inline explanations.
 struct ReceiverCaption: View {
     private let text: Text

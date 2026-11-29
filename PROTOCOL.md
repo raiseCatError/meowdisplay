@@ -2761,6 +2761,41 @@ doesn't know `gone` ignores it.
   an undoable edit, and undo never brings a closed window back. A window that closed while
   disconnected isn't removed (it shows as unavailable, as before).
 
+#### 6.10 addendum: Auto-Pan (`workspaceRequest` `autoPan`, `pointer` `autoPan`, `workspaceState` `asked`)
+
+Additive: a Mac that doesn't know `autoPan` ignores it (on the request and on pointer moves); a
+receiver that doesn't know `asked` ignores it.
+
+- Receiver → Mac, in `workspaceRequest`: `"autoPan":{"panes":B,"overview":B,"floats":B}`, which
+  Window-mode views follow this receiver's relative pointer near their edges:
+  a `pointer` `moveRelative` with `trackpadPoints`, or with `"autoPan":true` (any relative move
+  this receiver makes in Window mode — Trackpad mode, Direct Touch's precision move — over a
+  window or Full Desktop pane or a float, whose moves go in canvas pixels without `trackpadPoints`).
+  Views that may follow:
+  window and Full Desktop panes, the Overview pane, floating panes. A missing key inside the
+  object is false. A request without `autoPan` (older receivers) keeps the earlier behaviour: the
+  Overview pane follows, nothing else does.
+- Following uses the Overview pane's rule (`EdgeAutoPan`): within 12% of the pane's shorter side
+  of its edge, the view moves just enough to keep the pointer there, never past the picture's
+  edges, never zooming; a view panned past an edge by hand stays unless following brings it back.
+  The pointer then moves over the pane's whole picture, not only what shows. Absolute input
+  (touches, a pointer over the picture) and relative moves with neither `trackpadPoints` nor
+  `autoPan` (older receivers) never move a window or display pane's view on the Mac. The pointer
+  `autoPan` flag alone moves nothing: which views follow is the request's.
+- Absolute input needs nothing new on the wire. A receiver may scroll a zoomed or filled pane while
+  a finger or mouse pointer is held at its edge (`EdgeAutoScroll`): it changes the pane's `zoom`
+  centre through ordinary `workspaceRequest`s, exactly as a two-finger pan does, and moves the
+  pointer back under the finger with ordinary absolute `pointer` moves. (Receivers since 2.2,
+  2026-11: Round 9; before that only Trackpad mode's moves carried `autoPan`.)
+- Mac → receiver, in `workspaceState`, for a window or display pane (or float) whose view
+  followed and a frame drawing it went out: `zoom` is that drawn view, `"asked":[scale,cx,cy]` the
+  requested zoom it moved from and `view` the request's view epoch it answers (until such a frame,
+  the state reports the asked view with no `asked`). The Mac keeps the followed view while the
+  receiver keeps asking for that zoom, rotation and fit for the same pane (a move or resize keeps
+  it); any other request, or a new pane generation, drops it. The receiver starts its next pinch or
+  pan, and draws a float it holds, from `zoom` while `view` is the epoch it last sent for that pane
+  and `asked`, `rotation` and `fit` match what it asks for.
+
 #### 6.10 addendum: Add to Current Stage (`windowAction` `addToStage`)
 
 `{"type":"windowAction","action":"addToStage","window":ID,"gen":G}` (needs control, Window mode):

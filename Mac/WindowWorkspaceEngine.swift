@@ -565,6 +565,38 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
     private var overviewCamera: OverviewCamera?
     private var overviewStatePending = false   // queue
+    /// Under `inputLock`: window and Full Desktop panes (floats too) whose view followed the
+    /// pointer (Auto-Pan), kept while the receiver asks for the view they moved from: the same
+    /// pane, zoom, turn and fit. A pane move or resize keeps it.
+    private struct PaneCamera {
+        let generation: UInt64
+        let requested: WorkspacePaneZoom
+        let rotation: WorkspaceRotation
+        let fit: WorkspaceFit
+        var applied: WorkspacePaneZoom
+    }
+    private var paneCameras: [String: PaneCamera] = [:]
+    /// `queue`: a followed view waits to be drawn; the state that tells the receiver goes out
+    /// right after the frame that shows it (`composeTick`), at most every `paneStateInterval`.
+    private var paneStateAfterFrame = false
+    private var lastPaneStateAt: TimeInterval = 0
+    /// `queue`: per followed pane, the view the last composed frame drew and the view asked for
+    /// then. State echoes this, never a camera not yet drawn, so a receiver gesture starts from
+    /// a picture it has.
+    private var drawnPaneViews: [String: DrawnPaneView] = [:]
+    private struct DrawnPaneView: Equatable {
+        let generation: UInt64
+        let viewEpoch: Int
+        let requested: WorkspacePaneZoom
+        let zoom: WorkspacePaneZoom
+    }
+    /// What a frame composed now draws for `a`'s followed view (nil: it shows the asked view).
+    private static func drawnView(_ a: WorkspaceTileAssignment) -> DrawnPaneView? {
+        a.requestedZoom.map { DrawnPaneView(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch, requested: $0, zoom: a.zoom) }
+    }
+    private static let paneStateInterval: TimeInterval = 0.03
+    /// Under `inputLock`: a `paneCamerasMoved` is already queued.
+    private var paneCameraPending = false
     private var overviewCursor: (point: WorkspacePoint, at: TimeInterval)?
     /// A sheet open on a tile's window ("Save changes?"), captured beside it and drawn over it.
     private var sheetCaptures: [String: WindowTileCapture] = [:]
@@ -840,7 +872,9 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                                             overlay: overlay, content: frame?.content)
         }
         for (tile, sheet) in inTree { dropSheetInTree(tile: tile, sheet: sheet) }
+        var didDeliver = false
         if let buffer = compositor.compose(items) {
+            didDeliver = true
             if diagnosticsOn, let diagnostics {
                 let now = StreamDiagnosticsClock.nowMs()
                 let floats = assignments.filter { $0.isOnCanvas && $0.isFloat }.count
@@ -849,11 +883,35 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                                           withFrame: items.filter { $0.frame != nil }.count, at: now)
             }
             deliverFrame?(buffer)
+            for a in assignments where a.isOnCanvas && !a.isOverview {
+                let view = Self.drawnView(a)
+                // A followed view drawn for the first time (whichever path set it): tell the receiver.
+                if view != drawnPaneViews[a.tileID] {
+                    if view != nil { paneStateAfterFrame = true }
+                    drawnPaneViews[a.tileID] = view
+                }
+            }
             // The receiver holds its instant local zoom until a frame with its latest view is out.
             let changed = drawn.filter { echoedViews[$0.key] != $0.value }
             if !changed.isEmpty {
                 echoedViews.merge(changed) { _, new in new }
                 sendMessage?(["type": WireMessage.workspaceView, "tiles": changed])
+            }
+        }
+        // Nothing drawn while a followed view waits: the next tick tries again.
+        if !didDeliver, assignments.contains(where: { $0.isOnCanvas && !$0.isOverview && Self.drawnView($0) != drawnPaneViews[$0.tileID] }) {
+            dirty = true
+        }
+        // A view Auto-Pan moved is now drawn: the receiver hears of it (coalesced; a later tick
+        // sends what is still waiting, and that tick composes because `dirty` stays set). Nothing
+        // drawn (no buffer): it waits for a frame that is.
+        if paneStateAfterFrame {
+            if didDeliver, now - lastPaneStateAt >= Self.paneStateInterval {
+                paneStateAfterFrame = false
+                lastPaneStateAt = now
+                sendState()
+            } else {
+                dirty = true
             }
         }
     }
@@ -1097,7 +1155,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             changed = true
         }
         if changed {
-            if inputLock.withLock({ targeting.update(assignments: assignments) }) { releaseHeldInput?() }
+            let release = inputLock.withLock { () -> Bool in
+                assignments = applyingPaneCameras(assignments)
+                return targeting.update(assignments: assignments)
+            }
+            if release { releaseHeldInput?() }
         }
     }
 
@@ -1117,6 +1179,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let sources = WindowAudioSources.of(assignments)
         if sources != lastAudioSources { lastAudioSources = sources; onAudioSources?(sources) }
         for id in Array(tileState.keys) where !assignments.contains(where: { $0.tileID == id }) { tileState[id] = nil }
+        for id in Array(drawnPaneViews.keys) where !assignments.contains(where: { $0.tileID == id }) { drawnPaneViews[id] = nil }
         for id in Array(recovery.keys) where !assignments.contains(where: { $0.tileID == id }) { recovery[id] = nil }
         for id in Array(echoedViews.keys) where !assignments.contains(where: { $0.tileID == id }) { echoedViews[id] = nil }
         // Geometry from the catalog right away, so a new tile draws on the next tick.
@@ -1125,6 +1188,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }, uniquingKeysWith: { a, _ in a })
         let release = inputLock.withLock { () -> Bool in
             targeting.windowFrames.merge(knownFrames) { _, new in new }
+            targeting.autoPan = WorkspaceAutoPanWire(wire: obj[WorkspaceAutoPanWire.key])
+            assignments = applyingPaneCameras(assignments)
             let r = targeting.update(assignments: assignments)
             if let focus = obj["focus"] as? String { targeting.setActive(focus) }
             return r
@@ -1534,7 +1599,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let v = layout.globalVector(fromPane: dx, dy)
         guard let g = layout.clampToDisplays(WorkspacePoint(x: base.x + v.x, y: base.y + v.y)) else { return nil }
         overviewCursor = (g, ProcessInfo.processInfo.systemUptime)
-        let followed = layout.following(cursor: g)
+        let followed = targeting.autoPan.overview ? layout.following(cursor: g) : layout
         if followed.center != layout.center {
             layout = followed
             setOverviewCamera(layout, tile: a.tileID)
@@ -1721,8 +1786,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     private func setState(_ tile: String, _ state: String) { tileState[tile] = state }
 
     private func sendState(force: Bool = false) {
-        let (t, decision) = inputLock.withLock {
-            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID))
+        let (t, decision, cameras) = inputLock.withLock {
+            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID), paneCameras)
         }
         let tiles: [[String: Any]] = assignments.map { a in
             let entry = catalog[a.windowID]
@@ -1746,6 +1811,17 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             if a.isOverview {
                 tile["overview"] = true
                 tile["view"] = a.viewEpoch
+            } else if let asked = a.requestedZoom, cameras[a.tileID]?.generation == a.assignmentGeneration {
+                // Followed the pointer (Auto-Pan): the view last drawn for this asked-for view (the
+                // asked one until a moved view is drawn).
+                if let d = drawnPaneViews[a.tileID], d.generation == a.assignmentGeneration,
+                   d.viewEpoch == a.viewEpoch, d.requested == asked {
+                    tile["zoom"] = d.zoom.wire
+                    tile[WorkspaceFollowedView.askedKey] = asked.wire
+                    tile["view"] = a.viewEpoch   // the request this answers
+                } else {
+                    tile["zoom"] = asked.wire
+                }
             }
             if let d = a.displayID {
                 tile["display"] = Int(d)
@@ -1990,6 +2066,66 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }
     }
 
+    // MARK: Auto-Pan in window and Full Desktop panes
+
+    /// Under `inputLock`. `list` with each followed pane's latest view in place of the one asked
+    /// for, while it is the same pane and the receiver still asks for the view it moved from
+    /// (compared with what was asked, never with an earlier followed view); every other camera
+    /// is dropped.
+    private func applyingPaneCameras(_ list: [WorkspaceTileAssignment]) -> [WorkspaceTileAssignment] {
+        var out = list
+        var kept: [String: PaneCamera] = [:]
+        for i in out.indices {
+            let a = out[i]
+            guard let c = paneCameras[a.tileID], c.generation == a.assignmentGeneration,
+                  c.rotation == a.rotation, c.fit == a.fit, a.askedZoom == c.requested else {
+                if a.requestedZoom != nil { out[i].zoom = a.askedZoom; out[i].requestedZoom = nil }
+                continue
+            }
+            kept[a.tileID] = c
+            out[i].requestedZoom = c.requested
+            out[i].zoom = c.applied
+        }
+        paneCameras = kept
+        return out
+    }
+
+    /// Under `inputLock`. The pointer moved these panes' views (`WorkspaceInputTargeting.follow`).
+    private func notePaneFollow(_ followed: [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)]) {
+        for (tile, move) in followed {
+            guard let a = targeting.assignment(tile) else { continue }
+            if var c = paneCameras[tile], c.generation == a.assignmentGeneration, c.rotation == a.rotation, c.fit == a.fit {
+                c.applied = move.now
+                paneCameras[tile] = c
+            } else {
+                paneCameras[tile] = PaneCamera(generation: a.assignmentGeneration, requested: move.asked,
+                                               rotation: a.rotation, fit: a.fit, applied: move.now)
+            }
+        }
+    }
+
+    /// `queue`. The pointer moved a pane's view: the next frame draws it, and the receiver hears
+    /// of it (coalesced) so its next gesture starts from the picture it sees. The capture is of
+    /// the whole window at the same scale, so it needs no change.
+    private func paneCamerasMoved() {
+        let cameras = inputLock.withLock { () -> [String: PaneCamera] in
+            paneCameraPending = false
+            return paneCameras
+        }
+        var changed = false
+        for i in assignments.indices {
+            let a = assignments[i]
+            guard let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.askedZoom == c.requested,
+                  a.zoom != c.applied else { continue }
+            assignments[i].requestedZoom = c.requested
+            assignments[i].zoom = c.applied
+            changed = true
+        }
+        guard changed else { return }
+        // The next frame draws it; the receiver is told after that frame (`composeTick`).
+        dirty = true
+    }
+
     /// A sheet capture that shows its whole window: stop it, its window's capture has the sheet.
     private func dropSheetInTree(tile: String, sheet: UInt32) {
         guard let capture = sheetCaptures[tile], capture.windowID == sheet else { return }
@@ -2024,6 +2160,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         return nil
     }
 
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint? {
+        inputLock.withLock { targeting.followsRelativeInput = followsView }
+        return mapPointer(phase: phase, x: nil, y: nil, dx: dx, dy: dy)
+    }
+
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint? {
         inputLock.lock()
         defer { inputLock.unlock() }
@@ -2048,6 +2189,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         case .drag, .hover: target = x == nil ? targeting.resolveRelative(dx: dx, dy: dy) : targeting.resolve(.move, at: p)
         case .up: target = x == nil ? targeting.resolveAtPointer(.up) : targeting.resolve(.up, at: p)
         case .scroll: target = targeting.resolveAtPointer(.scroll)
+        }
+        let followed = targeting.takeFollowedTiles()
+        if !followed.isEmpty {
+            notePaneFollow(followed)
+            if !paneCameraPending {
+                paneCameraPending = true
+                queue.async { [weak self] in self?.paneCamerasMoved() }
+            }
         }
         guard var target else { return nil }
         if target.windowID == WorkspaceSource.overviewKey, let a = targeting.assignment(target.tileID), let layout = overviewLayout(a) {
@@ -2215,6 +2364,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 guard layout.containsDisplayPoint(WorkspacePoint(x: g.x, y: g.y)) else { return nil }
                 return targeting.cursorPlacement(forGlobal: g, in: id)
             }
+            // A Trackpad pane moves the real Mac cursor itself (not the workspace pointer): while
+            // it's in use the marks follow that cursor, and the workspace pointer is kept there so
+            // they stay put once it goes idle.
+            if Self.desktopTrackpadActive(lastInput: desktopTrackpadAt, now: ProcessInfo.processInfo.systemUptime) {
+                guard let p = targeting.cursorPlacement(forGlobal: g) else { return nil }
+                targeting.placePointer(at: WorkspacePoint(x: p.x, y: p.y))
+                return p
+            }
             return Self.reportsWorkspacePointer(pointerDriven: pointerDriven, receiverMayMovePointer: receiverMayMovePointer)
                 ? targeting.pointerPlacement() : targeting.cursorPlacement(forGlobal: g)
         }
@@ -2228,6 +2385,22 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             Self.reportsWorkspacePointer(pointerDriven: pointerDriven, receiverMayMovePointer: receiverMayMovePointer)
                 ? nil : targeting.offPaneCursor(forGlobal: g)
         }
+    }
+
+    /// When a Trackpad pane last moved the real Mac cursor (system uptime), under `inputLock`.
+    private var desktopTrackpadAt: TimeInterval = -.infinity
+    /// How long after a Trackpad pane's last motion the cursor report follows the real cursor.
+    static let desktopTrackpadHold: TimeInterval = 0.5
+
+    /// A Trackpad pane just moved the real Mac cursor (relative motion with `desktopTrackpad`).
+    func noteDesktopTrackpadInput() {
+        inputLock.withLock { desktopTrackpadAt = ProcessInfo.processInfo.systemUptime }
+    }
+
+    /// Whether a Trackpad pane is in use now: its last motion at `lastInput` is within
+    /// `desktopTrackpadHold` of `now`. Pure, for tests.
+    static func desktopTrackpadActive(lastInput: TimeInterval, now: TimeInterval, hold: TimeInterval = desktopTrackpadHold) -> Bool {
+        lastInput.isFinite && now >= lastInput && now - lastInput <= hold
     }
 
     /// Whether the cursor report is the workspace pointer (a receiver resume position)

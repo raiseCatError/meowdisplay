@@ -206,7 +206,7 @@ private struct ReceiverDisplaysPage: View {
             }
             // Only for a Mac that reported `desktopSize` (an older Mac would ignore it).
             if receiver.macReportsDesktopSize {
-                Picker("Desktop Size", selection: Binding(
+                Picker("Display Scaling", selection: Binding(
                     get: { current.desktopSize },
                     set: { size in
                         var preference = current
@@ -218,7 +218,7 @@ private struct ReceiverDisplaysPage: View {
                     }
                 }
                 .disabled(locked)
-                ReceiverCaption("Makes the Mac desktop on this display use larger text. macOS System Settings can't change this display's resolution; MeowDisplay manages it.")
+                ReceiverCaption("Makes text and controls larger on the extended desktop on this display. macOS System Settings can't change this display's resolution; MeowDisplay manages it.")
             }
             if receiver.pendingExtendShape != nil {
                 HStack(spacing: 6) {

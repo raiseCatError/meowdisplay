@@ -107,7 +107,7 @@ enum MobileSettingsSearchIndex {
         .init("keepScreenAwake", String(localized: "Keep Screen Awake While Streaming"), .general, keywords: ["auto-lock", "sleep", "screen", "awake", "dim"]),
         // Display
         .init("video", String(localized: "Video"), .display, keywords: ["picture", "stream off"]),
-        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen"]),
+        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen", "display scaling", "scaling", "desktop size", "larger text", "text size"]),
         .init("trackpadDots", String(localized: "Show Surface Grid"), .display,
               keywords: ["video off", "trackpad", "dots", "dotted background"]),
         .init("trackpadTouchTrail", String(localized: "Touch Trail"), .display,
@@ -144,6 +144,7 @@ enum MobileSettingsSearchIndex {
         .init("localViewNavigation", String(localized: "Allow Local View Navigation"), .gestures, keywords: ["pan", "zoom", "move", "view", "viewport", "inspect"]),
         .init("moveView", String(localized: "Move View"), .gestures, keywords: ["pan", "viewport"], availability: .padOnly),
         .init("resetView", String(localized: "Reset View"), .gestures, keywords: ["viewport", "double tap"]),
+        .init("autoPan", String(localized: "Auto-Pan"), .gestures, keywords: ["edge", "follow pointer", "follow cursor", "pan", "zoom", "scroll view", "mirror", "extend", "window mode", "overview", "floating"]),
         // Controls
         .init("controlLayout", String(localized: "Control Layout"), .controls, keywords: ["strip", "overlay", "custom", "sidecar", "rail"], availability: .padOnly),
         .init("controlEdges", String(localized: "Main Controls"), .controls, keywords: ["function controls", "edge", "left", "right", "top", "bottom", "position"], availability: .padOnly),
@@ -167,6 +168,8 @@ enum MobileSettingsSearchIndex {
         .init("avSync", String(localized: "A/V Sync"), .audio, keywords: ["lip sync", "delay", "latency", "resync"]),
         // Connections
         .init("connectionStatus", String(localized: "Connection"), .connections, keywords: ["status", "disconnect", "quic", "tcp", "usb", "wifi", "transport"]),
+        .init("activeConnection", String(localized: "Active Connection"), .connections,
+              keywords: ["route", "awdl", "lan", "usb", "thunderbolt", "remote", "tailscale", "wifi", "cable", "network"]),
         // Paired Macs
         .init("pairedMacs", String(localized: "Paired Macs"), .pairedMacs, keywords: ["forget", "trust", "automatically allow connections", "block"]),
         // Remote Access
@@ -185,6 +188,7 @@ enum MobileSettingsSearchIndex {
         // About
         .init("version", String(localized: "Version"), .about, keywords: ["about", "github", "mac app"]),
         .init("rate", String(localized: "Rate MeowDisplay"), .about, keywords: ["review", "app store", "stars"]),
+        .init("whatsNew", String(localized: "What's New"), .about, keywords: ["release notes", "new features", "update", "changes"]),
         // Developer (DEBUG builds only — filtered with its category)
         .init("notchDebug", String(localized: "Notch Debug Overlay"), .developer, keywords: ["debug"]),
         .init("audioDiagnostics", String(localized: "Audio Diagnostics"), .developer, keywords: ["aac", "pcm"]),

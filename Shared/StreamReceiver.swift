@@ -81,6 +81,17 @@ final class ReceiverTransportState: @unchecked Sendable {
     private var displayLabel = "—"
     /// The live path's `isExpensive`/`isConstrained` (diagnostics only, #123).
     private var cost: (expensive: Bool, constrained: Bool)?
+    private var path: ConnectionPathDescription?
+    private var observer: (@Sendable () -> Void)?
+    /// The connection a path may describe (set when it is ready, dropped with it). A path
+    /// update still queued for an earlier connection never lands after it went.
+    private var connection: ObjectIdentifier?
+
+    /// `conn` is now the established connection.
+    func begin(_ conn: ObjectIdentifier) {
+        lock.lock(); defer { lock.unlock() }
+        connection = conn
+    }
 
     func setPathCost(expensive: Bool, constrained: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -97,13 +108,50 @@ final class ReceiverTransportState: @unchecked Sendable {
     /// overlay word it (`ConnectionPathDescription.label`), the route label
     /// itself when omitted. Both change together.
     func set(_ newValue: String, label: String? = nil) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         value = newValue
         displayLabel = label ?? newValue
+        path = ConnectionRoute(rawValue: newValue).map(ConnectionPathDescription.init(route:))
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The live path's route and wording (Settings' Active Connection), for `conn`; ignored
+    /// unless `conn` is the established connection.
+    func set(_ description: ConnectionPathDescription, for conn: ObjectIdentifier) {
+        lock.lock()
+        guard connection == conn else { lock.unlock(); return }
+        value = description.route.rawValue
+        displayLabel = description.label
+        path = description
+        let observer = self.observer
+        lock.unlock()
+        observer?()
     }
 
     func clear() {
-        set("—")
+        lock.lock()
+        value = "—"
+        displayLabel = "—"
+        path = nil
+        connection = nil
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The established connection's route, nil when there is none (or it is not known yet).
+    func pathDescription() -> ConnectionPathDescription? {
+        lock.lock(); defer { lock.unlock() }
+        return path
+    }
+
+    /// Called after every change, on the writer's thread. The observer reads
+    /// `pathDescription()` when it runs, so the newest value always wins.
+    func setObserver(_ observer: @escaping @Sendable () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        self.observer = observer
     }
 
     func get() -> String {
@@ -718,6 +766,26 @@ final class AudioPreferenceBox: @unchecked Sendable {
     }
 }
 
+/// The TXT `id`s of the Macs the receiver's Bonjour browser
+/// (`_opendisplay-mac-pair._tcp`, peer-to-peer included) shows right now.
+/// Written from the browser's handler on `queue`, read by the pipeline actor
+/// when it decides whether a knock waits for the local route
+/// (`LocalFirstKnockPolicy`). Discovery metadata only: it decides the order
+/// routes are tried in, never trust. Same `NSLock` idiom as the boxes above.
+final class LocalMacVisibility: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    func update(_ newIDs: Set<String>) {
+        lock.lock(); ids = newIDs; lock.unlock()
+    }
+
+    func isVisible(peerID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return LocalFirstKnockPolicy.isVisibleLocally(peerID: peerID, discoveredIDs: ids)
+    }
+}
+
 /// Lock-protected box holding the lazily-constructed `pipeline` actor
 /// reference, installed once `pipeline`'s own `lazy var` initializer runs.
 /// Exists solely so `makePipelineHostEffects()`'s `ensureTLSListening`
@@ -780,6 +848,12 @@ final class TrackpadCursorPresentation: ObservableObject {
     init(location: CGPoint? = nil) { self.location = location }
 }
 
+/// Where the Mac draws its own full-size cursor (normalized picture), published only while
+/// the Trackpad's pointer marks show, so those marks follow it from pane to pane.
+final class CursorEchoPresentation: ObservableObject {
+    @Published var echo: CGPoint?
+}
+
 final class StreamReceiver: ObservableObject {
 
     @MainActor @Published var status = "Starting…"
@@ -802,6 +876,15 @@ final class StreamReceiver: ObservableObject {
     /// frame) arrives.
     @MainActor @Published private(set) var activeStreamCodec: StreamCodec = .h264
     @MainActor @Published var connected = false
+    /// The route the established connection is on (Settings' Active Connection), from its live
+    /// path: AWDL, LAN, USB, Remote, or Thunderbolt for a verified Mac-to-Mac Thunderbolt link.
+    /// Nil while there is no connection or its path is not known yet; cleared with the
+    /// connection, so it never describes an earlier one. Display only.
+    @MainActor @Published private(set) var connectionPath: ConnectionPathDescription?
+
+    @MainActor func applyConnectionPath(_ path: ConnectionPathDescription?) {
+        if connectionPath != path { connectionPath = path }
+    }
     /// The paired Mac of the current session (nil when not connected).
     @MainActor var connectedMacPeerID: String? { connected ? reconnectContext.current().authenticatedPeerIDHint : nil }
     @MainActor @Published var videoSize = CGSize.zero   // for touch coordinate mapping
@@ -809,6 +892,7 @@ final class StreamReceiver: ObservableObject {
     @MainActor @Published private(set) var videoEnabled = true
     @MainActor @Published private(set) var trackpadDisplayGeometry: [TrackpadDisplayGeometry] = []
     @MainActor let trackpadCursor = TrackpadCursorPresentation()
+    @MainActor let cursorEcho = CursorEchoPresentation()
     @MainActor private var trackpadLayoutSupported = false
     @MainActor private var trackpadLayoutWatching = false
     @MainActor private var trackpadLayoutInWindow = false
@@ -1562,6 +1646,8 @@ final class StreamReceiver: ObservableObject {
         set { advertisementState.setServiceName(newValue) }
     }
     private let advertisementState = ReceiverAdvertisementState(serviceName: "MeowDisplay")
+    /// See `LocalMacVisibility`: which paired Macs the local network shows now.
+    private let localMacVisibility = LocalMacVisibility()
     private let pipelineBox = ReceiverPipelineActorBox()
     private let selfBox = StreamReceiverSelfBox()
 
@@ -1766,6 +1852,10 @@ final class StreamReceiver: ObservableObject {
             DispatchQueue.main.async { uiSink.publishPortFailures(failures) }
         }
         uiSink.target = self
+        let transportState = self.transportState
+        transportState.setObserver { [weak transportState] in
+            DispatchQueue.main.async { uiSink.publishConnectionPath(transportState?.pathDescription()) }
+        }
         pairingPrompt.ownerAuthenticator = LocalOwnerAuthenticator()
         pairingPrompt.trustPinLookup = { TrustStore.receiverRole.pin(peerID: $0) }
         pairingObservation = pairingPrompt.objectWillChange.sink { [weak self] _ in
@@ -2659,8 +2749,13 @@ final class StreamReceiver: ObservableObject {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(
             type: "_opendisplay-mac-pair._tcp", domain: nil), using: parameters)
         let uiSink = uiSink
+        let localMacVisibility = localMacVisibility
         browser.browseResultsChangedHandler = { results, _ in
             let discovered = Array(results)
+            localMacVisibility.update(Set(discovered.compactMap { result -> String? in
+                if case .bonjour(let txt) = result.metadata { return txt["id"] }
+                return nil
+            }))
             DispatchQueue.main.async {
                 uiSink.publishDiscoveredMacs(discovered)
                 #if DEBUG
@@ -2748,6 +2843,7 @@ final class StreamReceiver: ObservableObject {
     ) {
         reconnectContext.update { $0.manualConnectPeerID = nil }
         syncState.recordDataReceived(Date())
+        transportState.begin(ObjectIdentifier(conn))
         if let path = conn.currentPath {
             updateTransport(for: conn, path: path, transportState: transportState)
         }
@@ -2817,7 +2913,7 @@ final class StreamReceiver: ObservableObject {
             route: route,
             evidence: ConnectionPathEvidence(path: path, fallbackEndpoint: conn.endpoint, peerIsMac: true),
             cableInterfaces: hostToHostCableInterfaces)
-        transportState.set(route.rawValue, label: description.label)
+        transportState.set(description, for: ObjectIdentifier(conn))
         transportState.setPathCost(expensive: path.isExpensive, constrained: path.isConstrained)
         ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
             NetworkCost.PathFlags(path: path), reachability: route == .remote ? .remote : .local))
@@ -3488,16 +3584,25 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// Relative movement in video pixels, or Quartz points on a Trackpad peer.
+    /// `autoPan`: this receiver's own relative pointer (Trackpad mode or Direct Touch's precision
+    /// move), which a Window-mode pane's view may follow (`WorkspaceAutoPanWire.pointerKey`).
     @MainActor func sendPointerMoveRelative(dx: Double, dy: Double, trackpad: Bool = false, confined: Bool = false,
-                                                  workspaceTrackpad: Bool = false) {
+                                                  workspaceTrackpad: Bool = false, autoPan: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
+        sendTaggedInput(Self.pointerMoveRelativeMessage(dx: dx, dy: dy, trackpad: trackpad, confined: confined,
+                                                        workspaceTrackpad: workspaceTrackpad, autoPan: autoPan))
+    }
+
+    nonisolated static func pointerMoveRelativeMessage(dx: Double, dy: Double, trackpad: Bool, confined: Bool,
+                                                       workspaceTrackpad: Bool, autoPan: Bool) -> [String: Any] {
         var message: [String: Any] = ["type": "pointer", "action": "moveRelative", "dx": dx, "dy": dy]
         if trackpad {
             message["trackpadPoints"] = true
             message["confined"] = confined
             if workspaceTrackpad { message[WorkspaceTrackpadWire.inputKey] = true }
         }
-        sendTaggedInput(message)
+        if autoPan { message[WorkspaceAutoPanWire.pointerKey] = true }
+        return message
     }
 
     /// Presses `button` down at the Mac's current cursor position with the
@@ -3745,7 +3850,16 @@ final class StreamReceiver: ObservableObject {
         if connected, trackpadLayoutWatching {
             sendUIControl(["type": TrackpadLayoutWire.watch, "on": false])
         }
+        // Window mode: the panes' pointer marks keep the cursor's last place, and the display
+        // geometry that places it, when the Trackpad goes idle, instead of vanishing. A
+        // disconnect or a revoked control clears both (`clearTrackpadLayout`).
+        let keep = connected && windowModeActive && trackpadLayoutControlGranted
+        let kept = keep ? (trackpadCursor.location, trackpadDisplayGeometry) : nil
         clearTrackpadLayout()
+        if let kept, let location = kept.0 {
+            trackpadCursor.location = location
+            trackpadDisplayGeometry = kept.1
+        }
     }
 
     @MainActor private func clearTrackpadLayout() {
@@ -6139,6 +6253,7 @@ final class StreamReceiver: ObservableObject {
         let pairingSuppressionState = self.pairingSuppressionState
         let advertisementState = self.advertisementState
         let pipelineBox = self.pipelineBox
+        let localMacVisibility = self.localMacVisibility
         // `selfBox` lets `beginAdoption` below reach `beginAdoptionHostWork`
         // at call time with zero `StreamReceiver` capture — see
         // `StreamReceiverSelfBox`'s doc comment.
@@ -6169,6 +6284,9 @@ final class StreamReceiver: ObservableObject {
                 queue.async {
                     Self.requestRemoteConnect(peerID: peerID, intent: .automatic, queue: queue, completion: completion)
                 }
+            },
+            macVisibleLocally: { peerID in
+                localMacVisibility.isVisible(peerID: peerID)
             },
             resolvePinnedPeerID: { connection in
                 Self.resolveAuthenticatedPeerID(from: connection)
@@ -6444,6 +6562,7 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyConnectedUIMirrorFields(_ value: Bool) {
         connected = value
         if !value {
+            connectionPath = nil
             applyTrackpadLayoutSupport(false)
             self.authenticatedPeerID = nil
             self.macProtocolVersion = WireProtocol.assumedWhenAbsent
@@ -6494,6 +6613,7 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func applyCursorReset() {
         cursorState = (0.5, 0.5, false)
+        cursorEcho.echo = nil
         cursorSprite = nil
         cursorPaneSize = nil
         cursorOffDisplay = nil
@@ -6511,6 +6631,13 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyCursorPositionUpdate(x: Double, y: Double, visible: Bool) {
         cursorState = (x, y, visible)
         onCursor?(x, y, visible)
+        refreshCursorEcho()
+    }
+
+    @MainActor private func refreshCursorEcho() {
+        let state = cursorState
+        let echo = state.visible && trackpadCursor.location != nil ? CGPoint(x: state.x, y: state.y) : nil
+        if echo != cursorEcho.echo { cursorEcho.echo = echo }
     }
 
     @MainActor func applyTextCaretUpdate(_ rect: CGRect?) {
@@ -6605,7 +6732,11 @@ final class StreamReceiver: ObservableObject {
               sample.inWindow == trackpadLayoutInWindow,
               trackpadLayoutControlGranted, session.allowsLiveInput, remoteInputMayLeave() else { return }
         if trackpadDisplayGeometry != sample.displays { trackpadDisplayGeometry = sample.displays }
-        if trackpadCursor.location != sample.cursor { trackpadCursor.location = sample.cursor }
+        if trackpadCursor.location != sample.cursor {
+            trackpadCursor.location = sample.cursor
+            // The Mac resends an unchanged cursor only when it moves: seed the echo now.
+            refreshCursorEcho()
+        }
     }
 
     @MainActor func applyVideoStateUpdate(width: Int?, height: Int?, enabled: Bool) {

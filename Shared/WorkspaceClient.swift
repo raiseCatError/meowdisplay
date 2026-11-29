@@ -169,6 +169,29 @@ struct RemoteTileItem: Equatable, Sendable {
     /// Applied camera and request revision for the live Overview pane.
     var overviewZoom: WorkspacePaneZoom? = nil
     var overviewViewEpoch: Int? = nil
+    /// A window or Full Desktop pane (or float) the Mac moved to follow the pointer (Auto-Pan):
+    /// what it shows now, for the view this receiver asked for.
+    var followed: WorkspaceFollowedView? = nil
+}
+
+/// A pane's view as the Mac moved it to follow the pointer (`asked` in the state): valid while
+/// this receiver still asks for the same zoom, turn and fit.
+struct WorkspaceFollowedView: Equatable, Sendable {
+    var zoom: WorkspacePaneZoom
+    var asked: WorkspacePaneZoom
+    var rotation: Int
+    var fit: String
+    /// The request's view epoch it answers (`view`); nil from a Mac that doesn't say.
+    var viewEpoch: Int? = nil
+
+    static let askedKey = "asked"
+
+    func applies(to tile: WorkspaceTile) -> Bool {
+        let want = tile.zoom ?? .identity
+        return abs(want.scale - asked.scale) < 1e-6 && abs(want.centerX - asked.centerX) < 1e-6
+            && abs(want.centerY - asked.centerY) < 1e-6
+            && tile.rotation.rawValue == rotation && tile.fit.rawValue == fit
+    }
 }
 
 struct WorkspaceStateMessage: Equatable, Sendable {
@@ -325,7 +348,15 @@ enum WorkspaceEvent: Sendable {
                                       isFloat: t["layer"] as? String == "float",
                                       restorable: t[WindowFrameWire.tileRestorable] as? Bool ?? false,
                                       overviewZoom: u32(t, "window") == WorkspaceSource.overviewKey ? WorkspacePaneZoom(wire: t["zoom"]) : nil,
-                                      overviewViewEpoch: (t["view"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil })
+                                      overviewViewEpoch: (t["view"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil },
+                                      followed: u32(t, "window") == WorkspaceSource.overviewKey ? nil
+                                          : WorkspacePaneZoom(wire: t[WorkspaceFollowedView.askedKey]).flatMap { asked in
+                                              WorkspacePaneZoom(wire: t["zoom"]).map {
+                                                  WorkspaceFollowedView(zoom: $0, asked: asked, rotation: t["rotation"] as? Int ?? 0,
+                                                                        fit: t["fit"] as? String ?? WorkspaceFit.fit.rawValue,
+                                                                        viewEpoch: t["view"] as? Int)
+                                              }
+                                          })
             }
             let rejected = (obj["rejected"] as? [String: Any] ?? [:]).prefix(32).reduce(into: [String: String]()) { r, e in
                 if let v = e.value as? String { r[e.key] = v }
@@ -482,7 +513,7 @@ enum WorkspaceRequests {
                           displayID: (WorkspaceSource) -> UInt32? = { _ in nil },
                           viewEpoch: (String) -> Int? = { _ in nil },
                           floats: Bool = false, lifted: Set<String> = [],
-                          watch: [WorkspaceHeldWindow] = []) -> [String: Any] {
+                          watch: [WorkspaceHeldWindow] = [], autoPan: WorkspaceAutoPanWire? = nil) -> [String: Any] {
         var tiles: [[String: Any]] = []
         let floating = floats ? layout.floatIDs.filter { frames.tiles[$0] != nil } : []
         for id in layout.orderedTileIDs + floating {
@@ -515,6 +546,8 @@ enum WorkspaceRequests {
         if let focus, layout.tiles[focus]?.source?.isTrackpad != true { m["focus"] = focus }
         // Every window held here, shown or not (other tabs, tucked floats): the Mac says which closed.
         if !watch.isEmpty { m["watch"] = watch.prefix(128).map { ["window": Int($0.window), "gen": Int($0.generation)] } }
+        // Which panes the Mac moves to follow this device's pointer (Auto-Pan); older Macs ignore it.
+        if let autoPan { m[WorkspaceAutoPanWire.key] = autoPan.wire }
         return m
     }
 
@@ -644,6 +677,15 @@ struct WorkspaceEdgeReservations: Equatable {
     var controls: [CGRect] = []
 }
 
+/// One step of an edge scroll (`WorkspaceModel.edgeScroll`).
+enum WorkspaceEdgeScrollResult: Equatable, Sendable {
+    /// The pane didn't take it (gone, changed, or a pinch owns it now).
+    case refused
+    /// Taken, but the view is already at the picture's end.
+    case unchanged
+    case moved
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published private(set) var available = false
@@ -652,9 +694,20 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var stacked: [String] = []
     @Published private(set) var capacity = 1
     @Published private(set) var remote: WorkspaceStateMessage? {
-        // Folded Mission Control notices last only while it stays open.
-        didSet { if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] } }
+        didSet {
+            // Folded Mission Control notices last only while it stays open.
+            if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] }
+            followedViews = Dictionary(uniqueKeysWithValues: (remote?.tiles ?? []).compactMap { item in
+                // Only an answer to the request for the view this pane shows now.
+                guard let view = item.followed, let epoch = view.viewEpoch, epoch == viewEpochs[item.id],
+                      let source = layout.tiles[item.id]?.source, echoDescribes(item, source) else { return nil }
+                return (item.id, (source, view))
+            })
+        }
     }
+    /// Auto-Pan views the Mac reported, each with the pane source it described when it arrived:
+    /// a later tab switch (or a display taking another's id) never inherits it.
+    private var followedViews: [String: (source: WorkspaceSource, view: WorkspaceFollowedView)] = [:]
     /// Shown for a few seconds after each connection: whether the Mac's Privacy Shield is on.
     @Published private(set) var privacyShieldNotice: Bool?
     private var privacyNoticeClear: DispatchWorkItem?
@@ -829,6 +882,11 @@ final class WorkspaceModel: ObservableObject {
     /// Peek learns what to avoid: the screen (its top and bottom belong to the system's own edge
     /// gestures), then the fixed controls and Stage Peek's handle. Handles give way to all of it.
     @Published var edgeReservationsGlobal = WorkspaceEdgeReservations()
+    /// Which Window mode views the Mac moves to follow this device's pointer (Auto-Pan). Sent
+    /// with every layout; a change goes at once.
+    var autoPan = WorkspaceAutoPanWire(.standard) {
+        didSet { if autoPan != oldValue { scheduleThrottledSend() } }
+    }
     /// The first-use tip about circling while dragging (shown once, ever, on this device).
     @Published private(set) var placementTipVisible = false
     /// How far circling while dragging has got toward switching Pane / Floating (0...1), for the
@@ -962,6 +1020,16 @@ final class WorkspaceModel: ObservableObject {
         floatCloseCancellationGeneration &+= 1
     }
 
+    /// The Trackpad focus after `layout` changed: kept while that tile still shows the Trackpad,
+    /// else moved to the tile that shows it now (its tab was floated, docked or moved to another
+    /// pane); nil when no tile shows it. Pure, for tests.
+    nonisolated static func reconciledTrackpadFocus(_ focus: String?, in layout: WorkspaceLayout) -> String? {
+        guard let focus else { return nil }
+        if layout.tiles[focus]?.source?.isTrackpad == true { return focus }
+        let showing = layout.allTileIDs.filter { layout.tiles[$0]?.source?.isTrackpad == true && layout.float($0)?.tuck == nil }
+        return showing.count == 1 ? showing[0] : nil
+    }
+
     var active: String? {
         if let localTrackpadFocus, layout.tiles[localTrackpadFocus]?.source?.isTrackpad == true {
             return localTrackpadFocus
@@ -976,6 +1044,24 @@ final class WorkspaceModel: ObservableObject {
     /// The workspace's size in points (what float sizes and flings are measured in).
     var space: WorkspaceSize { size }
     func tileState(_ id: String) -> RemoteTileItem? { remote?.tiles.first { $0.id == id } }
+
+    /// The view the Mac shows in pane `id` after following the pointer (Auto-Pan), while this
+    /// receiver still asks for the view it was moved from; nil otherwise.
+    func followedZoom(_ id: String) -> WorkspacePaneZoom? {
+        guard let tile = layout.tiles[id], let f = followedViews[id], tile.source == f.source,
+              f.view.applies(to: tile) else { return nil }
+        return f.view.zoom
+    }
+
+    /// Whether a state entry is about `source`: the same window, or for a display known by its
+    /// UUID, the id that display has now (it may have come back under another, and another
+    /// display may have taken its old one).
+    private func echoDescribes(_ item: RemoteTileItem, _ source: WorkspaceSource) -> Bool {
+        if source.isDisplay, source.displayUUID != nil {
+            return display(for: source).map { WorkspaceSource.displayKey($0.id) } == item.windowID
+        }
+        return item.windowID == source.windowID
+    }
 
     // MARK: Events
 
@@ -1549,6 +1635,12 @@ final class WorkspaceModel: ObservableObject {
         arranged = adapted.visible
         layout = localFullscreen.map { adapted.visible.maximizing($0) } ?? adapted.visible
         stacked = adapted.stacked
+        // The Trackpad keeps its focus when its tab moves (floated out, docked, a pane closed up):
+        // the Mac's focus never takes over a Trackpad that is still shown and selected here.
+        // A Trackpad stacked away for now (the workspace narrowed) keeps it too, for when it returns.
+        let stackedTrackpad = localTrackpadFocus.map { stacked.contains($0) && saved.tiles[$0]?.source?.isTrackpad == true } ?? false
+        let trackpadFocus = stackedTrackpad ? localTrackpadFocus : Self.reconciledTrackpadFocus(localTrackpadFocus, in: layout)
+        if trackpadFocus != localTrackpadFocus { localTrackpadFocus = trackpadFocus }
         capacity = WorkspaceGeometry.capacity(for: size, hinge: hinge)
         canUndo = history.canUndo
         canRedo = history.canRedo
@@ -1562,6 +1654,8 @@ final class WorkspaceModel: ObservableObject {
 
     private var zoomGesture: (tile: String, source: WorkspaceSource, start: WorkspacePaneZoom?, rect: WorkspaceRect,
                               overviewSize: WorkspaceSize?, rotation: WorkspaceRotation, turnFrom: Double?)?
+    /// The gesture in `zoomGesture` is a finger or mouse held at the pane's edge (`edgeScroll`).
+    private var zoomGestureIsEdgeScroll = false
 
     /// A twist this large (degrees) starts turning the pane, so a pinch's natural wobble never
     /// turns it; the turn then follows the fingers from there, without a jump.
@@ -1605,23 +1699,28 @@ final class WorkspaceModel: ObservableObject {
     /// near a right angle lands on it (the Snap Rotation setting).
     @discardableResult
     func pinch(began: Bool, ended: Bool, isPinch: Bool, initial: WorkspacePoint, current: WorkspacePoint, scale: Double,
-               turn: Double = 0, snapTurn: Bool = true) -> Bool {
+               turn: Double = 0, snapTurn: Bool = true, edgeScroll: Bool = false, tile chosen: String? = nil) -> Bool {
         if began || zoomGesture == nil {
             let f = frames
-            guard let id = f.hitTest(initial), let rect = f.tiles[id],
+            // An edge scroll stays on the pane it chose (a float over that edge is not hit).
+            guard let id = chosen ?? f.hitTest(initial), let rect = f.tiles[id],
                   let tile = layout.tiles[id], let shown = tile.source else { zoomGesture = nil; zoomPreview = nil; return false }
             let overview = shown.isOverview ? overviewViewport(tile, rect: rect) : nil
             let px = rect.scaled(to: size)
             let start = WorkspacePoint(x: initial.x * size.width, y: initial.y * size.height)
             let owned = shown.isOverview
-                ? overview.map { isPinch || !inputAllowed() || !$0.containsDisplayPoint($0.globalPoint(fromPane: start)) } ?? false
+                ? overview.map { edgeScroll || isPinch || !inputAllowed() || !$0.containsDisplayPoint($0.globalPoint(fromPane: start)) } ?? false
                 : (isPinch || tile.zoom != nil || effectiveFit(id) == .fill) && windowSize(tile) != nil
             guard owned, px.width > 0, px.height > 0 else { zoomGesture = nil; zoomPreview = nil; return false }
             let overviewSize = overview?.union.map { WorkspaceSize(width: $0.width, height: $0.height) }
-            zoomGesture = (id, shown, overview?.paneZoom ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
+            // Begin from the picture on screen, which may have followed the Mac cursor.
+            zoomGesture = (id, shown, overview?.paneZoom ?? followedZoom(id) ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
+            zoomGestureIsEdgeScroll = edgeScroll
             zoomPreview = nil
-            if active != id { focus(id, raise: false) }   // zooming is this device's view only
-            requestBackdrop(id)
+            // Zooming is this device's view only. An edge scroll never focuses: a mouse passing
+            // over a pane's edge must not move the Mac's keyboard focus.
+            if !edgeScroll, active != id { focus(id, raise: false) }
+            if !edgeScroll { requestBackdrop(id) }
         }
         guard var g = zoomGesture, let tile = layout.tiles[g.tile], tile.source == g.source else {
             zoomGesture = nil
@@ -1651,7 +1750,7 @@ final class WorkspaceModel: ObservableObject {
             saved = next
             publish(); scheduleThrottledSend()
         }
-        if size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
+        if !edgeScroll, size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
             let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height, width: pane.width, height: pane.height)
             let t0 = TileContentTransform(tile: px, source: source, rotation: g.rotation, fit: effectiveFit(g.tile), zoom: g.start ?? .identity)
             let t1 = TileContentTransform(tile: px, source: source, rotation: now.rotation, fit: effectiveFit(g.tile), zoom: now.zoom ?? .identity)
@@ -1665,9 +1764,86 @@ final class WorkspaceModel: ObservableObject {
             persist()
             // The final view goes now (its epoch is what the preview waits for), not on the next tick.
             sendNow()
-            if view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
+            if !edgeScroll, view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
         }
         return true
+    }
+
+    // MARK: Auto-Pan for a finger or mouse
+
+    /// The pane under `p` (normalized to the picture) whose view scrolls while a finger or mouse
+    /// pointer is held at its edge (Auto-Pan, `EdgeAutoScroll`), and its rect (normalized): only
+    /// a pane zoomed in or filled, so there is picture past its edge (fitted content never
+    /// pans), and only where the Auto-Pan setting allows that kind of pane.
+    func edgeScrollPane(at p: WorkspacePoint) -> (id: String, rect: WorkspaceRect)? {
+        guard windowMode else { return nil }
+        let f = frames
+        guard let id = f.hitTest(p), let rect = f.tiles[id], let tile = layout.tiles[id],
+              let shown = tile.source else { return nil }
+        let allowed = shown.isOverview ? autoPan.overview : f.floats.contains(id) ? autoPan.floats : autoPan.panes
+        let zoomedIn = (followedZoom(id) ?? tile.zoom).map { $0.scale > 1 + 1e-4 } ?? false
+        // A pane turned to a free angle has empty corners inside its box: never.
+        guard allowed, zoomedIn || effectiveFit(id) == .fill, tile.rotation.isRightAngle else { return nil }
+        if shown.isOverview {
+            guard overviewViewport(tile, rect: rect) != nil else { return nil }
+        } else {
+            guard windowSize(tile) != nil else { return nil }
+        }
+        return (id, rect)
+    }
+
+    /// Moves the view of the pane under `at` by `delta` (normalized to the picture) the way a
+    /// two-finger pan moves it: clamped to the picture, saved, and sent to the Mac. Each step
+    /// starts from where the last one landed, so time spent held against the picture's end is
+    /// never owed back. No instant still: the live picture keeps showing what the drag does.
+    @discardableResult
+    func edgeScroll(tile id: String, began: Bool, ended: Bool, at p: WorkspacePoint,
+                    by delta: WorkspacePoint) -> WorkspaceEdgeScrollResult {
+        if began {
+            // From the view on screen (which may have followed the Mac cursor).
+            guard pinch(began: true, ended: false, isPinch: false, initial: p, current: p, scale: 1,
+                        edgeScroll: true, tile: id) else { return .refused }
+        } else {
+            // Never steps (or ends) a pinch that took over the pane meanwhile.
+            guard zoomGestureIsEdgeScroll, var g = zoomGesture, g.tile == id,
+                  let now = saved.tiles[g.tile] else { return .refused }
+            g.start = now.zoom
+            zoomGesture = g
+        }
+        let before = saved.tiles[id]?.zoom
+        let step = edgeScrollStep(delta)
+        guard pinch(began: false, ended: ended, isPinch: false, initial: p,
+                    current: WorkspacePoint(x: p.x + step.x, y: p.y + step.y), scale: 1, edgeScroll: true)
+        else { return .refused }
+        return saved.tiles[id]?.zoom == before ? .unchanged : .moved
+    }
+
+    /// `delta` limited by Auto-Pan's rule (`EdgeAutoPan`): never uncover space past the picture's
+    /// edges (a hand pan may go further, up to the picture's edge at the pane's middle), and on an
+    /// axis where the picture is no larger than the pane, never move. A view already panned past
+    /// an edge by hand stays where it is unless the step brings it back.
+    private func edgeScrollStep(_ delta: WorkspacePoint) -> WorkspacePoint {
+        guard let g = zoomGesture, size.width > 0, size.height > 0,
+              delta.x.isFinite, delta.y.isFinite else { return WorkspacePoint(x: 0, y: 0) }
+        let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height,
+                               width: g.rect.width * size.width, height: g.rect.height * size.height)
+        let source: WorkspaceSize, rotation: WorkspaceRotation
+        if let overview = g.overviewSize {
+            source = overview; rotation = .none
+        } else if let tile = layout.tiles[g.tile], let window = windowSize(tile) {
+            source = window; rotation = g.rotation
+        } else {
+            return WorkspacePoint(x: 0, y: 0)
+        }
+        let c = TileContentTransform(tile: px, source: source, rotation: rotation, fit: effectiveFit(g.tile),
+                                     zoom: g.start ?? .identity).contentRect
+        func axis(_ d: Double, _ tileLo: Double, _ tileLength: Double, _ lo: Double, _ length: Double) -> Double {
+            guard length > tileLength + 0.5 else { return 0 }
+            let least = min(tileLo + tileLength - (lo + length), 0), most = max(tileLo - lo, 0)
+            return min(max(d, least), most)
+        }
+        return WorkspacePoint(x: axis(delta.x * size.width, px.x, px.width, c.x, c.width) / size.width,
+                              y: axis(delta.y * size.height, px.y, px.height, c.y, c.height) / size.height)
     }
 
     private func overviewViewport(_ tile: WorkspaceTile, rect: WorkspaceRect) -> OverviewPaneLayout? {
@@ -2411,6 +2587,10 @@ final class WorkspaceModel: ObservableObject {
     /// Where a dragged window or label would land (normalized picture point). Over a floating
     /// pane: that float (replace it, or swap with a dragged pane); a float being docked never
     /// lands on a float. Splits count the tree's panes only.
+    /// Each pane's tab row below its top (normalized), where the controls pushed it down; set by the
+    /// view that draws it, so drops land on the row as shown.
+    var tabRowOffsets: [String: Double] = [:]
+
     func windowDrop(at p: WorkspacePoint, labelHeight: Double) -> WorkspaceWindowDrop? {
         let f = frames
         // A float being docked is drawn only as its card: what's under its old frame counts.
@@ -2422,7 +2602,7 @@ final class WorkspaceModel: ObservableObject {
             return f.tiles[hit].map { .replace(tile: hit, preview: $0) }
         }
         let drop = WorkspaceGeometry.windowDrop(at: p, layout: layout, frames: f, size: size, labelHeight: labelHeight,
-                                                canSplit: layout.paneCount < capacity)
+                                                canSplit: layout.paneCount < capacity, tabRowOffsets: tabRowOffsets)
         // Docking never replaces a window: the middle of a pane adds it as a tab there.
         if case .float? = drag?.item, case .replace(let t, let r)? = drop { return .tab(tile: t, preview: r) }
         return drop
@@ -2443,6 +2623,13 @@ final class WorkspaceModel: ObservableObject {
             if saved.float(id).map({ $0.tuck == nil }) == true, let shown = arranged.float(id)?.tuck, next.floats[i].tuck == shown {
                 next.floats[i].tuck = nil
             }
+        }
+        // An edit that leaves the split tree as shown (a tab switch, a pane's view) keeps the saved
+        // ratios: ones fitted to this screen's minimums (`WorkspaceAdaptation.adapt`) aren't saved,
+        // so turning back restores the original arrangement.
+        if stacked.isEmpty, changed.root.sameSplits(as: arranged.root), saved.root != arranged.root,
+           saved.orderedTileIDs.filter({ !saved.isFloat($0) }) == next.orderedTileIDs.filter({ !next.isFloat($0) }) {
+            next.root = saved.root
         }
         history.record(saved)
         var updated = next
@@ -2538,9 +2725,14 @@ final class WorkspaceModel: ObservableObject {
     }
     func move(_ tile: String, to target: WorkspaceDropTarget) { edit { $0.materializing(hinge: hinge).moving(tile, to: target) } }
     /// A divider drag: every step resizes, the whole drag is one undo step. Call `endResize()` when it ends.
-    func resize(_ divider: WorkspaceDivider, delta: Double) {
+    /// `safe` and `controls`: the safe area and the receiver's controls as shares of the picture;
+    /// the divider stops where a pane's tabs would go under the controls (`WorkspacePaneReach`).
+    func resize(_ divider: WorkspaceDivider, delta: Double, safe: WorkspaceRect? = nil, controls: [WorkspaceRect] = []) {
         history.beginGroup()
-        edit { WorkspaceGeometry.resizing($0, divider: divider, delta: delta, in: size) }
+        let size = size
+        func points(_ r: WorkspaceRect) -> WorkspaceRect { r.scaled(to: size) }
+        edit { WorkspacePaneReach.resizing($0, divider: divider, delta: delta, in: size, hinge: hinge,
+                                           safe: safe.map(points), avoiding: controls.map(points)) }
     }
 
     func endResize() { history.endGroup() }
@@ -3725,7 +3917,7 @@ final class WorkspaceModel: ObservableObject {
                                              displayID: { [weak self] in self?.display(for: $0)?.id },
                                              viewEpoch: { [weak self] in self?.viewEpochs[$0] },
                                              floats: canFloat, lifted: canLiftFloats ? liftedFloats.filter { sendable.isFloat($0) } : [],
-                                             watch: heldWindows(host: host)))
+                                             watch: heldWindows(host: host), autoPan: autoPan))
     }
 
     /// Every Mac window held here (shown, another tab, a float tucked or hidden) under the generation
@@ -4058,7 +4250,7 @@ extension WorkspaceModel {
     func floatContentTransform(_ id: String, width: Double, height: Double) -> TileContentTransform? {
         guard let tile = layout.tiles[id], let source = windowSize(tile), width > 0, height > 0 else { return nil }
         return TileContentTransform(tile: WorkspaceRect(x: 0, y: 0, width: width, height: height), source: source,
-                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: tile.zoom ?? .identity)
+                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: followedZoom(id) ?? tile.zoom ?? .identity)
     }
 
     /// The float's frame while the finger moves (kept usable; the Mac follows at most ~30 times a second).
@@ -4393,7 +4585,10 @@ extension WorkspaceModel {
     /// pointer, so the receiver marks it. `cursor` and `displays` are global Mac points from the
     /// Trackpad's layout samples. A pane gets a mark only where its picture shows that point
     /// and no float above it covers it.
-    func realPointerMarks(cursor: CGPoint, displays: [TrackpadDisplayGeometry], picture: CGRect) -> [String: CGPoint] {
+    /// `echo` is where the Mac draws its own full-size cursor (normalized picture), nil while
+    /// it draws none: that pane needs no second mark, and every other pane keeps its own.
+    func realPointerMarks(cursor: CGPoint, displays: [TrackpadDisplayGeometry], picture: CGRect,
+                          echo: CGPoint? = nil) -> [String: CGPoint] {
         guard windowMode, picture.width > 0, picture.height > 0,
               let display = displays.first(where: { $0.bounds.contains(cursor) }), display.bounds.width > 0,
               display.bounds.height > 0 else { return [:] }
@@ -4422,6 +4617,15 @@ extension WorkspaceModel {
             if above.contains(where: { frames.tiles[$0].map(onScreen)?.contains(point) == true }) { continue }
             marks[id] = point
         }
+        // The Mac draws its full-size cursor in the frontmost pane under it (front float first,
+        // then the panes in order, as `WindowWorkspaceTargeting.cursorPlacement` does): no
+        // second, small arrow in the pane that shows it. A float app window can hold the echo,
+        // so it's located by where the cursor is drawn, not by which marks there are.
+        guard let echo else { return marks }
+        let drawn = CGPoint(x: picture.minX + echo.x * picture.width, y: picture.minY + echo.y * picture.height)
+        let echoed = floats.reversed().first { frames.tiles[$0].map(onScreen)?.contains(drawn) == true }
+            ?? layout.orderedTileIDs.first { !layout.isFloat($0) && frames.tiles[$0].map(onScreen)?.contains(drawn) == true }
+        if let echoed { marks[echoed] = nil }
         return marks
     }
 }

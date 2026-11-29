@@ -96,14 +96,16 @@ extension PendingSessionApproval {
 
 extension View {
     /// Receiver approval actions for a Mac's invitation: the Sender already
-    /// chose Mirror/Extend, so there is no mode choice here.
-    func sessionInvitationPrompt(receiver: StreamReceiver) -> some View {
-        modifier(SessionInvitationPromptModifier(receiver: receiver))
+    /// chose Mirror/Extend, so there is no mode choice here. `waits`: another presentation is
+    /// still going away (What's New stepping aside); the prompt shows once it has gone.
+    func sessionInvitationPrompt(receiver: StreamReceiver, waits: Bool = false) -> some View {
+        modifier(SessionInvitationPromptModifier(receiver: receiver, waits: waits))
     }
 }
 
 private struct SessionInvitationPromptModifier: ViewModifier {
     @ObservedObject var receiver: StreamReceiver
+    let waits: Bool
 
     func body(content: Content) -> some View {
         content
@@ -111,7 +113,7 @@ private struct SessionInvitationPromptModifier: ViewModifier {
                 receiver.pendingSessionApproval?.receiverPromptTitle ?? "",
                 // Dismissing without a choice runs the cancel-role button:
                 // Reject for This Session.
-                isPresented: Binding(get: { receiver.pendingSessionApproval != nil }, set: { _ in }),
+                isPresented: Binding(get: { receiver.pendingSessionApproval != nil && !waits }, set: { _ in }),
                 titleVisibility: .visible,
                 presenting: receiver.pendingSessionApproval
             ) { pending in

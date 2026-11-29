@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Settle the presentation before Sparkle starts: on a first launch Sparkle writes the
         // flag `AppPresentationStore` reads as "MeowDisplay ran on this Mac before".
         _ = AppPresentationStore.resolve()
+        // Also before Sparkle: an update, not a fresh install, brings What's New.
+        MacWhatsNew.evaluateAtLaunch()
         updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         super.init()
     }
@@ -90,8 +92,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // for the modes that need it to avoid stranding the user without a
         // menu-bar icon or Dock icon to bring the UI back.
         if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
-            MacSettingsWindow.show()
+            MacSettingsWindow.show(offeringWhatsNew: false)   // the check below offers it, once calm
         }
+        // What's New after an update: only at a launch the person made, and not over a device
+        // that connected straight away (then it waits for Settings).
+        if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny(automatic: true) }
+        }
+        #if DEBUG
+        // Layout check: the same window as Settings › System › What's New.
+        if ProcessInfo.processInfo.environment["MEOW_WHATS_NEW_PREVIEW"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MacWhatsNew.preview() }
+        }
+        #endif
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()
@@ -176,7 +189,8 @@ enum MacSettingsWindow {
     // app's single Sparkle updater.
     static var updater: SPUStandardUpdaterController?
 
-    static func show() {
+    /// `offeringWhatsNew`: false when something else needs the person's attention (a pairing).
+    static func show(offeringWhatsNew: Bool = true) {
         if window == nil {
             let splitVC = MacSettingsSplitViewController(
                 controller: SenderController.shared,
@@ -196,6 +210,7 @@ enum MacSettingsWindow {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if offeringWhatsNew { MacWhatsNew.showPendingIfAny() }
     }
 }
 
@@ -735,7 +750,7 @@ final class SenderController: ObservableObject {
                 // The Mirror-unavailable offer: bring Settings up, where its
                 // alert shows (MirrorUnavailableOfferAlert), as the
                 // standalone receiver does with its own window.
-                receiver.onNeedsAttention = { MacSettingsWindow.show() }
+                receiver.onNeedsAttention = { MacSettingsWindow.show(offeringWhatsNew: false) }
                 receiver.otherReceiverMessage = String(localized: "MeowDisplay Receiver is already using this Mac as a display. Quit it, and this Mac becomes a display here by itself.")
                 receiver.otherReceiverRunning = {
                     StandaloneReceiverConflict.isRunning(

@@ -213,6 +213,30 @@ final class CursorTargetingTests: XCTestCase {
 
     // MARK: - Window mode binding
 
+    /// Trackpad mode over an ordinary Window-mode pane sends canvas pixels (no trackpadPoints),
+    /// marked `autoPan`: the pane's view may follow it. Direct Touch's precision move is unmarked.
+    func testTrackpadModeMovesOverAPaneReachTheMapperAsFollowing() throws {
+        try XCTSkipIf(display.isEmpty, "needs a display")
+        let mapper = BindingMapper()
+        mapper.onMap = { _, _ in CGPoint(x: 200, y: 400) }
+        let injector = makeInjector(cursor: CGPoint(x: 20, y: 30))
+        injector.setTargetMapper(mapper)
+        let trackpad = StreamReceiver.pointerMoveRelativeMessage(dx: 6, dy: 0, trackpad: false, confined: false,
+                                                                 workspaceTrackpad: false, autoPan: true)
+        let precision = StreamReceiver.pointerMoveRelativeMessage(dx: 6, dy: 0, trackpad: false, confined: false,
+                                                                  workspaceTrackpad: false, autoPan: false)
+        XCTAssertNil(trackpad["trackpadPoints"], "units unchanged: still canvas pixels")
+        XCTAssertNil(precision[WorkspaceAutoPanWire.pointerKey])
+        for message in [trackpad, precision] {
+            injector.handlePointerMoveRelative(dx: 6, dy: 0, trackpadPoints: false,
+                                               followsView: WorkspaceAutoPanWire.followsView(message, trackpadPoints: false))
+        }
+        injector.handlePointerMoveRelative(dx: 6, dy: 0, trackpadPoints: true)   // video off: Trackpad points
+        injector.handlePointerMoveRelative(dx: 6, dy: 0)                         // older receivers
+        XCTAssertEqual(mapper.follows, [true, false, true, false])
+        XCTAssertFalse(WorkspaceAutoPanWire.followsView(["autoPan": "yes"], trackpadPoints: false), "malformed: no")
+    }
+
     func testEdgeStripScrollsAtTheCurrentCursorWithoutRetargetingAndStopsOnRevocation() {
         let actual = CGPoint(x: 45, y: 60)
         let injector = makeInjector(cursor: actual)
@@ -322,6 +346,12 @@ private final class LocatedEventSink: SyntheticEventSink, @unchecked Sendable {
 private final class BindingMapper: InputTargetMapper, @unchecked Sendable {
     var cancels = 0
     var onMap: ((InputMapPhase, CGPoint?) -> CGPoint?)?
+    /// `followsView` of each relative move, in order.
+    var follows: [Bool] = []
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint? {
+        follows.append(followsView)
+        return mapPointer(phase: phase, x: nil, y: nil, dx: dx, dy: dy)
+    }
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint? {
         let point: CGPoint?
         if let x, let y { point = CGPoint(x: x, y: y) } else { point = nil }
@@ -373,5 +403,14 @@ final class WindowOffPaneCursorTests: XCTestCase {
         ])
         XCTAssertNil(t.offPaneCursor(forGlobal: CGPoint(x: 2000, y: 500)), "two panes, none active: no locator")
         XCTAssertNil(onePane().offPaneCursor(forGlobal: CGPoint(x: CGFloat.nan, y: 0)))
+    }
+
+    func testATrackpadPaneInUseReportsTheRealCursor() {
+        let hold = WindowWorkspaceEngine.desktopTrackpadHold
+        XCTAssertTrue(WindowWorkspaceEngine.desktopTrackpadActive(lastInput: 10, now: 10))
+        XCTAssertTrue(WindowWorkspaceEngine.desktopTrackpadActive(lastInput: 10, now: 10 + hold))
+        XCTAssertFalse(WindowWorkspaceEngine.desktopTrackpadActive(lastInput: 10, now: 10 + hold + 0.01), "idle: marks stay put")
+        XCTAssertFalse(WindowWorkspaceEngine.desktopTrackpadActive(lastInput: -.infinity, now: 10), "never used")
+        XCTAssertFalse(WindowWorkspaceEngine.desktopTrackpadActive(lastInput: 20, now: 10))
     }
 }

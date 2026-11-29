@@ -958,6 +958,42 @@ final class AdaptiveLayoutTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["uitestStagePeekResizes"].label, "Resizes: 1")
     }
 
+    // MARK: - What's New (DEBUG seam `MEOW_WHATS_NEW_PREVIEW`: the real sheet, nothing started)
+
+    /// The title shows, the last row scrolls up clear of Continue (nothing cut off under it), and
+    /// Continue sits inside the window and closes the sheet, in portrait and landscape.
+    @MainActor
+    func testWhatsNewScrollsClearOfContinueAndClosesInBothOrientations() {
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let app = XCUIApplication()
+            app.launchEnvironment["MEOW_WHATS_NEW_PREVIEW"] = "1"
+            app.launch()
+            let done = app.buttons["whatsNewContinue"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "Continue (\(orientation.rawValue))")
+            XCTAssertTrue(app.navigationBars["What's New"].exists || app.staticTexts["What's New"].exists,
+                          "the title (\(orientation.rawValue))")
+            let window = app.receiverWindow.frame
+            XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(done.frame),
+                          "Continue \(done.frame) inside \(window) (\(orientation.rawValue))")
+            let last = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Mac Asleep")).firstMatch
+            XCTAssertTrue(last.waitForExistence(timeout: 5))
+            // The bar Continue sits on: the list scrolls under it, so its top is the line to clear.
+            let bar = app.otherElements["whatsNewBar"]
+            XCTAssertTrue(bar.exists, "the Continue bar (\(orientation.rawValue))")
+            let barTop = bar.frame.minY
+            for _ in 0..<6 where !(last.isHittable && last.frame.maxY <= barTop) {
+                app.scrollViews.firstMatch.swipeUp()
+            }
+            XCTAssertTrue(last.isHittable && last.frame.maxY <= barTop + 0.5,
+                          "the last row \(last.frame) clears the Continue bar at \(barTop) (\(orientation.rawValue))")
+            done.tap()
+            XCTAssertTrue(waitUntil(5) { !done.exists }, "Continue closes it (\(orientation.rawValue))")
+            app.terminate()
+        }
+    }
+
     // MARK: - Overview pane (DEBUG seam `MEOW_UITEST_STAGE_PEEK_PANES` on the Stage Peek fixture)
     //
     // Window view on a stand-in Mac that offers the Overview pane, the main display already in a

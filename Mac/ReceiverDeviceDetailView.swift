@@ -374,7 +374,7 @@ struct ReceiverDeviceDetailView: View {
                         session.sender.requestExtendShape(preference)
                     }))
             }
-            Picker("Desktop Size", selection: Binding(
+            Picker("Display Scaling", selection: Binding(
                 get: { session.extendShapePreference.desktopSize },
                 set: { size in
                     var preference = session.extendShapePreference
@@ -388,7 +388,7 @@ struct ReceiverDeviceDetailView: View {
         } header: {
             Text("Extend Shape")
         } footer: {
-            Text("Only affects this device. Takes effect immediately while Extend is active. Desktop Size makes text larger; macOS System Settings can't change this display's resolution, so MeowDisplay manages it.")
+            Text("Only affects this device. Takes effect immediately while Extend is active. Display Scaling makes text and controls larger; macOS System Settings can't change this display's resolution, so MeowDisplay manages it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

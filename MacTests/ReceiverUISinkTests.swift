@@ -98,3 +98,59 @@ final class ReceiverUISinkTests: XCTestCase {
         XCTAssertNil(weakReceiver, "ReceiverUISink.target must not keep StreamReceiver alive")
     }
 }
+
+/// Active Connection's source: the live path reaches the receiver, every change notifies, and a
+/// disconnect clears it (never left describing an earlier connection).
+@MainActor
+final class ReceiverConnectionPathTests: XCTestCase {
+    func testPublishConnectionPathWritesAndClears() {
+        let receiver = StreamReceiver(displayLayer: AVSampleBufferDisplayLayer(),
+                                      deviceKind: "Test", fallbackServiceName: "Test")
+        let sink = ReceiverUISink()
+        sink.target = receiver
+        sink.publishConnectionPath(ConnectionPathDescription(route: .awdl))
+        XCTAssertEqual(receiver.connectionPath?.label, "AWDL")
+        sink.publishConnectionPath(ConnectionPathDescription(route: .usb))
+        XCTAssertEqual(receiver.connectionPath?.route, .usb)
+        sink.publishConnectionPath(nil)
+        XCTAssertNil(receiver.connectionPath)
+    }
+
+    func testADisconnectClearsThePath() {
+        let receiver = StreamReceiver(displayLayer: AVSampleBufferDisplayLayer(),
+                                      deviceKind: "Test", fallbackServiceName: "Test")
+        receiver.applyConnectionPath(ConnectionPathDescription(route: .lan))
+        receiver.applyConnectedUIMirrorFields(false)
+        XCTAssertNil(receiver.connectionPath)
+    }
+
+    func testTransportStateNotifiesEveryChangeAndClears() {
+        let state = ReceiverTransportState()
+        final class Count: @unchecked Sendable { var value = 0 }
+        let count = Count()
+        state.setObserver { count.value += 1 }
+        let first = NSObject(), second = NSObject()   // kept alive: distinct identities
+        let a = ObjectIdentifier(first), b = ObjectIdentifier(second)
+        state.set(ConnectionPathDescription(route: .awdl), for: a)
+        XCTAssertNil(state.pathDescription(), "no established connection yet")
+        state.begin(a)
+        state.set(ConnectionPathDescription(route: .awdl), for: a)
+        XCTAssertEqual(state.pathDescription(), ConnectionPathDescription(route: .awdl))
+        XCTAssertEqual(state.label(), "AWDL")
+        state.set(ConnectionPathDescription(route: .lan), for: a)
+        XCTAssertEqual(state.get(), "LAN")
+        state.clear()
+        XCTAssertNil(state.pathDescription())
+        XCTAssertEqual(state.get(), "—")
+        // A path update for the connection that went, landing after the clear, never shows.
+        state.set(ConnectionPathDescription(route: .lan), for: a)
+        XCTAssertNil(state.pathDescription())
+        state.begin(b)
+        state.set(ConnectionPathDescription(route: .lan), for: a)
+        XCTAssertNil(state.pathDescription(), "an earlier connection's path never describes the new one")
+        state.set(ConnectionPathDescription(route: .usb), for: b)
+        XCTAssertEqual(state.get(), "USB")
+        XCTAssertEqual(count.value, 4)
+        withExtendedLifetime((first, second)) {}
+    }
+}

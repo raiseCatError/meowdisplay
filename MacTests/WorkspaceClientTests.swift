@@ -223,6 +223,67 @@ final class WorkspaceClientTests: XCTestCase {
         XCTAssertEqual(m.layout.tiles[id]?.fit, .fit)
     }
 
+    /// Auto-Pan for a finger or mouse held at a pane's edge: never a fitted pane, never where the
+    /// setting is off; a zoomed pane's view moves like a two-finger pan, clamped at the picture's
+    /// end without owing anything back, with no still or backdrop request; a pinch that takes over
+    /// is never stepped or ended by it.
+    func testEdgeScrollMovesOnlyAZoomedAllowedPaneAndStopsAtThePicturesEnd() {
+        var sent: [[String: Any]] = []
+        let m = model { sent.append($0) }
+        m.apply(.connected(peerID: "mac-a"))
+        m.apply(.features([WindowWorkspaceWire.welcomeFeature]))
+        m.apply(.mode(window: true))
+        m.apply(catalog([(10, 5, "dev.zed.Zed")]))
+        m.updateSpace(WorkspaceSize(width: 800, height: 600), hinge: nil)
+        m.choose(m.catalog!.windows[0], asNewTile: false)
+        guard let id = m.layout.orderedTileIDs.first else { return XCTFail("no pane") }
+        let c = WorkspacePoint(x: 0.5, y: 0.5)
+        XCTAssertNil(m.edgeScrollPane(at: c), "a fitted pane has nothing past its edge")
+        // Zoom in 2x by pinching, then let go.
+        XCTAssertTrue(m.pinch(began: true, ended: false, isPinch: true, initial: c, current: c, scale: 1))
+        XCTAssertTrue(m.pinch(began: false, ended: true, isPinch: true, initial: c, current: c, scale: 2))
+        XCTAssertEqual(m.edgeScrollPane(at: c)?.id, id)
+        m.autoPan = WorkspaceAutoPanWire(panes: false, overview: true, floats: true)
+        XCTAssertNil(m.edgeScrollPane(at: c), "Auto-Pan off for panes")
+        m.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: true)
+
+        let before = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        sent.removeAll()
+        let right = WorkspacePoint(x: 0.95, y: 0.5), left = WorkspacePoint(x: 0.05, y: 0.5)
+        // Held at the right edge: the picture moves left, the view's centre moves right.
+        XCTAssertEqual(m.edgeScroll(tile: id, began: true, ended: false, at: right, by: WorkspacePoint(x: -0.02, y: 0)), .moved)
+        XCTAssertNil(m.zoomPreview, "no still: the live picture shows the drag")
+        XCTAssertFalse(sent.contains { $0["type"] as? String == WireMessage.workspaceBackdropRequest })
+        let moved = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        XCTAssertGreaterThan(moved.centerX, before.centerX)
+        XCTAssertEqual(moved.scale, before.scale, accuracy: 1e-9, "never zooms")
+        // Far past the end: clamped, reported unchanged, and one step back moves at once (nothing owed).
+        var last = WorkspaceEdgeScrollResult.moved
+        for _ in 0..<200 {
+            last = m.edgeScroll(tile: id, began: false, ended: false, at: right, by: WorkspacePoint(x: -0.05, y: 0))
+        }
+        XCTAssertEqual(last, .unchanged, "at the picture's end nothing more moves")
+        let end = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        XCTAssertLessThan(end.centerX, 1)
+        // Auto-Pan stops with the picture's edge at the pane's edge (a hand pan may go further).
+        let frame = try! XCTUnwrap(m.frames.tiles[id])
+        let pane = WorkspaceRect(x: frame.x * 800, y: frame.y * 600, width: frame.width * 800, height: frame.height * 600)
+        let shown = TileContentTransform(tile: pane, source: WorkspaceSize(width: Double(m.catalog!.windows[0].width),
+                                                                         height: Double(m.catalog!.windows[0].height)),
+                                         rotation: .none, fit: .fit, zoom: end).contentRect
+        XCTAssertEqual(shown.x + shown.width, pane.x + pane.width, accuracy: 0.5)
+        XCTAssertEqual(m.edgeScroll(tile: id, began: false, ended: false, at: left, by: WorkspacePoint(x: 0.02, y: 0)), .moved)
+        XCTAssertLessThan(try! XCTUnwrap(m.layout.tiles[id]?.zoom).centerX, end.centerX)
+        XCTAssertNotEqual(m.edgeScroll(tile: id, began: false, ended: true, at: left, by: WorkspacePoint(x: 0, y: 0)), .refused)
+        XCTAssertFalse(sent.contains { $0["type"] as? String == WireMessage.workspaceFocus },
+                       "an edge scroll never moves the Mac's keyboard focus")
+
+        // A pinch owns the pane: an edge-scroll step that arrives late does nothing to it.
+        XCTAssertTrue(m.pinch(began: true, ended: false, isPinch: true, initial: c, current: c, scale: 1))
+        XCTAssertEqual(m.edgeScroll(tile: id, began: false, ended: true, at: c, by: WorkspacePoint(x: 0.1, y: 0)), .refused)
+        XCTAssertTrue(m.pinch(began: false, ended: true, isPinch: true, initial: c, current: c, scale: 1))
+    }
+
     func testTheMacEchoesTheViewItComposed() async throws {
         var sent: [[String: Any]] = []
         let m = model { sent.append($0) }
@@ -954,6 +1015,71 @@ final class OverviewPaneReceiverTests: XCTestCase {
         XCTAssertEqual(reloaded.layout.tiles[pane]?.source.flatMap { reloaded.display(for: $0) }?.id, 1)
     }
 
+    /// Auto-Pan's followed view belongs to the display the Mac describes: a state still about
+    /// another display (the tab shown before) never anchors this one, while a display that came
+    /// back under a new id still does.
+    func testAFollowedViewAnchorsOnlyThePaneDisplayItDescribes() async throws {
+        var displays = twoDisplays
+        displays[0].displayUUID = UUID().uuidString
+        displays[1].displayUUID = UUID().uuidString
+        var sent: [[String: Any]] = []
+        let m = model(displays: displays, sent: { sent.append($0) })
+        m.choose(m.displayWindow(displays[0]), asNewTile: false)
+        let pane = try XCTUnwrap(m.layout.orderedTileIDs.first)
+        // The view epoch of the latest request for the pane (after the send debounce).
+        func requestedEpoch() async throws -> Int {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let request = try XCTUnwrap(sent.last { $0["type"] as? String == WireMessage.workspaceRequest })
+            let tile = try XCTUnwrap((request["tiles"] as? [[String: Any]])?.first { $0["id"] as? String == pane })
+            return try XCTUnwrap(tile["view"] as? Int)
+        }
+        func state(_ key: UInt32, view: Int) {
+            m.apply(WorkspaceEvent.parse(type: WireMessage.workspaceState, ["tiles": [
+                ["id": pane, "window": Int(key), "gen": 1, "state": "live", "zoom": [1.0, 0.6, 0.5],
+                 "asked": [1.0, 0.5, 0.5], "view": view],
+            ]])!)
+        }
+        let followed = WorkspacePaneZoom(scale: 1, centerX: 0.6, centerY: 0.5)
+        var epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch)
+        XCTAssertEqual(m.followedZoom(pane), followed)
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch + 1000)
+        XCTAssertNil(m.followedZoom(pane), "an answer to another request")
+        state(WorkspaceSource.displayKey(displays[1].id), view: epoch)
+        XCTAssertNil(m.followedZoom(pane), "another display's view")
+
+        var replugged = displays[0]
+        replugged.id = 85
+        m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
+                                                 unavailable: false, displays: [replugged, displays[1]])))
+        epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(85), view: epoch)
+        XCTAssertEqual(m.followedZoom(pane), followed, "the same display under its new id")
+
+        // Another display now has the old id: its view is not this pane's.
+        var newcomer = display(displays[0].id, "Projector", x: 3840)
+        newcomer.displayUUID = UUID().uuidString
+        m.apply(.catalog(WorkspaceCatalogMessage(host: "mac-a", windows: [], apps: [], installed: [],
+                                                 unavailable: false, displays: [replugged, displays[1], newcomer])))
+        epoch = try await requestedEpoch()
+        state(WorkspaceSource.displayKey(displays[0].id), view: epoch)
+        XCTAssertNil(m.followedZoom(pane), "the display that took the old id")
+
+        // A view reported for this pane's display never carries over to what the pane shows next.
+        state(WorkspaceSource.displayKey(85), view: epoch)
+        XCTAssertEqual(m.followedZoom(pane), followed)
+        m.choose(m.displayWindow(newcomer), asNewTile: false)
+        XCTAssertEqual(m.layout.tiles[pane]?.source.flatMap { m.display(for: $0) }?.id, newcomer.id)
+        XCTAssertNil(m.followedZoom(pane), "until the Mac reports on the newly shown display")
+        // A late report naming the reused id, for the request before the switch, isn't taken either.
+        let switched = try await requestedEpoch()
+        XCTAssertNotEqual(switched, epoch)
+        state(WorkspaceSource.displayKey(newcomer.id), view: epoch)
+        XCTAssertNil(m.followedZoom(pane))
+        state(WorkspaceSource.displayKey(newcomer.id), view: switched)
+        XCTAssertEqual(m.followedZoom(pane), followed, "its own report")
+    }
+
     func testOverviewTabKeepsTheCurrentLayoutAndRestoresFromDisk() throws {
         let defaults = UserDefaults(suiteName: "OverviewTab-\(UUID().uuidString)")!
         let m = model(displays: twoDisplays, defaults: defaults)
@@ -1292,5 +1418,18 @@ final class OverviewPaneReceiverTests: XCTestCase {
         XCTAssertEqual(inOverview.height, PaneCursorSizing.overviewMinLongestSide, accuracy: 1e-9)
         XCTAssertEqual(inOverview.width / inOverview.height, 0.75, accuracy: 1e-9, "its shape is kept")
         XCTAssertEqual(PaneCursorSizing.bounded(CGSize(width: 30, height: 40), inOverview: true), CGSize(width: 30, height: 40))
+    }
+
+    func testTrackpadFocusFollowsTheTrackpadTab() {
+        let host = "mac-a"
+        let l = WorkspaceLayout(preset: .sideBySide, tiles: [
+            WorkspaceTile(id: "w1", source: WorkspaceSource(host: host, windowID: 10)),
+            WorkspaceTile(id: "w2", source: .trackpad(host: host)),
+        ])
+        XCTAssertEqual(WorkspaceModel.reconciledTrackpadFocus("w2", in: l), "w2")
+        XCTAssertEqual(WorkspaceModel.reconciledTrackpadFocus("w1", in: l), "w2", "its tab moved to another pane")
+        XCTAssertNil(WorkspaceModel.reconciledTrackpadFocus(nil, in: l), "never focused: the Mac's focus")
+        let none = WorkspaceLayout(preset: .sideBySide, tiles: [WorkspaceTile(id: "w1", source: WorkspaceSource(host: host, windowID: 10))])
+        XCTAssertNil(WorkspaceModel.reconciledTrackpadFocus("w2", in: none))
     }
 }
