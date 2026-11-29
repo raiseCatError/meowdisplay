@@ -121,3 +121,62 @@ struct ConnectionPathDescription: Equatable, Sendable {
         return zone.isEmpty ? nil : String(zone)
     }
 }
+
+/// Settings' Active Connection: the route the established connection is
+/// actually on, from its live path (`ConnectionPathDescription`), or why
+/// there is none. Read only; nothing here chooses or changes a route.
+///
+/// "Remote" is any overlay or routed path (Tailscale among them). It is never
+/// worded as Tailscale: a tunnel interface or a 100.64/10 address is shared
+/// with other VPNs and carrier NAT, so nothing on the path proves which one.
+enum ActiveConnectionStatus: Equatable, Sendable {
+    case notConnected
+    case connecting
+    /// Connected, but the path has not been reported yet.
+    case unknown
+    case route(ConnectionPathDescription)
+
+    /// `path` counts only while `connected`: a path left from an earlier
+    /// connection never shows.
+    static func current(connected: Bool, connecting: Bool, path: ConnectionPathDescription?) -> ActiveConnectionStatus {
+        if connected { return path.map(ActiveConnectionStatus.route) ?? .unknown }
+        return connecting ? .connecting : .notConnected
+    }
+
+    /// The row's value: the route's own label (AWDL, LAN, USB, Thunderbolt, Remote).
+    var label: String {
+        switch self {
+        case .notConnected: return String(localized: "Not Connected", comment: "Active Connection: no connection")
+        case .connecting: return String(localized: "Connecting…", comment: "Active Connection: a connection is being made")
+        case .unknown: return String(localized: "Unknown", comment: "Active Connection: connected, route not known yet")
+        case .route(let path): return path.label
+        }
+    }
+
+    /// One line on what the route is.
+    var detail: String? {
+        guard case .route(let path) = self else { return nil }
+        if path.isDirectCable {
+            return String(localized: "A Thunderbolt cable between the two Macs.", comment: "Active Connection detail")
+        }
+        switch path.route {
+        case .usb: return String(localized: "The USB cable.", comment: "Active Connection detail")
+        case .awdl: return String(localized: "A direct Wi-Fi link between the devices (AWDL), no router in between.",
+                                  comment: "Active Connection detail")
+        case .lan: return String(localized: "The local network (Wi-Fi or Ethernet).", comment: "Active Connection detail")
+        case .remote: return String(localized: "Another network, through a VPN such as Tailscale.",
+                                    comment: "Active Connection detail")
+        }
+    }
+
+    var symbol: String {
+        guard case .route(let path) = self else { return "circle.dashed" }
+        if path.isDirectCable { return "bolt.horizontal" }
+        switch path.route {
+        case .usb: return "cable.connector"
+        case .awdl: return "dot.radiowaves.left.and.right"
+        case .lan: return "network"
+        case .remote: return "globe"
+        }
+    }
+}

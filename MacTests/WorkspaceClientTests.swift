@@ -223,6 +223,67 @@ final class WorkspaceClientTests: XCTestCase {
         XCTAssertEqual(m.layout.tiles[id]?.fit, .fit)
     }
 
+    /// Auto-Pan for a finger or mouse held at a pane's edge: never a fitted pane, never where the
+    /// setting is off; a zoomed pane's view moves like a two-finger pan, clamped at the picture's
+    /// end without owing anything back, with no still or backdrop request; a pinch that takes over
+    /// is never stepped or ended by it.
+    func testEdgeScrollMovesOnlyAZoomedAllowedPaneAndStopsAtThePicturesEnd() {
+        var sent: [[String: Any]] = []
+        let m = model { sent.append($0) }
+        m.apply(.connected(peerID: "mac-a"))
+        m.apply(.features([WindowWorkspaceWire.welcomeFeature]))
+        m.apply(.mode(window: true))
+        m.apply(catalog([(10, 5, "dev.zed.Zed")]))
+        m.updateSpace(WorkspaceSize(width: 800, height: 600), hinge: nil)
+        m.choose(m.catalog!.windows[0], asNewTile: false)
+        guard let id = m.layout.orderedTileIDs.first else { return XCTFail("no pane") }
+        let c = WorkspacePoint(x: 0.5, y: 0.5)
+        XCTAssertNil(m.edgeScrollPane(at: c), "a fitted pane has nothing past its edge")
+        // Zoom in 2x by pinching, then let go.
+        XCTAssertTrue(m.pinch(began: true, ended: false, isPinch: true, initial: c, current: c, scale: 1))
+        XCTAssertTrue(m.pinch(began: false, ended: true, isPinch: true, initial: c, current: c, scale: 2))
+        XCTAssertEqual(m.edgeScrollPane(at: c)?.id, id)
+        m.autoPan = WorkspaceAutoPanWire(panes: false, overview: true, floats: true)
+        XCTAssertNil(m.edgeScrollPane(at: c), "Auto-Pan off for panes")
+        m.autoPan = WorkspaceAutoPanWire(panes: true, overview: true, floats: true)
+
+        let before = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        sent.removeAll()
+        let right = WorkspacePoint(x: 0.95, y: 0.5), left = WorkspacePoint(x: 0.05, y: 0.5)
+        // Held at the right edge: the picture moves left, the view's centre moves right.
+        XCTAssertEqual(m.edgeScroll(tile: id, began: true, ended: false, at: right, by: WorkspacePoint(x: -0.02, y: 0)), .moved)
+        XCTAssertNil(m.zoomPreview, "no still: the live picture shows the drag")
+        XCTAssertFalse(sent.contains { $0["type"] as? String == WireMessage.workspaceBackdropRequest })
+        let moved = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        XCTAssertGreaterThan(moved.centerX, before.centerX)
+        XCTAssertEqual(moved.scale, before.scale, accuracy: 1e-9, "never zooms")
+        // Far past the end: clamped, reported unchanged, and one step back moves at once (nothing owed).
+        var last = WorkspaceEdgeScrollResult.moved
+        for _ in 0..<200 {
+            last = m.edgeScroll(tile: id, began: false, ended: false, at: right, by: WorkspacePoint(x: -0.05, y: 0))
+        }
+        XCTAssertEqual(last, .unchanged, "at the picture's end nothing more moves")
+        let end = try! XCTUnwrap(m.layout.tiles[id]?.zoom)
+        XCTAssertLessThan(end.centerX, 1)
+        // Auto-Pan stops with the picture's edge at the pane's edge (a hand pan may go further).
+        let frame = try! XCTUnwrap(m.frames.tiles[id])
+        let pane = WorkspaceRect(x: frame.x * 800, y: frame.y * 600, width: frame.width * 800, height: frame.height * 600)
+        let shown = TileContentTransform(tile: pane, source: WorkspaceSize(width: Double(m.catalog!.windows[0].width),
+                                                                         height: Double(m.catalog!.windows[0].height)),
+                                         rotation: .none, fit: .fit, zoom: end).contentRect
+        XCTAssertEqual(shown.x + shown.width, pane.x + pane.width, accuracy: 0.5)
+        XCTAssertEqual(m.edgeScroll(tile: id, began: false, ended: false, at: left, by: WorkspacePoint(x: 0.02, y: 0)), .moved)
+        XCTAssertLessThan(try! XCTUnwrap(m.layout.tiles[id]?.zoom).centerX, end.centerX)
+        XCTAssertNotEqual(m.edgeScroll(tile: id, began: false, ended: true, at: left, by: WorkspacePoint(x: 0, y: 0)), .refused)
+        XCTAssertFalse(sent.contains { $0["type"] as? String == WireMessage.workspaceFocus },
+                       "an edge scroll never moves the Mac's keyboard focus")
+
+        // A pinch owns the pane: an edge-scroll step that arrives late does nothing to it.
+        XCTAssertTrue(m.pinch(began: true, ended: false, isPinch: true, initial: c, current: c, scale: 1))
+        XCTAssertEqual(m.edgeScroll(tile: id, began: false, ended: true, at: c, by: WorkspacePoint(x: 0.1, y: 0)), .refused)
+        XCTAssertTrue(m.pinch(began: false, ended: true, isPinch: true, initial: c, current: c, scale: 1))
+    }
+
     func testTheMacEchoesTheViewItComposed() async throws {
         var sent: [[String: Any]] = []
         let m = model { sent.append($0) }

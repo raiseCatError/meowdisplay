@@ -81,6 +81,17 @@ final class ReceiverTransportState: @unchecked Sendable {
     private var displayLabel = "—"
     /// The live path's `isExpensive`/`isConstrained` (diagnostics only, #123).
     private var cost: (expensive: Bool, constrained: Bool)?
+    private var path: ConnectionPathDescription?
+    private var observer: (@Sendable () -> Void)?
+    /// The connection a path may describe (set when it is ready, dropped with it). A path
+    /// update still queued for an earlier connection never lands after it went.
+    private var connection: ObjectIdentifier?
+
+    /// `conn` is now the established connection.
+    func begin(_ conn: ObjectIdentifier) {
+        lock.lock(); defer { lock.unlock() }
+        connection = conn
+    }
 
     func setPathCost(expensive: Bool, constrained: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -97,13 +108,50 @@ final class ReceiverTransportState: @unchecked Sendable {
     /// overlay word it (`ConnectionPathDescription.label`), the route label
     /// itself when omitted. Both change together.
     func set(_ newValue: String, label: String? = nil) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         value = newValue
         displayLabel = label ?? newValue
+        path = ConnectionRoute(rawValue: newValue).map(ConnectionPathDescription.init(route:))
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The live path's route and wording (Settings' Active Connection), for `conn`; ignored
+    /// unless `conn` is the established connection.
+    func set(_ description: ConnectionPathDescription, for conn: ObjectIdentifier) {
+        lock.lock()
+        guard connection == conn else { lock.unlock(); return }
+        value = description.route.rawValue
+        displayLabel = description.label
+        path = description
+        let observer = self.observer
+        lock.unlock()
+        observer?()
     }
 
     func clear() {
-        set("—")
+        lock.lock()
+        value = "—"
+        displayLabel = "—"
+        path = nil
+        connection = nil
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The established connection's route, nil when there is none (or it is not known yet).
+    func pathDescription() -> ConnectionPathDescription? {
+        lock.lock(); defer { lock.unlock() }
+        return path
+    }
+
+    /// Called after every change, on the writer's thread. The observer reads
+    /// `pathDescription()` when it runs, so the newest value always wins.
+    func setObserver(_ observer: @escaping @Sendable () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        self.observer = observer
     }
 
     func get() -> String {
@@ -828,6 +876,15 @@ final class StreamReceiver: ObservableObject {
     /// frame) arrives.
     @MainActor @Published private(set) var activeStreamCodec: StreamCodec = .h264
     @MainActor @Published var connected = false
+    /// The route the established connection is on (Settings' Active Connection), from its live
+    /// path: AWDL, LAN, USB, Remote, or Thunderbolt for a verified Mac-to-Mac Thunderbolt link.
+    /// Nil while there is no connection or its path is not known yet; cleared with the
+    /// connection, so it never describes an earlier one. Display only.
+    @MainActor @Published private(set) var connectionPath: ConnectionPathDescription?
+
+    @MainActor func applyConnectionPath(_ path: ConnectionPathDescription?) {
+        if connectionPath != path { connectionPath = path }
+    }
     /// The paired Mac of the current session (nil when not connected).
     @MainActor var connectedMacPeerID: String? { connected ? reconnectContext.current().authenticatedPeerIDHint : nil }
     @MainActor @Published var videoSize = CGSize.zero   // for touch coordinate mapping
@@ -1795,6 +1852,10 @@ final class StreamReceiver: ObservableObject {
             DispatchQueue.main.async { uiSink.publishPortFailures(failures) }
         }
         uiSink.target = self
+        let transportState = self.transportState
+        transportState.setObserver { [weak transportState] in
+            DispatchQueue.main.async { uiSink.publishConnectionPath(transportState?.pathDescription()) }
+        }
         pairingPrompt.ownerAuthenticator = LocalOwnerAuthenticator()
         pairingPrompt.trustPinLookup = { TrustStore.receiverRole.pin(peerID: $0) }
         pairingObservation = pairingPrompt.objectWillChange.sink { [weak self] _ in
@@ -2782,6 +2843,7 @@ final class StreamReceiver: ObservableObject {
     ) {
         reconnectContext.update { $0.manualConnectPeerID = nil }
         syncState.recordDataReceived(Date())
+        transportState.begin(ObjectIdentifier(conn))
         if let path = conn.currentPath {
             updateTransport(for: conn, path: path, transportState: transportState)
         }
@@ -2851,7 +2913,7 @@ final class StreamReceiver: ObservableObject {
             route: route,
             evidence: ConnectionPathEvidence(path: path, fallbackEndpoint: conn.endpoint, peerIsMac: true),
             cableInterfaces: hostToHostCableInterfaces)
-        transportState.set(route.rawValue, label: description.label)
+        transportState.set(description, for: ObjectIdentifier(conn))
         transportState.setPathCost(expensive: path.isExpensive, constrained: path.isConstrained)
         ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
             NetworkCost.PathFlags(path: path), reachability: route == .remote ? .remote : .local))
@@ -3522,8 +3584,8 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// Relative movement in video pixels, or Quartz points on a Trackpad peer.
-    /// `autoPan`: Trackpad mode's pointer, which a Window-mode pane's view may follow
-    /// (`WorkspaceAutoPanWire.pointerKey`); never a Direct Touch precision move.
+    /// `autoPan`: this receiver's own relative pointer (Trackpad mode or Direct Touch's precision
+    /// move), which a Window-mode pane's view may follow (`WorkspaceAutoPanWire.pointerKey`).
     @MainActor func sendPointerMoveRelative(dx: Double, dy: Double, trackpad: Bool = false, confined: Bool = false,
                                                   workspaceTrackpad: Bool = false, autoPan: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
@@ -6500,6 +6562,7 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyConnectedUIMirrorFields(_ value: Bool) {
         connected = value
         if !value {
+            connectionPath = nil
             applyTrackpadLayoutSupport(false)
             self.authenticatedPeerID = nil
             self.macProtocolVersion = WireProtocol.assumedWhenAbsent

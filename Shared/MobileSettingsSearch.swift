@@ -168,6 +168,8 @@ enum MobileSettingsSearchIndex {
         .init("avSync", String(localized: "A/V Sync"), .audio, keywords: ["lip sync", "delay", "latency", "resync"]),
         // Connections
         .init("connectionStatus", String(localized: "Connection"), .connections, keywords: ["status", "disconnect", "quic", "tcp", "usb", "wifi", "transport"]),
+        .init("activeConnection", String(localized: "Active Connection"), .connections,
+              keywords: ["route", "awdl", "lan", "usb", "thunderbolt", "remote", "tailscale", "wifi", "cable", "network"]),
         // Paired Macs
         .init("pairedMacs", String(localized: "Paired Macs"), .pairedMacs, keywords: ["forget", "trust", "automatically allow connections", "block"]),
         // Remote Access

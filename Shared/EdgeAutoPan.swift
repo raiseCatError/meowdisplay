@@ -97,13 +97,13 @@ struct WorkspaceAutoPanWire: Equatable, Sendable {
 
     var wire: [String: Any] { ["panes": panes, "overview": overview, "floats": floats] }
 
-    /// On a `pointer` `moveRelative`: the move is Trackpad mode's pointer, so a Window-mode pane's
-    /// view may follow it. Over ordinary panes those moves carry no `trackpadPoints` (that flag
-    /// changes their units), and Direct Touch's precision move never carries this key.
+    /// On a `pointer` `moveRelative`: the move is this receiver's own relative pointer (Trackpad
+    /// mode, or Direct Touch's precision move), so a Window-mode pane's view may follow it. Over
+    /// ordinary panes those moves carry no `trackpadPoints` (that flag changes their units).
     static let pointerKey = "autoPan"
 
     /// Whether a relative pointer move may move a pane's view (Auto-Pan): Trackpad points (the
-    /// Desktop Trackpad tab, or video off) or a move marked as Trackpad mode's pointer. Which
+    /// Desktop Trackpad tab, or video off) or a move marked as this receiver's pointer. Which
     /// views may follow is still the request's `autoPan` (an older receiver: none but Overview).
     static func followsView(_ message: [String: Any], trackpadPoints: Bool) -> Bool {
         trackpadPoints || message[pointerKey] as? Bool == true
@@ -199,5 +199,71 @@ extension TileContentTransform {
                                      centerX: z.centerX - Double(move.dx) / c.width,
                                      centerY: z.centerY - Double(move.dy) / c.height)
         return next == z ? nil : next
+    }
+}
+
+// MARK: - Edge scrolling (a pointer that points where it is)
+
+/// Auto-Pan for input that points where it is: a finger dragging or placing the pointer, a
+/// mouse or trackpad pointer over the picture. Following such a pointer the way
+/// `EdgeAutoPan.shift` does would slide the picture out from under it, so instead the picture
+/// scrolls while the pointer is held in a view's edge band, faster the deeper it is, the way a
+/// scroll view scrolls under a drag held at its edge. The caller then puts the Mac pointer back
+/// under the finger, so a drag carries on onto what scrolls into view.
+///
+/// It scrolls only toward an edge the gesture has travelled toward by more than a tap's slop,
+/// so a tap, a press that stays put, or a drag that starts at the edge and moves inward never
+/// scrolls. How far it may go is the caller's: it clamps to the picture as manual panning does.
+struct EdgeAutoScroll: Equatable, Sendable {
+    /// Travel (points) before an edge may scroll: the tap slop of the touch engines.
+    static let armTravel: CGFloat = 10
+    /// The slowest speed, as a share of full speed, just inside the band.
+    static let minimumShare: CGFloat = 0.15
+    /// Full speed at the edge, in view shorter-sides per second.
+    static let fullSpeed: CGFloat = 1.2
+
+    private(set) var point: CGPoint?
+    private var minX = CGFloat.infinity, maxX = -CGFloat.infinity
+    private var minY = CGFloat.infinity, maxY = -CGFloat.infinity
+
+    init() {}
+
+    /// Where the pointer is now (view points).
+    mutating func note(_ p: CGPoint) {
+        guard p.x.isFinite, p.y.isFinite else { return }
+        point = p
+        minX = min(minX, p.x); maxX = max(maxX, p.x)
+        minY = min(minY, p.y); maxY = max(maxY, p.y)
+    }
+
+    /// The gesture ended, was cancelled or left the surface.
+    mutating func end() { self = EdgeAutoScroll() }
+
+    var isTracking: Bool { point != nil }
+
+    /// How fast the picture should move (points per second, positive toward larger
+    /// coordinates, as `EdgeAutoPan.contentShift`) for the pointer's place in `visible`; nil
+    /// when it stays. The pointer must be inside `area` (default: `visible`); past `visible`'s
+    /// edge but still in `area` (a finger in the screen's safe-area margin) is full speed.
+    func velocity(in visible: CGRect, within area: CGRect? = nil) -> CGVector? {
+        guard let p = point, !visible.isNull, visible.width > 0, visible.height > 0,
+              (area ?? visible).insetBy(dx: -1, dy: -1).contains(p) else { return nil }
+        let band = CGFloat(EdgeAutoPan.margin(width: Double(visible.width), height: Double(visible.height)))
+        guard band > 0 else { return nil }
+        let speed = Self.fullSpeed * min(visible.width, visible.height)
+        func share(_ distance: CGFloat) -> CGFloat {
+            guard distance < band else { return 0 }
+            let depth = min(max((band - distance) / band, 0), 1)
+            return max(depth, Self.minimumShare)
+        }
+        // Toward the low edge only after moving toward it (from the furthest point the other way).
+        let left = p.x < maxX - Self.armTravel ? share(p.x - visible.minX) : 0
+        let right = p.x > minX + Self.armTravel ? share(visible.maxX - p.x) : 0
+        let top = p.y < maxY - Self.armTravel ? share(p.y - visible.minY) : 0
+        let bottom = p.y > minY + Self.armTravel ? share(visible.maxY - p.y) : 0
+        // The picture moves away from the edge the pointer is at, uncovering what lies past it.
+        let dx = (left - right) * speed, dy = (top - bottom) * speed
+        guard dx != 0 || dy != 0 else { return nil }
+        return CGVector(dx: dx, dy: dy)
     }
 }

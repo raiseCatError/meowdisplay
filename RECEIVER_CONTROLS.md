@@ -88,6 +88,19 @@ ignore Touch Style.
 | Local View Navigation (pan, zoom, reset; two-finger double tap resets) | Yes | Yes | Yes. Zoom up to 8× | No |
 | Move View (one finger moves the picture) | No | Yes | Yes, as a tablet layout control | n/a |
 | Prefer MeowDisplay Gestures (edge swipes go to the Mac) | Yes | Yes | Partial. Toggle is saved; the app doesn't read it yet | n/a |
+| Auto-Pan: On (default) / Off / Custom (Mirror, Extend, Window Mode Panes, Display Overview, Floating Windows) | Yes. Settings → Gestures | Yes | No setting. In Window mode the Overview pane follows, as before 2.2 | No |
+
+**Auto-Pan** keeps the Mac pointer in a zoomed-in view. A pointer this device moves relatively
+(Trackpad mode, precision movement) is followed as it nears an edge, the way the Overview pane
+always did. A finger or a mouse/trackpad pointer that points where it is (Classic and Natural
+Touch drags, press-and-hold placement, click-and-drag, hover) scrolls the view while it is held in
+the edge band it moved toward — 12% of the view's (or pane's) shorter side, faster the deeper —
+and the pointer stays under it, so a drag carries on. Never for a tap, a press that stays put,
+local controls, moving a float, a pinch or two-finger pan, Move View, fitted pictures or a picture
+turned to a free angle, and never with input off. Apple Pencil never moves the view: its strokes
+would draw while the picture slides, and hover marks where the tip will land. In Window mode the
+scroll moves the pane's own view (as a two-finger pan does); in Mirror and Extend it moves this
+device's local zoom. Panning and zooming by hand never depend on it.
 
 ## Control tray, function tray, layouts
 
@@ -331,6 +344,14 @@ are not measured yet (PENDING HARDWARE).
 | Request Control Automatically (per Mac) | Yes | Yes | Yes | No |
 | Disconnect | **Settings → Connections**, or **Session Actions** → **Disconnect from Mac** | Same | Settings | Overview |
 | Back to Home — Keep Connected | Yes. Settings → Connections, **Session Actions**, or the picture's **Back to Home** VoiceOver action | Yes | No | n/a |
+| Active Connection (read only: AWDL, LAN, USB, Thunderbolt, Remote; Unknown until the path is known, Connecting…, Not Connected) | Yes. Settings → Connections | Yes | No (Android parity is out of scope for 2.2) | Yes. Overview → Status |
+
+**Active Connection** names the route the established connection is on, from its live network
+path, and follows it as it changes; it is cleared with the connection, so it never shows an
+earlier one. Thunderbolt only for a verified Mac-to-Mac Thunderbolt IP link. Remote covers any
+overlay or routed path; it is never called Tailscale, because a tunnel interface or a 100.64/10
+address doesn't prove which VPN carries it. The Mac shows the same for each device in Settings
+(Overview and Streaming: **Active Connection**).
 
 **Session Actions** (iPhone and iPad): touch and hold the Settings control (a
 haptic confirms) to blur and dim the session under a modal with **Back to Home —

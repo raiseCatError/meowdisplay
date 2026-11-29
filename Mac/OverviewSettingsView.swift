@@ -71,7 +71,7 @@ struct OverviewSettingsView: View {
                         }
                         LabeledContent("Video Bitrate", value: "\(entry.bitrateBps / 1_000_000) Mbps")
 
-                        LabeledContent("Connection", value: entry.routeLabel ?? String(localized: "Connecting…"))
+                        LabeledContent("Active Connection", value: entry.routeLabel ?? ActiveConnectionStatus.unknown.label)
                         LabeledContent("Status", value: String(localized: "Authenticated"))
 
                         HStack {

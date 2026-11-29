@@ -56,7 +56,7 @@ enum WhatsNewCatalog {
             // iPhone and iPad
             WhatsNewItem(id: "autoPan", symbol: "arrow.up.and.down.and.arrow.left.and.right",
                          title: String(localized: "Auto-Pan", comment: "What's New 2.2"),
-                         detail: String(localized: "When you're zoomed in, the view follows the pointer to the edge as you move it in Trackpad mode.",
+                         detail: String(localized: "When you're zoomed in, the view follows the pointer to the edge, whether you use touch, Trackpad mode, a mouse or a trackpad.",
                                         comment: "What's New 2.2"),
                          platforms: devices),
             WhatsNewItem(id: "overview", symbol: "rectangle.3.group",

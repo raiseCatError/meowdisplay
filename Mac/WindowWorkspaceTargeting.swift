@@ -205,7 +205,7 @@ protocol InputTargetMapper: AnyObject, Sendable {
     /// `x`/`y` nil: at the workspace pointer, moved by `dx`/`dy` canvas pixels.
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint?
     /// Relative motion at the workspace pointer. `followsView`: a pane's view may follow it
-    /// (Auto-Pan) — Trackpad mode's pointer only, never a Direct Touch precision move.
+    /// (Auto-Pan) — the receiver's own relative pointer (Trackpad mode, precision movement).
     func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint?
     /// A scroll delta in canvas pixels -> Mac points for the tile under the
     /// pointer (scale and rotation applied).
@@ -395,8 +395,8 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private(set) var followedTiles: [String: WorkspacePaneZoom] = [:]
 
     /// Whether pane `a` follows the pointer near its edges. The Overview pane has its own camera.
-    /// Whether the relative motion being resolved may move a pane's view: Trackpad mode's
-    /// pointer, not a Direct Touch precision move (`InputTargetMapper.mapRelativePointer`).
+    /// Whether the relative motion being resolved may move a pane's view: the receiver's own
+    /// relative pointer (`InputTargetMapper.mapRelativePointer`).
     var followsRelativeInput = true
 
     func followsPointer(_ a: WorkspaceTileAssignment) -> Bool {

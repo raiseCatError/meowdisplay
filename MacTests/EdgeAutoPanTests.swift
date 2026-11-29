@@ -403,3 +403,81 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "and upgrading again")
     }
 }
+
+/// Auto-Pan for a finger or mouse (`EdgeAutoScroll`): scrolls only while held in an edge band
+/// it moved toward, never for a tap or a press that stays put.
+final class EdgeAutoScrollTests: XCTestCase {
+    private let view = CGRect(x: 0, y: 0, width: 1000, height: 600)   // band: 72 pt
+
+    private func scroll(_ points: [CGPoint]) -> EdgeAutoScroll {
+        var s = EdgeAutoScroll()
+        points.forEach { s.note($0) }
+        return s
+    }
+
+    func testATapOrAStillPressAtTheEdgeNeverScrolls() {
+        XCTAssertNil(EdgeAutoScroll().velocity(in: view))
+        XCTAssertNil(scroll([CGPoint(x: 995, y: 300)]).velocity(in: view))
+        // Wobble inside the tap slop.
+        XCTAssertNil(scroll([CGPoint(x: 990, y: 300), CGPoint(x: 996, y: 304), CGPoint(x: 992, y: 298)]).velocity(in: view))
+    }
+
+    func testADragIntoTheRightBandMovesThePictureLeft() {
+        let v = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 990, y: 300)]).velocity(in: view)
+        XCTAssertNotNil(v)
+        XCTAssertLessThan(v!.dx, 0)
+        XCTAssertEqual(v!.dy, 0)
+    }
+
+    func testEveryEdgeScrollsTowardWhatLiesPastIt() {
+        XCTAssertGreaterThan(scroll([CGPoint(x: 500, y: 300), CGPoint(x: 5, y: 300)]).velocity(in: view)!.dx, 0)
+        XCTAssertGreaterThan(scroll([CGPoint(x: 500, y: 300), CGPoint(x: 500, y: 5)]).velocity(in: view)!.dy, 0)
+        XCTAssertLessThan(scroll([CGPoint(x: 500, y: 300), CGPoint(x: 500, y: 595)]).velocity(in: view)!.dy, 0)
+        // A corner: both axes.
+        let corner = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 995, y: 595)]).velocity(in: view)!
+        XCTAssertLessThan(corner.dx, 0)
+        XCTAssertLessThan(corner.dy, 0)
+    }
+
+    func testDeeperIsFasterWithAFloorJustInside() {
+        let shallow = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 1000 - 71, y: 300)]).velocity(in: view)!.dx
+        let deep = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 999, y: 300)]).velocity(in: view)!.dx
+        XCTAssertLessThan(deep, shallow)   // both negative: deeper moves faster
+        let full = -EdgeAutoScroll.fullSpeed * 600
+        XCTAssertEqual(shallow, full * EdgeAutoScroll.minimumShare, accuracy: 1e-6)
+        XCTAssertGreaterThanOrEqual(deep, full - 1e-6)
+    }
+
+    func testOutsideTheBandOrMovingInwardDoesNotScroll() {
+        XCTAssertNil(scroll([CGPoint(x: 100, y: 300), CGPoint(x: 900, y: 300)]).velocity(in: view))
+        // Starts at the right edge and drags inward, still inside the band: no scroll right.
+        XCTAssertNil(scroll([CGPoint(x: 998, y: 300), CGPoint(x: 940, y: 300)]).velocity(in: view))
+        // Back out of the band after scrolling: stops.
+        XCTAssertNil(scroll([CGPoint(x: 500, y: 300), CGPoint(x: 995, y: 300), CGPoint(x: 800, y: 300)]).velocity(in: view))
+    }
+
+    func testEndingForgetsTheGesture() {
+        var s = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 995, y: 300)])
+        XCTAssertNotNil(s.velocity(in: view))
+        s.end()
+        XCTAssertFalse(s.isTracking)
+        XCTAssertNil(s.velocity(in: view))
+        s.note(CGPoint(x: 995, y: 300))
+        XCTAssertNil(s.velocity(in: view))   // a new press at the edge is a new gesture
+    }
+
+    func testAPointOffTheViewOrAnEmptyViewIsIgnored() {
+        XCTAssertNil(scroll([CGPoint(x: 500, y: 300), CGPoint(x: 1200, y: 300)]).velocity(in: view))
+        XCTAssertNil(scroll([CGPoint(x: 0, y: 0), CGPoint(x: 50, y: 0)]).velocity(in: .zero))
+    }
+}
+
+extension EdgeAutoScrollTests {
+    func testTheSafeAreaMarginPastTheVisibleEdgeIsFullSpeed() {
+        let screen = CGRect(x: 0, y: 0, width: 1040, height: 600)
+        let s = scroll([CGPoint(x: 500, y: 300), CGPoint(x: 1030, y: 300)])
+        XCTAssertNil(s.velocity(in: view))   // past the view, no wider area given
+        let v = s.velocity(in: view, within: screen)!
+        XCTAssertEqual(v.dx, -EdgeAutoScroll.fullSpeed * 600, accuracy: 1e-6)
+    }
+}

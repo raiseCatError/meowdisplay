@@ -677,6 +677,15 @@ struct WorkspaceEdgeReservations: Equatable {
     var controls: [CGRect] = []
 }
 
+/// One step of an edge scroll (`WorkspaceModel.edgeScroll`).
+enum WorkspaceEdgeScrollResult: Equatable, Sendable {
+    /// The pane didn't take it (gone, changed, or a pinch owns it now).
+    case refused
+    /// Taken, but the view is already at the picture's end.
+    case unchanged
+    case moved
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published private(set) var available = false
@@ -1645,6 +1654,8 @@ final class WorkspaceModel: ObservableObject {
 
     private var zoomGesture: (tile: String, source: WorkspaceSource, start: WorkspacePaneZoom?, rect: WorkspaceRect,
                               overviewSize: WorkspaceSize?, rotation: WorkspaceRotation, turnFrom: Double?)?
+    /// The gesture in `zoomGesture` is a finger or mouse held at the pane's edge (`edgeScroll`).
+    private var zoomGestureIsEdgeScroll = false
 
     /// A twist this large (degrees) starts turning the pane, so a pinch's natural wobble never
     /// turns it; the turn then follows the fingers from there, without a jump.
@@ -1688,24 +1699,28 @@ final class WorkspaceModel: ObservableObject {
     /// near a right angle lands on it (the Snap Rotation setting).
     @discardableResult
     func pinch(began: Bool, ended: Bool, isPinch: Bool, initial: WorkspacePoint, current: WorkspacePoint, scale: Double,
-               turn: Double = 0, snapTurn: Bool = true) -> Bool {
+               turn: Double = 0, snapTurn: Bool = true, edgeScroll: Bool = false, tile chosen: String? = nil) -> Bool {
         if began || zoomGesture == nil {
             let f = frames
-            guard let id = f.hitTest(initial), let rect = f.tiles[id],
+            // An edge scroll stays on the pane it chose (a float over that edge is not hit).
+            guard let id = chosen ?? f.hitTest(initial), let rect = f.tiles[id],
                   let tile = layout.tiles[id], let shown = tile.source else { zoomGesture = nil; zoomPreview = nil; return false }
             let overview = shown.isOverview ? overviewViewport(tile, rect: rect) : nil
             let px = rect.scaled(to: size)
             let start = WorkspacePoint(x: initial.x * size.width, y: initial.y * size.height)
             let owned = shown.isOverview
-                ? overview.map { isPinch || !inputAllowed() || !$0.containsDisplayPoint($0.globalPoint(fromPane: start)) } ?? false
+                ? overview.map { edgeScroll || isPinch || !inputAllowed() || !$0.containsDisplayPoint($0.globalPoint(fromPane: start)) } ?? false
                 : (isPinch || tile.zoom != nil || effectiveFit(id) == .fill) && windowSize(tile) != nil
             guard owned, px.width > 0, px.height > 0 else { zoomGesture = nil; zoomPreview = nil; return false }
             let overviewSize = overview?.union.map { WorkspaceSize(width: $0.width, height: $0.height) }
             // Begin from the picture on screen, which may have followed the Mac cursor.
             zoomGesture = (id, shown, overview?.paneZoom ?? followedZoom(id) ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
+            zoomGestureIsEdgeScroll = edgeScroll
             zoomPreview = nil
-            if active != id { focus(id, raise: false) }   // zooming is this device's view only
-            requestBackdrop(id)
+            // Zooming is this device's view only. An edge scroll never focuses: a mouse passing
+            // over a pane's edge must not move the Mac's keyboard focus.
+            if !edgeScroll, active != id { focus(id, raise: false) }
+            if !edgeScroll { requestBackdrop(id) }
         }
         guard var g = zoomGesture, let tile = layout.tiles[g.tile], tile.source == g.source else {
             zoomGesture = nil
@@ -1735,7 +1750,7 @@ final class WorkspaceModel: ObservableObject {
             saved = next
             publish(); scheduleThrottledSend()
         }
-        if size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
+        if !edgeScroll, size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
             let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height, width: pane.width, height: pane.height)
             let t0 = TileContentTransform(tile: px, source: source, rotation: g.rotation, fit: effectiveFit(g.tile), zoom: g.start ?? .identity)
             let t1 = TileContentTransform(tile: px, source: source, rotation: now.rotation, fit: effectiveFit(g.tile), zoom: now.zoom ?? .identity)
@@ -1749,9 +1764,86 @@ final class WorkspaceModel: ObservableObject {
             persist()
             // The final view goes now (its epoch is what the preview waits for), not on the next tick.
             sendNow()
-            if view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
+            if !edgeScroll, view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
         }
         return true
+    }
+
+    // MARK: Auto-Pan for a finger or mouse
+
+    /// The pane under `p` (normalized to the picture) whose view scrolls while a finger or mouse
+    /// pointer is held at its edge (Auto-Pan, `EdgeAutoScroll`), and its rect (normalized): only
+    /// a pane zoomed in or filled, so there is picture past its edge (fitted content never
+    /// pans), and only where the Auto-Pan setting allows that kind of pane.
+    func edgeScrollPane(at p: WorkspacePoint) -> (id: String, rect: WorkspaceRect)? {
+        guard windowMode else { return nil }
+        let f = frames
+        guard let id = f.hitTest(p), let rect = f.tiles[id], let tile = layout.tiles[id],
+              let shown = tile.source else { return nil }
+        let allowed = shown.isOverview ? autoPan.overview : f.floats.contains(id) ? autoPan.floats : autoPan.panes
+        let zoomedIn = (followedZoom(id) ?? tile.zoom).map { $0.scale > 1 + 1e-4 } ?? false
+        // A pane turned to a free angle has empty corners inside its box: never.
+        guard allowed, zoomedIn || effectiveFit(id) == .fill, tile.rotation.isRightAngle else { return nil }
+        if shown.isOverview {
+            guard overviewViewport(tile, rect: rect) != nil else { return nil }
+        } else {
+            guard windowSize(tile) != nil else { return nil }
+        }
+        return (id, rect)
+    }
+
+    /// Moves the view of the pane under `at` by `delta` (normalized to the picture) the way a
+    /// two-finger pan moves it: clamped to the picture, saved, and sent to the Mac. Each step
+    /// starts from where the last one landed, so time spent held against the picture's end is
+    /// never owed back. No instant still: the live picture keeps showing what the drag does.
+    @discardableResult
+    func edgeScroll(tile id: String, began: Bool, ended: Bool, at p: WorkspacePoint,
+                    by delta: WorkspacePoint) -> WorkspaceEdgeScrollResult {
+        if began {
+            // From the view on screen (which may have followed the Mac cursor).
+            guard pinch(began: true, ended: false, isPinch: false, initial: p, current: p, scale: 1,
+                        edgeScroll: true, tile: id) else { return .refused }
+        } else {
+            // Never steps (or ends) a pinch that took over the pane meanwhile.
+            guard zoomGestureIsEdgeScroll, var g = zoomGesture, g.tile == id,
+                  let now = saved.tiles[g.tile] else { return .refused }
+            g.start = now.zoom
+            zoomGesture = g
+        }
+        let before = saved.tiles[id]?.zoom
+        let step = edgeScrollStep(delta)
+        guard pinch(began: false, ended: ended, isPinch: false, initial: p,
+                    current: WorkspacePoint(x: p.x + step.x, y: p.y + step.y), scale: 1, edgeScroll: true)
+        else { return .refused }
+        return saved.tiles[id]?.zoom == before ? .unchanged : .moved
+    }
+
+    /// `delta` limited by Auto-Pan's rule (`EdgeAutoPan`): never uncover space past the picture's
+    /// edges (a hand pan may go further, up to the picture's edge at the pane's middle), and on an
+    /// axis where the picture is no larger than the pane, never move. A view already panned past
+    /// an edge by hand stays where it is unless the step brings it back.
+    private func edgeScrollStep(_ delta: WorkspacePoint) -> WorkspacePoint {
+        guard let g = zoomGesture, size.width > 0, size.height > 0,
+              delta.x.isFinite, delta.y.isFinite else { return WorkspacePoint(x: 0, y: 0) }
+        let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height,
+                               width: g.rect.width * size.width, height: g.rect.height * size.height)
+        let source: WorkspaceSize, rotation: WorkspaceRotation
+        if let overview = g.overviewSize {
+            source = overview; rotation = .none
+        } else if let tile = layout.tiles[g.tile], let window = windowSize(tile) {
+            source = window; rotation = g.rotation
+        } else {
+            return WorkspacePoint(x: 0, y: 0)
+        }
+        let c = TileContentTransform(tile: px, source: source, rotation: rotation, fit: effectiveFit(g.tile),
+                                     zoom: g.start ?? .identity).contentRect
+        func axis(_ d: Double, _ tileLo: Double, _ tileLength: Double, _ lo: Double, _ length: Double) -> Double {
+            guard length > tileLength + 0.5 else { return 0 }
+            let least = min(tileLo + tileLength - (lo + length), 0), most = max(tileLo - lo, 0)
+            return min(max(d, least), most)
+        }
+        return WorkspacePoint(x: axis(delta.x * size.width, px.x, px.width, c.x, c.width) / size.width,
+                              y: axis(delta.y * size.height, px.y, px.height, c.y, c.height) / size.height)
     }
 
     private func overviewViewport(_ tile: WorkspaceTile, rect: WorkspaceRect) -> OverviewPaneLayout? {

@@ -51,6 +51,12 @@ final class ReceiverUISink: Sendable {
         target?.status = text
     }
 
+    /// The established connection's route (Settings' Active Connection), each time the live
+    /// path changes or the connection goes.
+    func publishConnectionPath(_ path: ConnectionPathDescription?) {
+        target?.applyConnectionPath(path)
+    }
+
     /// Mirrors `StreamReceiver.publishSessionSnapshot(_:)` for the same
     /// single boundary crossing (`UIEffects.publishSessionSnapshot`).
     func publishSessionSnapshot(_ snapshot: ReceiverSessionState) {

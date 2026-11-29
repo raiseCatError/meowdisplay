@@ -1024,7 +1024,7 @@ private struct AutoPanSettingsSection: View {
         } header: {
             Text("Auto-Pan")
         } footer: {
-            Text("When you move the Mac pointer to the edge of a zoomed-in view, the view moves with it so you can keep going. It only moves while there is more of the Mac to show, and only for the pointer you move from this device. Window Mode Panes covers window and Full Desktop panes. Panning and zooming by hand always work.")
+            Text("When you take the Mac pointer to the edge of a zoomed-in view, the view moves so you can keep going. It follows a pointer you move in Trackpad mode or with precision movement, and scrolls while a finger, mouse or trackpad pointer is held at the edge. It only moves while there is more of the Mac to show, and only for the pointer you move from this device. Window Mode Panes covers window and Full Desktop panes. Apple Pencil never moves the view. Panning and zooming by hand always work.")
         }
     }
 
@@ -1431,12 +1431,21 @@ private struct ConnectionSettingsPage: View {
     @ObservedObject var receiver: StreamReceiver
     @Environment(\.keepSessionOnHome) private var keepSessionOnHome
 
+    /// The route the established connection is on now (`StreamReceiver.connectionPath`).
+    private var activeConnection: ActiveConnectionStatus {
+        ActiveConnectionStatus.current(connected: receiver.connected,
+                                       connecting: receiver.session.phase == .connecting || receiver.session.phase == .reconnecting,
+                                       path: receiver.connectionPath)
+    }
+
     var body: some View {
         SettingsForm {
             Section("Status") {
                 LabeledContent("Connection",
-                               value: receiver.connected ? receiver.status : receiver.canonicalPhaseTitle)
+                               value: receiver.canonicalPhaseTitle)
                                    .settingsAnchor("connectionStatus")
+                ActiveConnectionRow(status: activeConnection)
+                    .settingsAnchor("activeConnection")
                 if receiver.videoSize != .zero {
                     LabeledContent("Stream",
                                    value: "\(Int(receiver.videoSize.width))×\(Int(receiver.videoSize.height)) @ \(receiver.fps) fps")
@@ -1470,6 +1479,27 @@ private struct ConnectionSettingsPage: View {
             }
         }
         .navigationTitle(MobileSettingsCategory.connections.title)
+    }
+}
+
+/// Active Connection: AWDL, LAN, USB, Thunderbolt or Remote, with a line on what it is. Read
+/// only; it follows the live path as it changes.
+private struct ActiveConnectionRow: View {
+    let status: ActiveConnectionStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            LabeledContent {
+                Label(status.label, systemImage: status.symbol)
+            } label: {
+                Text("Active Connection", comment: "Settings: the route the connection is on now")
+            }
+            if let detail = status.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("activeConnection")
     }
 }
 

@@ -259,3 +259,44 @@ final class ConnectionPathDescriptionTests: XCTestCase {
         XCTAssertEqual(CanonicalRuntimeStatus.headline(mode: .extend, route: .lan), "Extending · LAN")
     }
 }
+
+/// Settings' Active Connection: the live route while connected, never one left from an earlier
+/// connection, and a plain state otherwise.
+final class ActiveConnectionStatusTests: XCTestCase {
+    func testConnectedShowsTheLiveRoute() {
+        for route in [ConnectionRoute.usb, .awdl, .lan, .remote] {
+            let status = ActiveConnectionStatus.current(connected: true, connecting: false,
+                                                        path: ConnectionPathDescription(route: route))
+            XCTAssertEqual(status, .route(ConnectionPathDescription(route: route)))
+            XCTAssertEqual(status.label, route.rawValue)
+            XCTAssertNotNil(status.detail)
+        }
+    }
+
+    func testAVerifiedThunderboltLinkReadsThunderbolt() {
+        let evidence = ConnectionPathEvidence(interfaceNames: ["bridge0"], usesWiFi: false, usesCellular: false,
+                                              usesLoopback: false, remoteIsLinkLocal: true,
+                                              remoteScopeInterface: "bridge0", peerIsMac: true)
+        struct Cable: HostToHostCableInterfaceChecking { func isHostToHostCableInterface(_ name: String) -> Bool { name == "bridge0" } }
+        let path = ConnectionPathDescription(route: .lan, evidence: evidence, cableInterfaces: Cable())
+        let status = ActiveConnectionStatus.current(connected: true, connecting: false, path: path)
+        XCTAssertEqual(status.label, "Thunderbolt")
+        XCTAssertEqual(status.symbol, "bolt.horizontal")
+    }
+
+    func testConnectedBeforeThePathIsKnownIsUnknown() {
+        XCTAssertEqual(ActiveConnectionStatus.current(connected: true, connecting: false, path: nil), .unknown)
+        XCTAssertNil(ActiveConnectionStatus.unknown.detail)
+    }
+
+    func testAPathWithoutAConnectionNeverShows() {
+        let stale = ConnectionPathDescription(route: .awdl)
+        XCTAssertEqual(ActiveConnectionStatus.current(connected: false, connecting: false, path: stale), .notConnected)
+        XCTAssertEqual(ActiveConnectionStatus.current(connected: false, connecting: true, path: stale), .connecting)
+    }
+
+    func testRemoteIsNeverWordedAsTailscale() {
+        let status = ActiveConnectionStatus.route(ConnectionPathDescription(route: .remote))
+        XCTAssertEqual(status.label, "Remote")
+    }
+}

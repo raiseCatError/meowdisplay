@@ -802,6 +802,17 @@ struct ReceiverScreen: View {
                            ? { p in model.workspace.resetView(at: WorkspacePoint(x: p.x, y: p.y)) } : nil,
                        workspacePaneKind: workspaceVisible && model.workspace.windowMode
                            ? { p in model.workspace.paneKind(at: WorkspacePoint(x: p.x, y: p.y)) } : nil,
+                       workspaceEdgePanPane: workspaceVisible && model.workspace.windowMode
+                           ? { p in
+                               model.workspace.edgeScrollPane(at: WorkspacePoint(x: p.x, y: p.y)).map {
+                                   (id: $0.id, rect: CGRect(x: $0.rect.x, y: $0.rect.y, width: $0.rect.width, height: $0.rect.height))
+                               }
+                           } : nil,
+                       onWorkspaceEdgePan: workspaceVisible && model.workspace.windowMode
+                           ? { tile, began, ended, p, step in
+                               model.workspace.edgeScroll(tile: tile, began: began, ended: ended, at: WorkspacePoint(x: p.x, y: p.y),
+                                                          by: WorkspacePoint(x: step.dx, y: step.dy))
+                           } : nil,
                        workspaceOverviewFocused: workspaceVisible && model.workspace.windowMode
                            ? { model.workspace.activeIsOverview } : nil,
                        workspaceTrackpadSelected: workspaceVisible && model.workspace.activeTrackpadID != nil,
@@ -3774,6 +3785,10 @@ struct VideoLayerView: UIViewRepresentable {
     /// Window mode: what the pane at this point (normalized to the picture) shows, for the pointer
     /// model of a touch starting there (an Overview pane is always a trackpad).
     var workspacePaneKind: ((CGPoint) -> WorkspaceSource.Kind?)?
+    /// Window mode: Auto-Pan for a finger or mouse held at a pane's edge — the pane under a point
+    /// that may scroll (normalized rect), and the step that scrolls it. See `VideoView.noteEdgePan`.
+    var workspaceEdgePanPane: ((CGPoint) -> (id: String, rect: CGRect)?)?
+    var onWorkspaceEdgePan: ((String, Bool, Bool, CGPoint, CGVector) -> WorkspaceEdgeScrollResult)?
     /// Window mode: the focused pane is an Overview pane (the Mac's cursor is drawn there, larger).
     var workspaceOverviewFocused: (() -> Bool)?
     var workspaceTrackpadSelected = false
@@ -3818,6 +3833,8 @@ struct VideoLayerView: UIViewRepresentable {
         view.workspaceZoomPreview = workspaceZoomPreview
         view.workspaceViewReset = onWorkspaceViewReset
         view.workspacePaneKind = workspacePaneKind
+        view.workspaceEdgePanPane = workspaceEdgePanPane
+        view.workspaceEdgePan = onWorkspaceEdgePan
         view.workspaceOverviewFocused = workspaceOverviewFocused
         view.setWorkspaceTrackpadSelected(workspaceTrackpadSelected)
         view.setVideoEnabled(videoEnabled)
@@ -3983,6 +4000,8 @@ struct VideoLayerView: UIViewRepresentable {
         uiView.workspaceZoomPreview = workspaceZoomPreview
         uiView.workspaceViewReset = onWorkspaceViewReset
         uiView.workspacePaneKind = workspacePaneKind
+        uiView.workspaceEdgePanPane = workspaceEdgePanPane
+        uiView.workspaceEdgePan = onWorkspaceEdgePan
         uiView.workspaceOverviewFocused = workspaceOverviewFocused
         uiView.setWorkspaceTrackpadSelected(workspaceTrackpadSelected)
         uiView.setCursorLocatorEnabled(showCursorLocator)
@@ -4095,6 +4114,7 @@ struct VideoLayerView: UIViewRepresentable {
 
         @objc private func pointerHovered(_ r: UIHoverGestureRecognizer) {
             let location = r.location(in: self)
+            if r.state == .ended || r.state == .cancelled { endEdgePan() }
             let n = (r.state == .ended || r.state == .cancelled) ? nil : normalizedPicturePoint(location)
             let windowTrackpad = n.map { workspacePaneKind?($0) == .trackpad } ?? false
             if !videoEnabled || windowTrackpad {
@@ -4108,9 +4128,11 @@ struct VideoLayerView: UIViewRepresentable {
             }
             relativeHardwarePointerLocation = nil
             onHardwarePointer?(n)
-            guard allowsInput, let n else { return }
+            guard allowsInput, let n else { endEdgePan(); return }
             endAutoPanEligibility()
             receiver?.sendPointerMove(x: n.x, y: n.y)
+            // Auto-Pan: a mouse or trackpad pointer held at the edge of a zoomed view.
+            noteEdgePan(location) { [weak self] in self?.aimPointer(at: $0) }
         }
 
         @objc private func pointerScrolled(_ r: UIPanGestureRecognizer) {
@@ -4188,8 +4210,11 @@ struct VideoLayerView: UIViewRepresentable {
                     } else if let n = currentTransform.remotePoint(forView: location) {
                         endAutoPanEligibility()
                         receiver.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
+                        // Auto-Pan: a mouse drag held at the edge of a zoomed view.
+                        noteEdgePan(location) { [weak self] in self?.aimPointer(at: $0) }
                     }
                 default:
+                    endEdgePan()
                     if let held = heldPointerButtons.removeValue(forKey: key) {
                         relativeHardwarePointerLocation = nil
                         receiver.sendPointerUp(button: held.button, clickCount: max(t.tapCount, 1))
@@ -4757,6 +4782,7 @@ struct VideoLayerView: UIViewRepresentable {
             let entering = workspacePinch == nil && handler != nil
             workspacePinch = handler
             if handler == nil {
+                endEdgePan()
                 workspaceGestureOwned = false
                 removeZoomPreview(animated: false)
                 flushHeldRightTaps()
@@ -4782,6 +4808,7 @@ struct VideoLayerView: UIViewRepresentable {
             let turn = pinch && rotateTarget != .disabled ? recognizer.rotationDelta * 180 / .pi : 0
             switch recognizer.state {
             case .began:
+                endEdgePan()   // two fingers take over from a finger held at a pane's edge
                 // An Overview drag may pan from its empty canvas even with control.
                 let start = norm(recognizer.initialMidpoint)
                 if workspacePaneKind?(start) != .overview,
@@ -5331,6 +5358,7 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         func clearInputStateForPause() {
+            endEdgePan()
             releaseHardwareInput()
             for strip in scrollStrips { strip.cancelScroll() }
             twoFingerActive = false
@@ -5638,9 +5666,10 @@ struct VideoLayerView: UIViewRepresentable {
         // MARK: Auto-Pan (Mirror, Extend)
 
         private var autoPanEnabled = false
-        /// When this device last moved the Mac pointer relatively (Trackpad). The picture follows
-        /// the pointer only then: never for a pointer someone moves at the Mac, and never for a
-        /// finger or hardware pointer that already points where it wants to be.
+        /// When this device last moved the Mac pointer relatively (Trackpad mode, or Direct
+        /// Touch's precision move). The picture follows the pointer only then: never for a
+        /// pointer someone moves at the Mac. A finger or hardware pointer that points where it
+        /// is scrolls the picture at the edge instead (`noteEdgePan`).
         private var lastRelativePointerMove: CFTimeInterval = -.infinity
         /// Covers the reports still on their way after the fingers stop.
         private static let autoPanFollowWindow: CFTimeInterval = 0.75
@@ -5656,6 +5685,178 @@ struct VideoLayerView: UIViewRepresentable {
         /// Absolute input (a finger, a pointer over the picture, a scroll that places the
         /// pointer) puts the pointer where it points: nothing for the view to follow.
         func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
+
+        // MARK: Auto-Pan for a finger or mouse (Mirror, Extend, Window mode)
+
+        /// Window mode: the pane under a point (normalized to the picture) whose view may scroll
+        /// (zoomed in or filled, and allowed by the Auto-Pan setting): its id and normalized rect.
+        var workspaceEdgePanPane: ((CGPoint) -> (id: String, rect: CGRect)?)?
+        /// Window mode: moves that pane's view (pane, began, ended, point, step), normalized to the
+        /// picture.
+        var workspaceEdgePan: ((String, Bool, Bool, CGPoint, CGVector) -> WorkspaceEdgeScrollResult)?
+        private var edgePan = EdgeAutoScroll()
+        private var edgePanLink: CADisplayLink?
+        private var edgePanLastTick: CFTimeInterval?
+        /// Puts the Mac pointer back under the held point once the picture has moved under it.
+        private var edgePanAim: ((CGPoint) -> Void)?
+        /// Window mode: the pane being scrolled (normalized rect), and whether its scroll began.
+        private var edgePanPane: CGRect?
+        private var edgePanPaneID: String?
+        private var edgePanPaneBegan = false
+
+        /// A finger or mouse pointer that points where it is moved the Mac pointer to `viewPoint`.
+        /// Held in the edge band of a zoomed view it moved toward, the picture scrolls
+        /// (`EdgeAutoScroll`) and `aim` puts the Mac pointer back under it, so a drag carries on
+        /// onto what scrolls into view. A tap, a press that stays put, local controls (they never
+        /// reach this view) and fitted pictures never scroll.
+        private func noteEdgePan(_ viewPoint: CGPoint, aim: @escaping (CGPoint) -> Void) {
+            guard edgePanInputAllowed else { endEdgePan(); return }
+            // A pointer that left the pane it was scrolling (a mouse moving on) starts over in
+            // whatever pane it is over now.
+            if edgePan.isTracking, edgePanPane != nil,
+               let area = edgePanRegion()?.area, !area.insetBy(dx: -1, dy: -1).contains(viewPoint) {
+                endEdgePan()
+            }
+            if !edgePan.isTracking {
+                if let pick = workspaceEdgePanPane {
+                    let base = unzoomedBaseTransform().displayedRect
+                    guard base.width > 0, base.height > 0,
+                          let pane = pick(CGPoint(x: (viewPoint.x - base.minX) / base.width,
+                                                  y: (viewPoint.y - base.minY) / base.height)) else { return }
+                    edgePanPane = pane.rect
+                    edgePanPaneID = pane.id
+                } else {
+                    guard localEdgePanAllowed else { return }
+                    edgePanPane = nil
+                }
+            }
+            edgePan.note(viewPoint)
+            edgePanAim = aim
+            if let region = edgePanRegion(), edgePan.velocity(in: region.visible, within: region.area) != nil {
+                startEdgePanLink()
+            }
+        }
+
+        /// The finger lifted, the mouse left, or input stopped: the scroll ends where it is.
+        func endEdgePan() {
+            stopEdgePanLink()
+            if edgePanPaneBegan, let id = edgePanPaneID, let p = edgePan.point, let n = edgePanPicturePoint(p) {
+                _ = workspaceEdgePan?(id, false, true, n, .zero)
+            }
+            edgePan.end()
+            edgePanAim = nil
+            edgePanPane = nil
+            edgePanPaneID = nil
+            edgePanPaneBegan = false
+        }
+
+        private var edgePanInputAllowed: Bool {
+            allowsInput && videoEnabled && !moveViewActive && !twoFingerActive && !workspaceGestureOwned
+                && !manualViewportGestureActive
+        }
+
+        /// Mirror and Extend: this mode's Auto-Pan is on and the picture is zoomed in by hand at
+        /// a right angle (a free angle leaves empty corners inside its box).
+        private var localEdgePanAllowed: Bool {
+            autoPanEnabled && workspacePinch == nil && manualZoom.scale > ManualViewportState.minScale + 1e-3
+                && Self.isRightAngle(manualZoom.rotationRadians) && currentTransform.isValid
+        }
+
+        private func edgePanPicturePoint(_ p: CGPoint) -> CGPoint? {
+            let base = unzoomedBaseTransform().displayedRect
+            guard base.width > 0, base.height > 0 else { return nil }
+            return CGPoint(x: (p.x - base.minX) / base.width, y: (p.y - base.minY) / base.height)
+        }
+
+        /// Where the band is measured (`visible`) and where the pointer may be (`area`): the
+        /// screen inside its safe area (above an open keyboard) in Mirror and Extend; the pane in
+        /// Window mode.
+        private func edgePanRegion() -> (visible: CGRect, area: CGRect)? {
+            var visible = bounds.inset(by: safeAreaInsets)
+            if let keyboard = keyboardVisibleRect { visible = visible.intersection(keyboard) }
+            if let pane = edgePanPane {
+                let base = unzoomedBaseTransform().displayedRect
+                let rect = CGRect(x: base.minX + pane.minX * base.width, y: base.minY + pane.minY * base.height,
+                                  width: pane.width * base.width, height: pane.height * base.height)
+                let shown = rect.intersection(visible)
+                guard !shown.isNull, !shown.isEmpty else { return nil }
+                return (shown, rect)
+            }
+            guard !visible.isNull, !visible.isEmpty else { return nil }
+            return (visible, bounds)
+        }
+
+        private func startEdgePanLink() {
+            guard edgePanLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(tickEdgePan(_:)))
+            let maximum = Float(window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximum), maximum: maximum, preferred: maximum)
+            link.add(to: .main, forMode: .common)
+            edgePanLink = link
+            edgePanLastTick = nil
+        }
+
+        private func stopEdgePanLink() {
+            edgePanLink?.invalidate()
+            edgePanLink = nil
+            edgePanLastTick = nil
+        }
+
+        @objc private func tickEdgePan(_ link: CADisplayLink) {
+            let now = link.timestamp
+            // A stalled frame never jumps the picture.
+            let dt = CGFloat(min(max(now - (edgePanLastTick ?? now), 0), 1.0 / 20))
+            edgePanLastTick = now
+            guard edgePanInputAllowed, edgePanPane != nil || localEdgePanAllowed,
+                  let p = edgePan.point, let region = edgePanRegion(),
+                  let v = edgePan.velocity(in: region.visible, within: region.area) else {
+                // Out of the band: wait for the pointer to come back (the gesture goes on).
+                stopEdgePanLink()
+                return
+            }
+            guard dt > 0 else { return }
+            let step = CGVector(dx: v.dx * dt, dy: v.dy * dt)
+            if edgePanPane != nil {
+                let base = unzoomedBaseTransform().displayedRect
+                guard let id = edgePanPaneID, let n = edgePanPicturePoint(p), base.width > 0, base.height > 0 else {
+                    endEdgePan()
+                    return
+                }
+                let result = workspaceEdgePan?(id, !edgePanPaneBegan, false, n,
+                                               CGVector(dx: step.dx / base.width, dy: step.dy / base.height)) ?? .refused
+                switch result {
+                case .refused:
+                    endEdgePan()
+                    return
+                case .unchanged:
+                    // The picture's end: rest until the pointer moves again (`noteEdgePan`).
+                    edgePanPaneBegan = true
+                    stopEdgePanLink()
+                    return
+                case .moved:
+                    edgePanPaneBegan = true
+                }
+            } else {
+                let base = presentationBase()
+                guard base.isValid else { return }
+                var next = manualZoom
+                next.panX += step.dx
+                next.panY += step.dy
+                next = next.clamped(against: base.displayedRect)
+                // The picture's end: rest until the pointer moves again (`noteEdgePan`).
+                guard next != manualZoom else { stopEdgePanLink(); return }
+                manualZoom = next
+                setNeedsLayout()
+                layoutIfNeeded()
+            }
+            edgePanAim?(p)
+        }
+
+        /// The Mac pointer to the picture under `viewPoint` (a finger or mouse held there).
+        private func aimPointer(at viewPoint: CGPoint) {
+            guard allowsInput, videoEnabled, let n = normalized(viewPoint) else { return }
+            receiver?.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
+        }
 
         /// Auto-Pan (`EdgeAutoPan`): keeps the drawn Mac pointer inside the screen's edges while
         /// this device moves it across a picture zoomed in by hand, as the Overview pane does.
@@ -5725,6 +5926,7 @@ struct VideoLayerView: UIViewRepresentable {
             guard window == nil else { return }
             for strip in scrollStrips { strip.cancelScroll() }
             cancelScrollMomentum()
+            endEdgePan()   // its display link holds this view
             guard cursorLink != nil else { return }
             stopCursorLink()
             cursorPacer.settle()
@@ -6692,6 +6894,8 @@ struct VideoLayerView: UIViewRepresentable {
                 if sample.phase == .began, pointerEngine.mode == .idle { scrollVelocityTracker.reset() }
                 let commands = pointerEngine.handle(sample)
                 dispatchPointerCommands(commands)
+                followFingerToEdge(enginePhase, viewPoint: viewPoint, normalized: norm, commands: commands,
+                                   fingers: event?.allTouches?.filter { isFinger($0) }.count ?? 1)
                 // The single-finger primary press is the M4 typing-focus
                 // anchor, same as the legacy path's `commitPendingDown`.
                 if (phase == "began" || phase == "moved"), let n = norm,
@@ -6700,6 +6904,36 @@ struct VideoLayerView: UIViewRepresentable {
                 }
             }
             schedulePointerPoll()
+        }
+
+        /// Auto-Pan for a finger that drags the pointer or places it under itself (Classic and
+        /// Natural Touch, press-and-hold, click-and-drag): `noteEdgePan`. Only while the pointer
+        /// is under the finger; a scroll, a precision (relative) move or a second finger ends it.
+        private func followFingerToEdge(_ phase: PointerTouchSample.Phase, viewPoint: CGPoint, normalized: CGPoint?,
+                                        commands: [PointerCommand], fingers: Int) {
+            switch phase {
+            case .ended, .cancelled:
+                endEdgePan()
+                return
+            default: break
+            }
+            guard fingers == 1 else { endEdgePan(); return }
+            var placed: CGPoint?
+            var other = false
+            for command in commands {
+                switch command {
+                case .moveAbsolute(let x, let y): placed = CGPoint(x: x, y: y)
+                case .moveRelative, .scroll, .probeScrollTarget: other = true
+                default: break
+                }
+            }
+            if other { endEdgePan(); return }
+            guard let placed else { return }
+            // The pointer went somewhere other than under the finger (an edge hold, a clamp past
+            // the picture): nothing to keep under it.
+            guard let normalized, abs(placed.x - normalized.x) < 1e-3, abs(placed.y - normalized.y) < 1e-3
+            else { endEdgePan(); return }
+            noteEdgePan(viewPoint) { [weak self] in self?.aimPointer(at: $0) }
         }
 
         private func flushHeldRightTaps() {
@@ -6747,22 +6981,18 @@ struct VideoLayerView: UIViewRepresentable {
                     endAutoPanEligibility()
                     if videoEnabled { receiver.sendPointerMove(x: x, y: y) }
                 case .moveRelative(let dx, let dy):
-                    // Only Trackpad mode's pointer is followed; Direct Touch's precision move isn't.
-                    if pointerEngine.inputMode == .trackpad {
-                        lastRelativePointerMove = CACurrentMediaTime()
-                    } else {
-                        endAutoPanEligibility()
-                    }
+                    // Auto-Pan follows every relative move this device makes: Trackpad mode's
+                    // pointer and Direct Touch's precision move alike.
+                    lastRelativePointerMove = CACurrentMediaTime()
                     if trackpad {
                         receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true,
                                                          confined: keepPointerOnReceiverDisplay,
                                                          workspaceTrackpad: sequencePaneKind == .trackpad)
                     } else if let scale = remoteScrollScale {
-                        // Over a Window-mode pane, Trackpad mode's pointer goes in canvas pixels
-                        // (no trackpadPoints); `autoPan` lets that pane's view follow it.
+                        // Over a Window-mode pane a relative move goes in canvas pixels (no
+                        // trackpadPoints); `autoPan` lets that pane's view follow it.
                         receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale,
-                                                         autoPan: pointerEngine.inputMode == .trackpad
-                                                             && receiver.windowModeActive)
+                                                         autoPan: receiver.windowModeActive)
                     }
                 case .mouseDown(let button, let clickCount):
                     receiver.sendPointerDown(button: button, clickCount: clickCount, trackpad: trackpad,
