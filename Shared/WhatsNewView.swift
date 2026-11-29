@@ -129,8 +129,7 @@ private struct WhatsNewHighlightRow: View {
                 .font(.system(size: side * 0.46, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: side, height: side)
-                .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
-                    .fill(Color.accentColor.gradient))
+                .background(WhatsNewTile(cornerRadius: side * 0.24))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.headline)
@@ -141,6 +140,21 @@ private struct WhatsNewHighlightRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The accent tile behind a highlight's symbol: a gradient where the OS has one (macOS 13,
+/// iOS 16), flat accent on the Mac Receiver's older macOS.
+private struct WhatsNewTile: View {
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(macOS 13, iOS 16, *) {
+            shape.fill(Color.accentColor.gradient)
+        } else {
+            shape.fill(Color.accentColor)
+        }
     }
 }
 
