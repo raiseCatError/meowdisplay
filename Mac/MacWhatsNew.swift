@@ -43,9 +43,11 @@ enum MacWhatsNew {
 
     /// The waiting notes, if there are any and nothing else needs the person. Put away again
     /// (still waiting, not seen) if something does while they are up.
-    static func showPendingIfAny() {
+    /// `automatic`: the launch's own offer (not the person opening Settings): over a connected
+    /// device it comes up without taking focus.
+    static func showPendingIfAny(automatic: Bool = false) {
         guard let version = pending, let release = WhatsNewCatalog.release(version), isCalm else { return }
-        show(release, marksSeen: version)
+        show(release, marksSeen: version, takeFocus: !automatic || SenderController.shared.sessions.isEmpty)
         yieldTimer?.invalidate()
         yieldTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             MainActor.assumeIsolated {
@@ -77,7 +79,7 @@ enum MacWhatsNew {
             .flatMap(WhatsNewCatalog.release) ?? WhatsNewCatalog.latest
     }
 
-    private static func show(_ release: WhatsNewRelease, marksSeen version: String?) {
+    private static func show(_ release: WhatsNewRelease, marksSeen version: String?, takeFocus: Bool = true) {
         let w: NSWindow
         if let window {
             w = window
@@ -105,12 +107,12 @@ enum MacWhatsNew {
             }
         }
         w.center()
-        if SenderController.shared.sessions.isEmpty {
+        if takeFocus {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         } else {
-            // A device is in use (it reconnected after the update): shown, but not key, so typing
-            // from it or here never lands in the window or presses Continue.
+            // Offered at launch while a device is in use (it reconnected after the update): shown,
+            // but not key, so typing from it or here never lands in the window or presses Continue.
             w.orderFrontRegardless()
         }
     }

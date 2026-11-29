@@ -655,10 +655,13 @@ struct ReceiverScreen: View {
                 whatsNewPending = nil
                 return
             }
-            guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else {
-                // The first offer passed while a session was already in use: from now on the
-                // notes wait for Home, never popping up over that session later.
-                if route != .idle { whatsNewMayCoverSession = false }
+            guard whatsNewPending != nil, !showWhatsNew else { return }
+            guard whatsNewCanShow else {
+                // The first offer passed while a session was already in use (Settings, onboarding,
+                // a pairing...): from now on the notes wait for Home, never popping up over that
+                // session later. The session's own opening question (mobile data, Mirror
+                // unavailable) only delays them: they come once it is answered.
+                if route != .idle, !sessionPromptWaiting { whatsNewMayCoverSession = false }
                 return
             }
             whatsNewInterrupted = false

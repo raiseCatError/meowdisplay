@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // What's New after an update: only at a launch the person made, and not over a device
         // that connected straight away (then it waits for Settings).
         if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny(automatic: true) }
         }
         #if DEBUG
         // Layout check: the same window as Settings › System › What's New.
