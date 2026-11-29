@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "version": "2.2.0",
+  "branch": "release/2.2.0",
+  "mode": "manual-final-approval",
+  "requiredPlatforms": [
+    "mac",
+    "ios"
+  ],
+  "excludedPlatforms": [
+    "android"
+  ],
+  "candidate": null,
+  "superseded": [
+
+  ],
+  "platforms": {
+    "mac": {
+      "stage": "pending"
+    },
+    "ios": {
+      "stage": "pending"
+    },
+    "android": {
+      "stage": "pending"
+    }
+  },
+  "website": {
+    "stage": "pending"
+  },
+  "publication": {
+    "stage": "not-started"
+  },
+  "events": [
+    {
+      "at": "2026-11-29T13:25:33Z",
+      "event": "created"
+    }
+  ]
+}
