@@ -2,6 +2,23 @@
 
 ## [2.2.0](https://github.com/raiseCatError/meowdisplay/compare/v2.1.0...v2.2.0) (2026-11-29)
 
+**MeowDisplay 2.2** for Mac, iPhone and iPad.
+
+- **Auto-Pan** (iPhone and iPad): when you're zoomed in, the view follows the pointer to the edge,
+  with touch, Trackpad mode, a mouse or a trackpad.
+- **Display Overview (Beta)** and **Arrange Displays (Beta)**: see every Mac display in one view,
+  and move displays from your iPhone or iPad. The Mac asks first unless it always allows that device.
+- **Display Scaling** (Mac): larger text and controls for a device you use as an extended display.
+- **Stay Awake with Lid Closed** (Mac, optional): keep a MacBook available with its lid closed.
+- **Active Connection**: Settings shows how each device is connected.
+- **Rearrange Controls**, a floating calculator, Find the Pointer, Use Less Data, and a Mac Asleep
+  screen with Wake Mac.
+
+Downloads: `MeowDisplay.dmg` (macOS 14 or later) and `MeowDisplayReceiver.dmg` (macOS 12 or later).
+iPhone and iPad: update from the App Store. MeowDisplay 2.0 for Android works with Mac 2.2 and
+doesn't get these features; the Android entries below are in the source and ship with a later
+Android release.
+
 
 ### Features
 
@@ -9,7 +26,7 @@
 * Auto-Pan everywhere, with On/Off/Custom, and What's New after updating ([96e86ce](https://github.com/raiseCatError/meowdisplay/commit/96e86ced7907bd0145cd6b9e422f43cb457fdeac))
 * **auto-pan:** every pointer input follows or edge-scrolls; Active Connection status ([6b0ee8e](https://github.com/raiseCatError/meowdisplay/commit/6b0ee8e2130f1745f8c46b091336152a7e20fdd7))
 * **calculator:** floating, resizable calculator with history, scientific keys and notes ([1879872](https://github.com/raiseCatError/meowdisplay/commit/187987205d87839e5283607d5466b510eb261b4f))
-* **calculator:** Soulver-style notes with everyday answers, round keys ([ea62cd6](https://github.com/raiseCatError/meowdisplay/commit/ea62cd690323eee2f3e1615bbdf5e957306d1c03))
+* **calculator:** natural-language notes with everyday answers, round keys ([ea62cd6](https://github.com/raiseCatError/meowdisplay/commit/ea62cd690323eee2f3e1615bbdf5e957306d1c03))
 * **controls:** add Command-Q with conservative palette migration ([09b0dbe](https://github.com/raiseCatError/meowdisplay/commit/09b0dbeea4ad138227b01e859054bdd1d85d4e51))
 * **controls:** add Command-T New Tab to the default Command palette ([0a679ef](https://github.com/raiseCatError/meowdisplay/commit/0a679ef0dbbc194fa28f0dc1bfb875ae4cb89697))
 * **controls:** arrow keypad modifiers toggle on touch, full-size keys, key preview ([1daec89](https://github.com/raiseCatError/meowdisplay/commit/1daec89b986a8177f036ede09f0cae87f4874944))
