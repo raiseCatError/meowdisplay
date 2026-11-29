@@ -62,6 +62,8 @@ struct WhatsNewView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .background(.bar)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("whatsNewBar")
             }
         }
     }
@@ -120,12 +122,14 @@ private struct WhatsNewHighlightRow: View {
     #endif
 
     var body: some View {
+        // Capped, so accessibility text sizes keep room for the words beside it.
+        let side = min(tile, 58)
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: item.symbol)
-                .font(.system(size: tile * 0.46, weight: .semibold))
+                .font(.system(size: side * 0.46, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: tile, height: tile)
-                .background(RoundedRectangle(cornerRadius: tile * 0.24, style: .continuous)
+                .frame(width: side, height: side)
+                .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
                     .fill(Color.accentColor.gradient))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -162,7 +166,9 @@ private struct WhatsNewMoreList: View {
                         .font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                // A pause between the name and the sentence.
+                .accessibilityLabel(Text(verbatim: "\(item.title), \(item.detail)"))
             }
         }
     }

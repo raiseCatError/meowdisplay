@@ -60,9 +60,21 @@ enum MacWhatsNew {
 
     /// This release's notes (or the newest there are), from Settings.
     static func showCurrent() {
-        guard let release = WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion)
-            .flatMap(WhatsNewCatalog.release) ?? WhatsNewCatalog.latest else { return }
+        guard let release = currentRelease else { return }
         show(release, marksSeen: pending == release.version ? release.version : nil)
+    }
+
+    #if DEBUG
+    /// Layout check (`MEOW_WHATS_NEW_PREVIEW`): the same window, marking nothing seen.
+    static func preview() {
+        guard let release = currentRelease else { return }
+        show(release, marksSeen: nil)
+    }
+    #endif
+
+    private static var currentRelease: WhatsNewRelease? {
+        WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion)
+            .flatMap(WhatsNewCatalog.release) ?? WhatsNewCatalog.latest
     }
 
     private static func show(_ release: WhatsNewRelease, marksSeen version: String?) {
@@ -93,7 +105,13 @@ enum MacWhatsNew {
             }
         }
         w.center()
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if SenderController.shared.sessions.isEmpty {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            // A device is in use (it reconnected after the update): shown, but not key, so typing
+            // from it or here never lands in the window or presses Continue.
+            w.orderFrontRegardless()
+        }
     }
 }

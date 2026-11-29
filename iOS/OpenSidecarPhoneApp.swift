@@ -14,6 +14,13 @@ let macAppURL = ProjectLinks.gitHub
 @main
 struct OpenSidecarPhoneApp: App {
     init() {
+        #if DEBUG
+        // QA only: `MEOW_WHATS_NEW_RESET=1` forgets which release's notes were read, so this launch
+        // behaves like the first one after an update (the device must have been used before).
+        if ProcessInfo.processInfo.environment["MEOW_WHATS_NEW_RESET"] == "1" {
+            UserDefaults.standard.removeObject(forKey: WhatsNewStore.lastSeenKey)
+        }
+        #endif
         _ = WhatsNewLaunch.pending
     }
 
@@ -648,12 +655,22 @@ struct ReceiverScreen: View {
                 whatsNewPending = nil
                 return
             }
-            guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else { return }
+            guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else {
+                // The first offer passed while a session was already in use: from now on the
+                // notes wait for Home, never popping up over that session later.
+                if route != .idle { whatsNewMayCoverSession = false }
+                return
+            }
+            whatsNewInterrupted = false
             showWhatsNew = true
             // A presentation SwiftUI couldn't make (another one in flight) never appears and never
             // calls onDismiss: give up on it, unread, so input isn't held back.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                if showWhatsNew, !whatsNewSheetVisible { showWhatsNew = false }
+                if showWhatsNew, !whatsNewSheetVisible {
+                    whatsNewInterrupted = true
+                    whatsNewMayCoverSession = false
+                    showWhatsNew = false
+                }
             }
         }
     }
@@ -1273,14 +1290,15 @@ struct ReceiverScreen: View {
         .sheet(isPresented: Binding(
             get: {
                 let prompt = model.receiver.pairingPrompt
-                return prompt.pending != nil
-                    || (prompt.confirmedLocally != nil && model.receiver.remotePairingState != .connecting)
+                // After What's New has finished stepping aside for it: never dropped mid-dismissal.
+                return !whatsNewSheetVisible && (prompt.pending != nil
+                    || (prompt.confirmedLocally != nil && model.receiver.remotePairingState != .connecting))
             },
             set: { _ in }),
                onDismiss: { model.receiver.pairingPrompt.notePresentationDismissed() }) {
             PairingConfirmationSheet(prompt: model.receiver.pairingPrompt)
         }
-        .sessionInvitationPrompt(receiver: model.receiver)
+        .sessionInvitationPrompt(receiver: model.receiver, waits: whatsNewSheetVisible)
         .onChange(of: model.receiver.pairingSuccessCount) { count in
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             UIAccessibility.post(notification: .announcement,
@@ -1414,12 +1432,12 @@ struct ReceiverScreen: View {
         .animation(.easeInOut(duration: 0.2), value: model.lockScreenInputNotice)
         // Below the force floor → blocking gate. Setter is a no-op: the user
         // cannot dismiss it, only update.
-        .fullScreenCover(item: Binding(get: { requiredUpdate }, set: { _ in })) { update in
+        .fullScreenCover(item: Binding(get: { whatsNewSheetVisible ? nil : requiredUpdate }, set: { _ in })) { update in
             UpdateRequiredView(update: update)
         }
         // At/above the floor but behind the recommended version → soft nag.
         .alert("Update available",
-               isPresented: Binding(get: { recommendedUpdate != nil },
+               isPresented: Binding(get: { recommendedUpdate != nil && !whatsNewSheetVisible },
                                     set: { if !$0 { nagDismissed = true } })) {
             Button("Update") {
                 if let update = recommendedUpdate { UIApplication.shared.open(update.url) }
@@ -1479,8 +1497,9 @@ struct ReceiverScreen: View {
         // Merge the connected Mac's compatibility signal into the same gate.
         .onReceive(model.receiver.$peerSignal) { versionGate.applyPeer($0) }
         .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
-            // Not over the Rearrange Controls sheet, which keeps input from the Mac until it has gone.
-            guard !controlStore.rearrangingControls else { return }
+            // Not over the Rearrange Controls sheet, which keeps input from the Mac until it has gone,
+            // nor over What's New (a second sheet would wait behind it, or be dropped).
+            guard !controlStore.rearrangingControls, !whatsNewOnScreen else { return }
             haptics.play(.settings)
             showSettings = true
         }

@@ -979,11 +979,15 @@ final class AdaptiveLayoutTests: XCTestCase {
             let last = app.descendants(matching: .any)
                 .matching(NSPredicate(format: "label BEGINSWITH %@", "Mac Asleep")).firstMatch
             XCTAssertTrue(last.waitForExistence(timeout: 5))
-            for _ in 0..<6 where !(last.isHittable && last.frame.maxY <= done.frame.minY) {
+            // The bar Continue sits on: the list scrolls under it, so its top is the line to clear.
+            let bar = app.otherElements["whatsNewBar"]
+            XCTAssertTrue(bar.exists, "the Continue bar (\(orientation.rawValue))")
+            let barTop = bar.frame.minY
+            for _ in 0..<6 where !(last.isHittable && last.frame.maxY <= barTop) {
                 app.scrollViews.firstMatch.swipeUp()
             }
-            XCTAssertTrue(last.isHittable && last.frame.maxY <= done.frame.minY + 0.5,
-                          "the last row \(last.frame) clears Continue \(done.frame) (\(orientation.rawValue))")
+            XCTAssertTrue(last.isHittable && last.frame.maxY <= barTop + 0.5,
+                          "the last row \(last.frame) clears the Continue bar at \(barTop) (\(orientation.rawValue))")
             done.tap()
             XCTAssertTrue(waitUntil(5) { !done.exists }, "Continue closes it (\(orientation.rawValue))")
             app.terminate()
