@@ -1,21 +1,29 @@
 # Release process
 
-## Platform availability — November 2, 2026
+## Platform availability — MeowDisplay 2.1.0
 
 | Platform | Available version | Get it |
 | --- | --- | --- |
-| Mac app · macOS 14+ · share or receive | **2.0.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.0.0) |
-| Receiver-only Mac app · macOS 12+ | **2.0.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.0.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
-| Android · Android 10+ | **2.0 closed beta** | [Request early access](https://meowdisplay.app/android/early-access) |
+| Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
+| Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| Android · Android 10+ | **2.0 closed testing** (not part of 2.1) | [Join closed testing](https://meowdisplay.app/android/early-access) · Mac companion [2.0.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
 or use this Mac as another Mac's display. The separate Receiver-only app is
-also available for Macs running macOS 12 or later. Android 2.0 requires the
-Mac 2.0 app.
+also available for Macs running macOS 12 or later. Android 2.0 works with the
+Mac app 2.0 and 2.1 (without the 2.1 features); see
+[COMPATIBILITY.md](COMPATIBILITY.md). The Mac 2.0 downloads stay at their
+`v2.0.0` URLs.
 
+This table and the README describe 2.1.0 as released. They reach `main`
+only through the promotion PR that `release-publish` opens after the Mac
+release is Latest and the stores step has run. `RELEASE_AUTO_PROMOTE` stays
+unset for 2.1.0: merge that PR by hand only once `v2.1.0` is the Latest
+GitHub release and 2.1.0 is live on the App Store (the stores step can finish
+while iOS is still waiting).
 
-MeowDisplay 2.0 is the stable release. The main Mac app includes sender and
+MeowDisplay 2.0 was the previous stable release. The main Mac app includes sender and
 receiver roles; the separate Receiver-only app remains available. The
 publication gate and historical release process are documented below.
 
@@ -444,6 +452,28 @@ finished step.
 
 Never hand-edit a published feed: it is signed, and the apps reject an
 edited copy.
+
+### 2.1.0 Mac recovery (`recover-mac-release.yml`)
+
+The 2.1.0 publication stopped after the draft was created (run
+43085872196). `recover-mac-release.yml`, dispatched from
+`release/2.1.0-recovery`, finishes it from that draft without rebuilding.
+Its `action` input selects one step:
+
+| Action | Jobs | What it does |
+| --- | --- | --- |
+| `verify` | `verify` only (read-only) | Checks the frozen candidate's config and runs the real `publish start` gate on a scratch copy of release-state |
+| `publish` | `verify` + `publish` (release-publish approval) | Verifies the draft, publishes it as Latest, checks the live feeds (reverts on failure), then reconciles release-state |
+| `reconcile` | `verify` + `publish` (approval) | For a release that is already public: verifies it live (Latest, tag at the candidate, the five recorded asset digests) and records Mac as published. Never edits the release |
+| `finish` | `verify` + `publish` (approval) | When `meowdisplay.app/release.json` serves 2.1.0: records the website and finishes the publication. If Cloudflare's Bot Fight Mode challenges the runner (it does for GitHub-hosted runners, and WAF skip rules can't exempt a path from it), production is proven instead: a read-only `site-evidence` job (website App, contents: read, `website-update`) saves the private website repository's `main` HEAD files; its `release.json` must equal release-state's manifest, production must serve `llms.txt` and `site.js` byte-identical to that HEAD, and `live_release_sha256` (the approver's own `curl -fsSL https://meowdisplay.app/release.json \| shasum -a 256`) must equal that HEAD's `release.json` |
+
+If a `publish` run made the release public but failed afterwards, re-run
+with `reconcile`, never `publish`: `publish` refuses a release that is no
+longer a draft. A rollback returns the release to a draft and restores
+`v2.0.0` as Latest. The `v2.1.0` tag stays (tags can't be deleted), and
+anyone who fetched the feed while it was live may already have updated.
+Every script a workflow runs directly must be tracked as `100755`;
+`check-release-workflows.rb` checks this in Git's index.
 
 ## Release PR and versions
 
