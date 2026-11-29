@@ -6704,7 +6704,11 @@ struct VideoLayerView: UIViewRepresentable {
                                                          confined: keepPointerOnReceiverDisplay,
                                                          workspaceTrackpad: sequencePaneKind == .trackpad)
                     } else if let scale = remoteScrollScale {
-                        receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale)
+                        // Over a Window-mode pane, Trackpad mode's pointer goes in canvas pixels
+                        // (no trackpadPoints); `autoPan` lets that pane's view follow it.
+                        receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale,
+                                                         autoPan: pointerEngine.inputMode == .trackpad
+                                                             && receiver.windowModeActive)
                     }
                 case .mouseDown(let button, let clickCount):
                     receiver.sendPointerDown(button: button, clickCount: clickCount, trackpad: trackpad,

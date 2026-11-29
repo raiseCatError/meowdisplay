@@ -3522,16 +3522,25 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// Relative movement in video pixels, or Quartz points on a Trackpad peer.
+    /// `autoPan`: Trackpad mode's pointer, which a Window-mode pane's view may follow
+    /// (`WorkspaceAutoPanWire.pointerKey`); never a Direct Touch precision move.
     @MainActor func sendPointerMoveRelative(dx: Double, dy: Double, trackpad: Bool = false, confined: Bool = false,
-                                                  workspaceTrackpad: Bool = false) {
+                                                  workspaceTrackpad: Bool = false, autoPan: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
+        sendTaggedInput(Self.pointerMoveRelativeMessage(dx: dx, dy: dy, trackpad: trackpad, confined: confined,
+                                                        workspaceTrackpad: workspaceTrackpad, autoPan: autoPan))
+    }
+
+    nonisolated static func pointerMoveRelativeMessage(dx: Double, dy: Double, trackpad: Bool, confined: Bool,
+                                                       workspaceTrackpad: Bool, autoPan: Bool) -> [String: Any] {
         var message: [String: Any] = ["type": "pointer", "action": "moveRelative", "dx": dx, "dy": dy]
         if trackpad {
             message["trackpadPoints"] = true
             message["confined"] = confined
             if workspaceTrackpad { message[WorkspaceTrackpadWire.inputKey] = true }
         }
-        sendTaggedInput(message)
+        if autoPan { message[WorkspaceAutoPanWire.pointerKey] = true }
+        return message
     }
 
     /// Presses `button` down at the Mac's current cursor position with the

@@ -374,7 +374,10 @@ final class InputInjector {
 
     /// Native Trackpad motion uses desktop points. Legacy relative input and a
     /// confined Trackpad use the selected display's re-entry point.
-    func handlePointerMoveRelative(dx: Double, dy: Double, trackpadPoints: Bool = false, desktopTrackpad: Bool = false) {
+    /// `followsView`: a Window-mode pane's view may follow this move (Auto-Pan); by default only
+    /// Trackpad points do (`WorkspaceAutoPanWire.followsView`).
+    func handlePointerMoveRelative(dx: Double, dy: Double, trackpadPoints: Bool = false, desktopTrackpad: Bool = false,
+                                   followsView: Bool? = nil) {
         inputLock.lock()
         defer { inputLock.unlock() }
         guard inputIsAllowed(.pointerMove) else { return }
@@ -390,7 +393,7 @@ final class InputInjector {
             // The workspace pointer moves freely across tiles; the Mac pointer
             // follows only where that is safe (see WorkspaceInputTargeting).
             guard let point = mapper.mapRelativePointer(phase: pointerHeldButton == nil ? .hover : .drag, dx: dx, dy: dy,
-                                                        followsView: trackpadPoints) else { return }
+                                                        followsView: followsView ?? trackpadPoints) else { return }
             postPointerMotion(to: point)
             return
         }

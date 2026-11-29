@@ -2761,14 +2761,16 @@ doesn't know `gone` ignores it.
   an undoable edit, and undo never brings a closed window back. A window that closed while
   disconnected isn't removed (it shows as unavailable, as before).
 
-#### 6.10 addendum: Auto-Pan (`workspaceRequest` `autoPan`, `workspaceState` `asked`)
+#### 6.10 addendum: Auto-Pan (`workspaceRequest` `autoPan`, `pointer` `autoPan`, `workspaceState` `asked`)
 
-Additive: a Mac that doesn't know `autoPan` ignores it; a receiver that doesn't know `asked`
-ignores it.
+Additive: a Mac that doesn't know `autoPan` ignores it (on the request and on pointer moves); a
+receiver that doesn't know `asked` ignores it.
 
 - Receiver → Mac, in `workspaceRequest`: `"autoPan":{"panes":B,"overview":B,"floats":B}`, which
-  Window-mode views follow this receiver's Trackpad-mode relative pointer (`pointer`
-  `moveRelative` with `trackpadPoints`) near their edges:
+  Window-mode views follow this receiver's Trackpad-mode relative pointer near their edges:
+  a `pointer` `moveRelative` with `trackpadPoints`, or with `"autoPan":true` (Trackpad mode over a
+  window or Full Desktop pane or a float, whose moves go in canvas pixels without `trackpadPoints`).
+  Views that may follow:
   window and Full Desktop panes, the Overview pane, floating panes. A missing key inside the
   object is false. A request without `autoPan` (older receivers) keeps the earlier behaviour: the
   Overview pane follows, nothing else does.
@@ -2776,8 +2778,9 @@ ignores it.
   of its edge, the view moves just enough to keep the pointer there, never past the picture's
   edges, never zooming; a view panned past an edge by hand stays unless following brings it back.
   The pointer then moves over the pane's whole picture, not only what shows. Absolute input
-  (touches, a pointer over the picture) and relative moves without `trackpadPoints` (Direct
-  Touch's precision move) never move a window or display pane's view.
+  (touches, a pointer over the picture) and relative moves with neither `trackpadPoints` nor
+  `autoPan` (Direct Touch's precision move, older receivers) never move a window or display pane's
+  view. The pointer `autoPan` flag alone moves nothing: which views follow is the request's.
 - Mac → receiver, in `workspaceState`, for a window or display pane (or float) whose view
   followed and a frame drawing it went out: `zoom` is that drawn view, `"asked":[scale,cx,cy]` the
   requested zoom it moved from and `view` the request's view epoch it answers (until such a frame,

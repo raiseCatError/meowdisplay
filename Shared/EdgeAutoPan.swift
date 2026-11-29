@@ -96,6 +96,18 @@ struct WorkspaceAutoPanWire: Equatable, Sendable {
     }
 
     var wire: [String: Any] { ["panes": panes, "overview": overview, "floats": floats] }
+
+    /// On a `pointer` `moveRelative`: the move is Trackpad mode's pointer, so a Window-mode pane's
+    /// view may follow it. Over ordinary panes those moves carry no `trackpadPoints` (that flag
+    /// changes their units), and Direct Touch's precision move never carries this key.
+    static let pointerKey = "autoPan"
+
+    /// Whether a relative pointer move may move a pane's view (Auto-Pan): Trackpad points (the
+    /// Desktop Trackpad tab, or video off) or a move marked as Trackpad mode's pointer. Which
+    /// views may follow is still the request's `autoPan` (an older receiver: none but Overview).
+    static func followsView(_ message: [String: Any], trackpadPoints: Bool) -> Bool {
+        trackpadPoints || message[pointerKey] as? Bool == true
+    }
 }
 
 // MARK: - Following

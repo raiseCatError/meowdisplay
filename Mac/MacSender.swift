@@ -6506,9 +6506,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                 case "moveRelative":
                     if let dx = obj["dx"] as? Double, let dy = obj["dy"] as? Double {
+                        let trackpadPoints = usesTrackpadPoints(obj)
                         inputInjector?.handlePointerMoveRelative(dx: dx, dy: dy,
-                                                                 trackpadPoints: usesTrackpadPoints(obj),
-                                                                 desktopTrackpad: desktopTrackpad)
+                                                                 trackpadPoints: trackpadPoints,
+                                                                 desktopTrackpad: desktopTrackpad,
+                                                                 followsView: WorkspaceAutoPanWire.followsView(
+                                                                     obj, trackpadPoints: trackpadPoints))
                     }
                 case "down":
                     if let button = PointerButton.parse(obj["button"]) {
