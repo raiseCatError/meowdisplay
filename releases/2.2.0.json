@@ -48,7 +48,7 @@
       "updatedAt": "2026-11-29T13:48:49Z"
     },
     "ios": {
-      "stage": "uploaded",
+      "stage": "submitted",
       "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
       "build": 1,
       "ipaSha256": "c4c529b8d995db9a6ab8612301511ca65daf177a40e5c6452085491edad01922",
@@ -56,7 +56,8 @@
       "blockers": [
 
       ],
-      "updatedAt": "2026-11-29T13:39:34Z"
+      "updatedAt": "2026-11-29T14:42:04Z",
+      "submittedAt": "2026-11-29T14:42:04Z"
     },
     "android": {
       "stage": "pending",
@@ -121,6 +122,13 @@
       "platform": "mac",
       "from": "uploaded",
       "to": "approved"
+    },
+    {
+      "at": "2026-11-29T14:42:04Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "uploaded",
+      "to": "submitted"
     }
   ]
 }
