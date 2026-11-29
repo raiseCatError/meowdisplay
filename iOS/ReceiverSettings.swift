@@ -546,7 +546,7 @@ private struct DisplaySettingsPage: View {
             // Shown only for a Mac that reported `desktopSize` in its last
             // `extendShapeState` (an older Mac would ignore the request).
             if receiver.macReportsDesktopSize {
-                Picker("Desktop Size", selection: Binding(
+                Picker("Display Scaling", selection: Binding(
                     get: { current.desktopSize },
                     set: { size in
                         var preference = current
@@ -558,7 +558,7 @@ private struct DisplaySettingsPage: View {
                     }
                 }
                 .disabled(!receiver.connected || receiver.pendingExtendShape != nil)
-                Text(String(localized: "Makes the Mac desktop on this device use larger text. macOS System Settings can't change this display's resolution; MeowDisplay manages it."))
+                Text(String(localized: "Makes text and controls larger on the extended desktop on this device. macOS System Settings can't change this display's resolution; MeowDisplay manages it."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

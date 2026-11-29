@@ -25,6 +25,8 @@ struct OpenSidecarPhoneApp: App {
                 UITestOverviewFixtureHost()
             } else if UITestStagePeekFixture.isEnabled {
                 UITestStagePeekFixtureHost()
+            } else if UITestWhatsNewFixture.isEnabled {
+                UITestWhatsNewFixtureHost()
             } else if let count = UITestTrackpadFixture.displayCount {
                 UITestTrackpadFixture(displayCount: count)
             } else if ReceiverScreen.chromeFixtureLandscapeSide != nil {
@@ -94,12 +96,17 @@ struct ReceiverScreen: View {
     @State private var showSettings = false
     @State private var showPairedToast = false
     @State private var showOnboarding = false
-    /// What's New: the release whose notes wait to be shown (after an update), and whether they
-    /// are up. They wait for Home with no session, pairing, onboarding or other sheet.
+    /// What's New (`WhatsNewPresentation`): the release whose notes wait to be shown (after an
+    /// update), and whether they are asked for.
     @State private var whatsNewPending: String?
     @State private var showWhatsNew = false
-    /// A session arrived while they were up: closed without counting as seen.
+    /// The sheet appeared and hasn't finished going away (its onDismiss).
+    @State private var whatsNewSheetVisible = false
+    /// A pairing, an invitation or an update put them away: closed without counting as seen.
     @State private var whatsNewInterrupted = false
+    /// This launch's first offer may cover a session that Auto-Connect started; after an
+    /// interruption the notes wait for Home with no session.
+    @State private var whatsNewMayCoverSession = true
     @State private var nagDismissed = false
     /// The one-time "Use less data" suggestion (#123).
     @State private var showDataSuggestion = false
@@ -454,6 +461,8 @@ struct ReceiverScreen: View {
         scenePhase == .active
             && sessionActions.surfaceInteractive(model.presentation)
             && !controlStore.rearrangingControls
+            // A session that connected behind What's New takes no input until it has gone.
+            && !whatsNewOnScreen
             && !model.pictureInPicture.isShowingWindow
     }
 
@@ -603,23 +612,36 @@ struct ReceiverScreen: View {
         }
     }
 
-    /// Something that must not wait behind What's New: a session, a pairing or an invitation.
+    /// Something that must not wait behind What's New: a pairing, an invitation, an approval or
+    /// an update. A session that connects by itself is not one: it starts behind the notes.
     private var whatsNewMustYield: Bool {
         let prompt = model.receiver.pairingPrompt
-        return model.receiver.connected || prompt.pending != nil || prompt.confirmedLocally != nil
+        return prompt.pending != nil || prompt.confirmedLocally != nil
             || model.receiver.pendingSessionApproval != nil || model.receiver.awaitingSenderApprovalName != nil
             || requiredUpdate != nil || recommendedUpdate != nil
     }
 
-    /// What's New may come up: Home with no session or demo, and nothing else asking for attention.
-    private var whatsNewCanShow: Bool {
-        route == .idle && !whatsNewMustYield && !showSettings && !showOnboarding && !showDataSuggestion
+    /// Asked for, up, or still animating away: input to the Mac and the session's own prompts
+    /// wait while it is.
+    private var whatsNewOnScreen: Bool { showWhatsNew || whatsNewSheetVisible }
+
+    /// The session's own prompts (Mirror unavailable, the mobile-data question): they wait until
+    /// What's New has gone, then show.
+    private var sessionPromptWaiting: Bool {
+        showDataSuggestion || model.receiver.mirrorUnavailable || model.receiver.mirrorRejectedWhileExtending
     }
 
-    /// After a moment, so a Mac reconnecting at launch goes first.
+    private var whatsNewCanShow: Bool {
+        WhatsNewPresentation.mayPresent(.init(
+            pending: whatsNewPending != nil, attentionNeeded: whatsNewMustYield,
+            otherPresentation: showSettings || showOnboarding || sessionPromptWaiting,
+            onHome: route == .idle, inDemo: route == .demo, mayCoverSession: whatsNewMayCoverSession))
+    }
+
+    /// After the launch settles. A Mac that Auto-Connect reaches meanwhile connects behind it.
     private func presentWhatsNewSoon() {
         guard whatsNewPending != nil, !showWhatsNew else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             // Already read from Settings › About: nothing waits.
             if let version = whatsNewPending, let seen = WhatsNewStore().lastSeen,
                !WhatsNewPolicy.isVersion(seen, olderThan: version) {
@@ -628,10 +650,16 @@ struct ReceiverScreen: View {
             }
             guard whatsNewPending != nil, !showWhatsNew, whatsNewCanShow else { return }
             showWhatsNew = true
+            // A presentation SwiftUI couldn't make (another one in flight) never appears and never
+            // calls onDismiss: give up on it, unread, so input isn't held back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                if showWhatsNew, !whatsNewSheetVisible { showWhatsNew = false }
+            }
         }
     }
 
     private func whatsNewDismissed() {
+        whatsNewSheetVisible = false
         defer { whatsNewInterrupted = false }
         guard !whatsNewInterrupted, let version = whatsNewPending else { return }
         WhatsNewStore().markSeen(version)
@@ -1149,6 +1177,7 @@ struct ReceiverScreen: View {
             .sheet(isPresented: $showWhatsNew, onDismiss: whatsNewDismissed) {
                 if let version = whatsNewPending, let release = WhatsNewCatalog.release(version) {
                     WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
+                        .onAppear { whatsNewSheetVisible = true }
                 }
             }
         }
@@ -1298,8 +1327,8 @@ struct ReceiverScreen: View {
         .onChange(of: model.receiver.videoEnabled) { enabled in
             if enabled { videoOffChoiceDismissed = false }
         }
-        .task(id: showsVideoOffChoice && route == .receiver && !showSettings) {
-            guard showsVideoOffChoice, route == .receiver, !showSettings else { return }
+        .task(id: showsVideoOffChoice && route == .receiver && !showSettings && !whatsNewOnScreen) {
+            guard showsVideoOffChoice, route == .receiver, !showSettings, !whatsNewOnScreen else { return }
             try? await Task.sleep(for: .seconds(voiceOverEnabled ? 30 : 12))
             guard !Task.isCancelled else { return }
             dismissVideoOffChoice()
@@ -1405,7 +1434,7 @@ struct ReceiverScreen: View {
         // EXISTING `displayModeRequest`; the Mac remains authoritative for
         // the actual mode change.
         .alert("Mirror isn't available yet",
-               isPresented: Binding(get: { model.receiver.mirrorUnavailable }, set: { _ in })) {
+               isPresented: Binding(get: { model.receiver.mirrorUnavailable && !whatsNewOnScreen }, set: { _ in })) {
             Button("Use Extend") {
                 model.receiver.acceptMirrorUnavailableOffer()
             }
@@ -1428,7 +1457,7 @@ struct ReceiverScreen: View {
         // explain. Purely informational (one dismiss button, no wire
         // reply) — the Mac already stayed on Extend on its own.
         .alert("Mirror isn't available",
-               isPresented: Binding(get: { model.receiver.mirrorRejectedWhileExtending }, set: { _ in })) {
+               isPresented: Binding(get: { model.receiver.mirrorRejectedWhileExtending && !whatsNewOnScreen }, set: { _ in })) {
             Button("OK") { model.receiver.dismissMirrorRejection() }
         } message: {
             Text("Mirror requires an active physical display.")
@@ -1436,7 +1465,8 @@ struct ReceiverScreen: View {
         // Asked once per mobile-data episode, never blocking: the stream
         // keeps running whatever the answer, and the answer stays
         // changeable in Settings ▸ Display ▸ Use Less Data.
-        .alert("This connection may use mobile data. Save data automatically?", isPresented: $showDataSuggestion) {
+        .alert("This connection may use mobile data. Save data automatically?",
+               isPresented: Binding(get: { showDataSuggestion && !whatsNewOnScreen }, set: { showDataSuggestion = $0 })) {
             Button("Yes") { ReceiverAdaptiveState.shared.recordSuggestion(answer: .saveData).save() }
             Button("No", role: .cancel) { ReceiverAdaptiveState.shared.recordSuggestion(answer: .keepQuality).save() }
         } message: {
@@ -1651,11 +1681,13 @@ struct ReceiverScreen: View {
         .onChange(of: route) { _ in presentWhatsNewSoon() }
         .onChange(of: showSettings) { _ in presentWhatsNewSoon() }
         .onChange(of: showOnboarding) { _ in presentWhatsNewSoon() }
-        .onChange(of: showDataSuggestion) { _ in presentWhatsNewSoon() }
+        .onChange(of: sessionPromptWaiting) { _ in presentWhatsNewSoon() }
         .onChange(of: whatsNewMustYield) { mustYield in
-            if mustYield, showWhatsNew {
-                // Never in front of a session, a pairing or an invitation: it comes back on Home.
+            if WhatsNewPresentation.mustStepAside(attentionNeeded: mustYield), showWhatsNew {
+                // Never in front of a pairing, an invitation or an update: unread, it comes back
+                // on Home with no session (or at the next launch).
                 whatsNewInterrupted = true
+                whatsNewMayCoverSession = false
                 showWhatsNew = false
             } else {
                 presentWhatsNewSoon()

@@ -336,4 +336,70 @@ final class WhatsNewTests: XCTestCase {
             XCTAssertEqual(WhatsNewPolicy.releaseKey(marketingVersion: release.version), release.version)
         }
     }
+
+    /// Brief: a few highlights, a short "Also New" list, one sentence each; Beta stays labelled.
+    func testTheAnnouncementStaysBriefAndHonest() throws {
+        let release = try XCTUnwrap(WhatsNewCatalog.release("2.2"))
+        for platform in WhatsNewPlatform.allCases {
+            XCTAssertTrue((2...4).contains(release.highlights(for: platform).count), "\(platform) highlights")
+            XCTAssertLessThanOrEqual(release.more(for: platform).count, 4, "\(platform) also new")
+            for item in release.items(for: platform) {
+                XCTAssertLessThanOrEqual(item.detail.count, 130, "\(item.id) is one short sentence")
+                XCTAssertFalse(item.title.isEmpty)
+            }
+        }
+        let byID = Dictionary(uniqueKeysWithValues: release.items.map { ($0.id, $0) })
+        for beta in ["overview", "arrange", "arrangeMac"] {
+            XCTAssertTrue(byID[beta]?.title.contains("Beta") == true, "\(beta) keeps its Beta label")
+        }
+        XCTAssertTrue(byID["calculator"]?.detail.contains("Optional") == true, "the calculator is off by default")
+        XCTAssertTrue(byID["lidClosed"]?.detail.contains("Optional") == true)
+        XCTAssertNil(byID["thunderbolt"], "only a label changed for Thunderbolt: not a feature")
+        XCTAssertNil(byID["desktopSize"], "renamed Display Scaling")
+    }
+
+    private func inputs(pending: Bool = true, attention: Bool = false, other: Bool = false, home: Bool = true,
+                        demo: Bool = false, cover: Bool = true) -> WhatsNewPresentation.Inputs {
+        .init(pending: pending, attentionNeeded: attention, otherPresentation: other, onHome: home, inDemo: demo,
+              mayCoverSession: cover)
+    }
+
+    /// Auto-Connect: the session starts behind the notes and never closes them.
+    func testAnAutomaticConnectionNeverClosesOrHidesTheNotes() {
+        XCTAssertTrue(WhatsNewPresentation.mayPresent(inputs()), "Home at launch")
+        XCTAssertTrue(WhatsNewPresentation.mayPresent(inputs(home: false)),
+                      "a session Auto-Connect started at launch: shown over it")
+        XCTAssertFalse(WhatsNewPresentation.mustStepAside(attentionNeeded: false), "connected: stays up")
+    }
+
+    /// A pairing, an invitation, an approval or an update puts the notes away unread; they
+    /// come back on Home, not over the session that followed.
+    func testSomethingThatNeedsThePersonPutsTheNotesAwayUntilHome() {
+        XCTAssertTrue(WhatsNewPresentation.mustStepAside(attentionNeeded: true))
+        XCTAssertFalse(WhatsNewPresentation.mayPresent(inputs(attention: true)))
+        XCTAssertFalse(WhatsNewPresentation.mayPresent(inputs(home: false, cover: false)), "after it: not over a session")
+        XCTAssertTrue(WhatsNewPresentation.mayPresent(inputs(home: true, cover: false)), "back on Home")
+    }
+
+    func testOtherScreensAndTheDemoGoFirst() {
+        XCTAssertFalse(WhatsNewPresentation.mayPresent(inputs(other: true)), "Settings, onboarding, a session prompt")
+        XCTAssertFalse(WhatsNewPresentation.mayPresent(inputs(home: false, demo: true)))
+        XCTAssertFalse(WhatsNewPresentation.mayPresent(inputs(pending: false)))
+    }
+
+    /// Unread until the person closes it: an interruption or quitting first keeps it waiting;
+    /// a downgrade and upgrade again never brings back what was read.
+    func testOnlyClosingItMarksItReadAndADowngradeNeverBringsItBack() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WhatsNewTests-\(UUID().uuidString)"))
+        let store = WhatsNewStore(defaults: defaults)
+        XCTAssertEqual(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "2.2")
+        // Interrupted or quit before closing: nothing was written, so the next launch shows it.
+        XCTAssertEqual(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "2.2")
+        store.markSeen("2.2")                                   // Continue
+        XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "relaunch")
+        XCTAssertNil(store.evaluate(marketingVersion: "0.0.0", usedBefore: true), "another QA build of it")
+        XCTAssertNil(store.evaluate(marketingVersion: "2.1.0", usedBefore: true), "downgrade")
+        XCTAssertEqual(store.lastSeen, "2.2", "the downgrade didn't step the mark back")
+        XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "and upgrading again")
+    }
 }

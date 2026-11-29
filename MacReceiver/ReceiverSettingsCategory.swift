@@ -108,7 +108,7 @@ struct ReceiverSettingsSearchIndex {
                 keywords: ["mirror", "mirroring", "clone", "physical display", "source"], systemImage: "rectangle.on.rectangle"),
             ReceiverSettingsSearchItem(
                 id: "displays.extend", title: String(localized: "Extend Shape"), category: .displays,
-                keywords: ["extend", "shape", "aspect ratio", "use full display"], systemImage: "rectangle.badge.plus"),
+                keywords: ["extend", "shape", "aspect ratio", "use full display", "display scaling", "scaling", "desktop size", "larger text", "text size"], systemImage: "rectangle.badge.plus"),
             ReceiverSettingsSearchItem(
                 id: "displays.fullScreen", title: String(localized: "Open in Full Screen"), category: .displays,
                 keywords: ["full screen", "fullscreen", "window", "green button"],

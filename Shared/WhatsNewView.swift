@@ -1,55 +1,169 @@
 import SwiftUI
 
-/// A release's highlights for this platform (`WhatsNewCatalog`): a title, a short list and one
-/// button. The same view on iPhone, iPad and the Mac.
+/// A release's highlights for this platform (`WhatsNewCatalog`): a few large rows for what a
+/// person will notice, then a compact "Also New" list, and one way to close.
+///
+/// - iPhone and iPad: a sheet with a large "What's New" title that folds into the bar as the list
+///   scrolls (the system's own scroll-edge treatment), and Continue on a bar that the list
+///   scrolls under instead of being cut off.
+/// - Mac: a compact window sized to its content, with the app icon, the version in the heading
+///   and a default Continue button at the trailing edge.
 struct WhatsNewView: View {
     let release: WhatsNewRelease
     let platform: WhatsNewPlatform
     let onDone: () -> Void
 
+    private var highlights: [WhatsNewItem] { release.highlights(for: platform) }
+    private var more: [WhatsNewItem] { release.more(for: platform) }
+
     var body: some View {
-        VStack(spacing: 0) {
+        #if os(macOS)
+        macBody
+        #else
+        deviceBody
+        #endif
+    }
+
+    #if !os(macOS)
+    private var deviceBody: some View {
+        NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    Text("What's New in MeowDisplay \(release.version)",
-                         comment: "What's New title; the argument is a version such as 2.2")
-                        .font(.title2.bold())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.top, 28)
-                    ForEach(release.items(for: platform)) { item in
-                        HStack(alignment: .top, spacing: 14) {
-                            Image(systemName: item.symbol)
-                                .font(.title3)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 30)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.title).font(.headline)
-                                Text(item.detail)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
+                VStack(alignment: .leading, spacing: 26) {
+                    Text("MeowDisplay \(release.version)", comment: "What's New: the release under the title, e.g. MeowDisplay 2.2")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 22) {
+                        ForEach(highlights) { WhatsNewHighlightRow(item: $0) }
                     }
+                    if !more.isEmpty { WhatsNewMoreList(items: more) }
                 }
                 .padding(.horizontal, 24)
+                .padding(.top, 4)
                 .padding(.bottom, 16)
-                .frame(maxWidth: 520, alignment: .leading)
+                .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            Button(action: onDone) {
-                Text("Continue", comment: "What's New: closes the list")
-                    .font(.headline)
-                    .frame(maxWidth: 360)
-                    .padding(.vertical, 4)
+            .navigationTitle(Text("What's New", comment: "What's New title"))
+            .navigationBarTitleDisplayMode(.large)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button(action: onDone) {
+                        Text("Continue", comment: "What's New: closes the list")
+                            .font(.headline)
+                            .frame(maxWidth: 420)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("whatsNewContinue")
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                }
+                .frame(maxWidth: .infinity)
+                .background(.bar)
             }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("whatsNewContinue")
-            .padding(20)
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    private var macBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+                Text("What's New in MeowDisplay \(release.version)",
+                     comment: "What's New title; the argument is a version such as 2.2")
+                    .font(.title2.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.bottom, 22)
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(highlights) { WhatsNewHighlightRow(item: $0) }
+            }
+            if !more.isEmpty {
+                Divider().padding(.vertical, 18)
+                WhatsNewMoreList(items: more)
+            }
+            HStack {
+                Spacer()
+                Button(action: onDone) {
+                    Text("Continue", comment: "What's New: closes the list")
+                        .padding(.horizontal, 8)
+                }
+                .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
+                .accessibilityIdentifier("whatsNewContinue")
+            }
+            .padding(.top, 22)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    #endif
+}
+
+/// A highlight: the feature's symbol on an accent tile, its name and one sentence.
+private struct WhatsNewHighlightRow: View {
+    let item: WhatsNewItem
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .title3) private var tile: CGFloat = 34
+    #else
+    @ScaledMetric(relativeTo: .title3) private var tile: CGFloat = 44
+    #endif
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: item.symbol)
+                .font(.system(size: tile * 0.46, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: tile, height: tile)
+                .background(RoundedRectangle(cornerRadius: tile * 0.24, style: .continuous)
+                    .fill(Color.accentColor.gradient))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.headline)
+                Text(item.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The rest of the release: one compact line each.
+private struct WhatsNewMoreList: View {
+    let items: [WhatsNewItem]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Also New", comment: "What's New: heading of the shorter list after the highlights")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(items) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: item.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 22)
+                        .accessibilityHidden(true)
+                    (Text(item.title).fontWeight(.semibold) + Text("  ") + Text(item.detail).foregroundColor(.secondary))
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
         }
     }
 }

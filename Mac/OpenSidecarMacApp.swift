@@ -99,6 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny() }
         }
+        #if DEBUG
+        // Layout check: the same window as Settings › System › What's New.
+        if ProcessInfo.processInfo.environment["MEOW_WHATS_NEW_PREVIEW"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MacWhatsNew.showCurrent() }
+        }
+        #endif
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()

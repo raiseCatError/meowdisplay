@@ -107,7 +107,7 @@ enum MobileSettingsSearchIndex {
         .init("keepScreenAwake", String(localized: "Keep Screen Awake While Streaming"), .general, keywords: ["auto-lock", "sleep", "screen", "awake", "dim"]),
         // Display
         .init("video", String(localized: "Video"), .display, keywords: ["picture", "stream off"]),
-        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen"]),
+        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen", "display scaling", "scaling", "desktop size", "larger text", "text size"]),
         .init("trackpadDots", String(localized: "Show Surface Grid"), .display,
               keywords: ["video off", "trackpad", "dots", "dotted background"]),
         .init("trackpadTouchTrail", String(localized: "Touch Trail"), .display,

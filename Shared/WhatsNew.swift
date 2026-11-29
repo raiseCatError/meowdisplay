@@ -25,8 +25,11 @@ struct WhatsNewItem: Identifiable, Equatable, Sendable {
     /// An SF Symbol already used for the feature elsewhere in the app.
     let symbol: String
     let title: String
+    /// One short sentence: what the person can do, not how it works.
     let detail: String
     let platforms: Set<WhatsNewPlatform>
+    /// A highlight gets a large row; the rest share a compact "Also new" list.
+    var isHighlight = true
 }
 
 struct WhatsNewRelease: Equatable, Sendable {
@@ -37,62 +40,76 @@ struct WhatsNewRelease: Equatable, Sendable {
     func items(for platform: WhatsNewPlatform) -> [WhatsNewItem] {
         items.filter { $0.platforms.contains(platform) }
     }
+
+    func highlights(for platform: WhatsNewPlatform) -> [WhatsNewItem] { items(for: platform).filter(\.isHighlight) }
+    func more(for platform: WhatsNewPlatform) -> [WhatsNewItem] { items(for: platform).filter { !$0.isHighlight } }
 }
 
 enum WhatsNewCatalog {
     private static let devices: Set<WhatsNewPlatform> = [.phone, .pad]
 
+    /// Keep each list short: three or four highlights a person will notice, then a few lines.
+    /// Beta features say so; optional ones say they are optional. Features the app already
+    /// introduces where they apply (Use Less Data's own prompt on mobile data) stay out.
     static let releases: [WhatsNewRelease] = [
         WhatsNewRelease(version: "2.2", items: [
-            WhatsNewItem(id: "overviewPane", symbol: "rectangle.3.group",
-                         title: String(localized: "Display Overview pane", comment: "What's New 2.2"),
-                         detail: String(localized: "In Window mode, one pane can show every Mac display live, and you control it like a trackpad.",
-                                        comment: "What's New 2.2"),
-                         platforms: devices),
+            // iPhone and iPad
             WhatsNewItem(id: "autoPan", symbol: "arrow.up.and.down.and.arrow.left.and.right",
                          title: String(localized: "Auto-Pan", comment: "What's New 2.2"),
-                         detail: String(localized: "Zoomed in, the view moves with the Mac pointer when you take it to an edge. Choose where in Settings › Gestures.",
+                         detail: String(localized: "When you're zoomed in, the view follows the pointer to the edge as you move it in Trackpad mode.",
+                                        comment: "What's New 2.2"),
+                         platforms: devices),
+            WhatsNewItem(id: "overview", symbol: "rectangle.3.group",
+                         title: String(localized: "Display Overview (Beta)", comment: "What's New 2.2"),
+                         detail: String(localized: "See all your Mac's displays in one view, full screen or as a pane in Window mode.",
                                         comment: "What's New 2.2"),
                          platforms: devices),
             WhatsNewItem(id: "arrange", symbol: "rectangle.on.rectangle",
-                         title: String(localized: "Arrange displays (Beta)", comment: "What's New 2.2"),
-                         detail: String(localized: "See every display and rearrange them from Stage Peek. Your Mac asks first, unless it always allows this device.",
+                         title: String(localized: "Arrange Displays (Beta)", comment: "What's New 2.2"),
+                         detail: String(localized: "Move your Mac's displays around from Stage Peek. Your Mac asks first, unless it always allows this device.",
                                         comment: "What's New 2.2"),
                          platforms: devices),
+            WhatsNewItem(id: "rearrangeControls", symbol: "square.grid.2x2",
+                         title: String(localized: "Rearrange Controls", comment: "What's New 2.2"),
+                         detail: String(localized: "Touch and hold Settings to put your controls in your own order, separately for portrait and landscape.",
+                                        comment: "What's New 2.2"),
+                         platforms: devices),
+            WhatsNewItem(id: "calculator", symbol: "plus.forwardslash.minus",
+                         title: String(localized: "Calculator", comment: "What's New 2.2"),
+                         detail: String(localized: "Now floats, with history and notes. Optional: add it in Edit Function Tray.",
+                                        comment: "What's New 2.2"),
+                         platforms: devices, isHighlight: false),
             WhatsNewItem(id: "cursorLocator", symbol: "location.north.line",
-                         title: String(localized: "Find the pointer", comment: "What's New 2.2"),
-                         detail: String(localized: "An optional arrow points to the Mac pointer when it is out of view. Turn it on in Settings › Display.",
+                         title: String(localized: "Find the Pointer", comment: "What's New 2.2"),
+                         detail: String(localized: "An optional arrow points to the pointer when it's out of view.",
                                         comment: "What's New 2.2"),
-                         platforms: devices),
-            WhatsNewItem(id: "useLessData", symbol: "antenna.radiowaves.left.and.right",
-                         title: String(localized: "Use Less Data", comment: "What's New 2.2"),
-                         detail: String(localized: "Streams lighter in Low Data Mode, and on mobile data if you choose, while the Mac's Streaming Mode is Automatic.",
-                                        comment: "What's New 2.2"),
-                         platforms: devices),
+                         platforms: devices, isHighlight: false),
             WhatsNewItem(id: "wake", symbol: "moon.zzz",
-                         title: String(localized: "Sleep and wake", comment: "What's New 2.2"),
-                         detail: String(localized: "You can see when your Mac is asleep or locked, and wake it from here.",
+                         title: String(localized: "Mac Asleep", comment: "What's New 2.2"),
+                         detail: String(localized: "See when your Mac sleeps during a session, with a Wake Mac button.",
                                         comment: "What's New 2.2"),
-                         platforms: devices),
-            WhatsNewItem(id: "lidClosed", symbol: "laptopcomputer",
-                         title: String(localized: "Stay awake with the lid closed", comment: "What's New 2.2"),
-                         detail: String(localized: "Optional: keep a MacBook available for your devices with its lid closed.",
-                                        comment: "What's New 2.2"),
-                         platforms: [.mac]),
-            WhatsNewItem(id: "desktopSize", symbol: "textformat.size",
-                         title: String(localized: "Desktop Size", comment: "What's New 2.2"),
-                         detail: String(localized: "Choose larger text and controls on an extended display.",
-                                        comment: "What's New 2.2"),
-                         platforms: [.mac]),
+                         platforms: devices, isHighlight: false),
+            // Mac
             WhatsNewItem(id: "arrangeMac", symbol: "rectangle.on.rectangle",
-                         title: String(localized: "Arrange from iPhone or iPad (Beta)", comment: "What's New 2.2"),
-                         detail: String(localized: "A paired device can rearrange your displays. You confirm each change, unless you always allow that device.",
+                         title: String(localized: "Arrange from iPhone and iPad (Beta)", comment: "What's New 2.2"),
+                         detail: String(localized: "A paired device can move your displays around. You confirm each change, unless you always allow that device.",
                                         comment: "What's New 2.2"),
                          platforms: [.mac]),
-            WhatsNewItem(id: "thunderbolt", symbol: "cable.connector",
-                         title: String(localized: "Thunderbolt between Macs", comment: "What's New 2.2"),
-                         detail: String(localized: "Sessions over a Thunderbolt cable say so.", comment: "What's New 2.2"),
+            WhatsNewItem(id: "displayScaling", symbol: "textformat.size",
+                         title: String(localized: "Display Scaling", comment: "What's New 2.2"),
+                         detail: String(localized: "Choose larger text and controls for a device you use as an extended display.",
+                                        comment: "What's New 2.2"),
                          platforms: [.mac]),
+            WhatsNewItem(id: "lidClosed", symbol: "laptopcomputer",
+                         title: String(localized: "Stay Awake with Lid Closed", comment: "What's New 2.2"),
+                         detail: String(localized: "Optional: keep a MacBook available to your devices with its lid closed.",
+                                        comment: "What's New 2.2"),
+                         platforms: [.mac]),
+            WhatsNewItem(id: "devicesMac", symbol: "ipad.and.iphone",
+                         title: String(localized: "On iPhone and iPad", comment: "What's New 2.2"),
+                         detail: String(localized: "Auto-Pan, Display Overview (Beta) and Rearrange Controls. Update MeowDisplay there too.",
+                                        comment: "What's New 2.2"),
+                         platforms: [.mac], isHighlight: false),
         ]),
     ]
 
@@ -148,6 +165,39 @@ enum WhatsNewPolicy {
         }
         return hasNotes(current) ? .show(current) : .markSeen(current)
     }
+}
+
+/// When a waiting announcement may come up, and what puts it away. Pure, so the rules are tested.
+///
+/// - An automatic connection (Auto-Connect, a reconnect) never closes it: the session starts
+///   behind it and shows once the person closes it. Input to the Mac waits while it is up.
+/// - Something that needs the person now (a pairing, a session invitation, waiting for the Mac's
+///   approval, a required or recommended update) puts it away unread. It stays waiting and comes
+///   back on Home with no session, or at the next launch.
+/// - Only the person closing it (Continue, swipe down, Close) marks the release as seen.
+enum WhatsNewPresentation {
+    struct Inputs: Equatable {
+        /// Notes wait for this launch.
+        var pending: Bool
+        /// A pairing, an invitation, an approval or an update needs the person.
+        var attentionNeeded: Bool
+        /// Settings, onboarding, or a prompt of the session's own is up or waiting.
+        var otherPresentation: Bool
+        /// Home with no session.
+        var onHome: Bool
+        /// The demo is running.
+        var inDemo: Bool
+        /// This launch's first offer is still open: the notes may cover a session that started
+        /// on its own (Auto-Connect). False once something put them away.
+        var mayCoverSession: Bool
+    }
+
+    static func mayPresent(_ i: Inputs) -> Bool {
+        i.pending && !i.attentionNeeded && !i.otherPresentation && !i.inDemo && (i.onHome || i.mayCoverSession)
+    }
+
+    /// Up, and something needs the person: put away unread.
+    static func mustStepAside(attentionNeeded: Bool) -> Bool { attentionNeeded }
 }
 
 /// Where the last seen release is kept.

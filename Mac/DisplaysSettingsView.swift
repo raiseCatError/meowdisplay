@@ -84,7 +84,7 @@ struct DisplaysSettingsView: View {
                         get: { controller.extendShapeDefault.useFullDisplay },
                         set: { controller.extendShapeDefault.useFullDisplay = $0 }))
                 }
-                Picker("Desktop Size", selection: Binding(
+                Picker("Display Scaling", selection: Binding(
                     get: { controller.extendShapeDefault.desktopSize },
                     set: { controller.extendShapeDefault.desktopSize = $0 })) {
                     ForEach(ExtendDesktopSize.allCases) { size in

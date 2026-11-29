@@ -2,8 +2,10 @@ import AppKit
 import SwiftUI
 
 /// What's New on the Mac (`WhatsNewCatalog`): once after an update, in a small window of its
-/// own, and from Settings › System at any time. Never at a login launch or over a connected
-/// device: then it waits for the next time Settings opens.
+/// own, and from Settings › System at any time. Never at a login launch. A device connecting
+/// (Auto-Connect after the update) doesn't put it away; a pairing, an approval, a control
+/// request, receiving as a display or an update check does, unread: then it waits for the next
+/// time Settings opens. Only closing it (Continue or the close button) marks it seen.
 @MainActor
 enum MacWhatsNew {
     private static var window: NSWindow?
@@ -23,12 +25,12 @@ enum MacWhatsNew {
 
     private static var yieldTimer: Timer?
 
-    /// Nothing that must not wait behind the notes: no device connected or asking (pairing,
-    /// a session or control request), this Mac isn't being used as a display, and no update is
-    /// being checked for or installed.
+    /// Nothing that must not wait behind the notes: no device asking (pairing, a session or
+    /// control request), this Mac isn't being used as a display, and no update is being checked
+    /// for or installed. A connected session is fine: it runs in its own windows.
     static var isCalm: Bool {
         let c = SenderController.shared
-        return c.sessions.isEmpty && !c.receiverModeEnabled
+        return !c.receiverModeEnabled
             && c.pairingPrompt.pending == nil && c.pairingPrompt.confirmedLocally == nil
             && c.sessionApprovalPrompt.approvals.entries.isEmpty && c.inputControlPrompt.pending == nil
             && MacSettingsWindow.updater?.updater.sessionInProgress != true
@@ -68,13 +70,19 @@ enum MacWhatsNew {
         if let window {
             w = window
         } else {
-            w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 560),
+            w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 400),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            // Named for the Window menu and VoiceOver; the heading says it, so the bar doesn't.
             w.title = String(localized: "What's New", comment: "Mac What's New window title")
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
             w.isReleasedWhenClosed = false
             window = w
         }
-        w.contentView = NSHostingView(rootView: WhatsNewView(release: release, platform: .mac) { window?.close() })
+        // Sized to the content: no fixed empty area, whatever the release lists.
+        let host = NSHostingController(rootView: WhatsNewView(release: release, platform: .mac) { window?.close() })
+        host.sizingOptions = [.preferredContentSize]
+        w.contentViewController = host
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w,
                                                                queue: .main) { _ in

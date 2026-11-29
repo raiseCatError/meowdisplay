@@ -157,7 +157,7 @@ On a fold (iPhone Duo) the roomy rails skip over the crease (a vertical crease a
 
 **Upside-down portrait depends on which Duo display is active.** The folded outer display follows ordinary iPhone orientation rules. On the unfolded inner display, UIKit navigation controllers support all four orientations. MeowDisplay declares all four for the receiver and leaves rotation of the interface, including Settings and controls, to the system. Rotation Lock can affect what you see. [Apple’s navigation controller orientation guidance](https://developer.apple.com/documentation/uikit/uinavigationcontroller)
 
-For larger text in Extend, open receiver Settings and choose **Desktop Size → Larger Text** or **Largest Text**. A compatible Mac sender advertises this setting and applies it to the virtual desktop. **Extend Shape** controls the aspect ratio.
+For larger text in Extend, open receiver Settings and choose **Display Scaling → Larger Text** or **Largest Text** (called Desktop Size before 2.2). A compatible Mac sender advertises this setting and applies it to the virtual desktop. **Extend Shape** controls the aspect ratio.
 
 ## Keyboard and haptics
 

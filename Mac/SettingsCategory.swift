@@ -143,7 +143,7 @@ struct SettingsSearchIndex {
                 title: String(localized: "Extend Display"),
                 category: .displays,
                 subtitle: String(localized: "Displays"),
-                keywords: ["extend", "extended display", "shape", "aspect ratio", "use full display"],
+                keywords: ["extend", "extended display", "shape", "aspect ratio", "use full display", "display scaling", "scaling", "desktop size", "larger text", "text size"],
                 systemImage: "rectangle.badge.plus"
             ),
             SettingsSearchItem(
