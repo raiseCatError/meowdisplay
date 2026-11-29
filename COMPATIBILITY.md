@@ -9,11 +9,11 @@ orchestration, [upstream #135](https://github.com/peetzweg/opendisplay/issues/13
 force update, and the wire-protocol handshake). It is a protocol-evolution
 and planning reference, **not a store-release status report**: current
 versions and download links are in
-[README.md](README.md#platform-availability--november-2-2026).
+[README.md](README.md#platform-availability).
 
 MeowDisplay has receiving apps on iPhone, iPad, Android and Mac. The main Mac
 app both shares and receives; the separate Receiver-only app runs on macOS 12
-or later. Android 2.0 (closed testing) works with the Mac app 2.0 and later.
+or later. Android 2.0 (Google Play) works with the Mac app 2.0 and later.
 The Mac's updater (Sparkle) has one feed, so it offers Mac 2.1 to every Mac
 2.0 install, including Macs used with Android, and Android 2.0 keeps working
 with it over the same protocol (pv 22, pairing 13). It doesn't get the 2.1
@@ -49,7 +49,7 @@ This document is the companion policy for *evolving* it.
 | MeowDisplay for Mac (share and receive) | macOS 14 |
 | MeowDisplay Receiver (receiver-only Mac app) | macOS 12 |
 | MeowDisplay for iPhone and iPad | iOS / iPadOS 16.4 |
-| MeowDisplay for Android (closed testing) | Android 10 (API 29) |
+| MeowDisplay for Android | Android 10 (API 29) |
 
 **Tested.** What has actually been run, as of the 2.1 release candidate:
 

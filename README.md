@@ -8,8 +8,8 @@
 
 Use MeowDisplay to mirror, extend or view individual Mac windows on your
 iPhone or iPad. Control your Mac with touch, a trackpad-style pointer,
-shortcuts and a keyboard. Another Mac can also act as a receiver; Android
-is available through closed testing.
+shortcuts and a keyboard. Another Mac can also act as a receiver, and Android
+2.0 is on Google Play.
 
 [Website](https://meowdisplay.app) ·
 [Features](https://meowdisplay.app/features.html) ·
@@ -18,9 +18,9 @@ is available through closed testing.
 [Privacy](https://meowdisplay.app/privacy.html) ·
 [Support on Ko-fi](https://ko-fi.com/raisecaterror)
 
-**[Download MeowDisplay 2.1 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg)** · <a href="https://apps.apple.com/us/app/meowdisplay/id6817552864"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="44" align="center"></a> · <a href="https://meowdisplay.app/android/early-access"><img src="assets/readme/google-play-closed-testing-badge.svg" alt="Join closed testing on Google Play" height="44" align="center"></a>
+**[Download MeowDisplay 2.1 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg)** · <a href="https://apps.apple.com/us/app/meowdisplay/id6817552864"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="44" align="center"></a> · <a href="https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android"><img src="assets/readme/google-play-badge.png" alt="Get it on Google Play" height="44" align="center"></a>
 
-<sub>Mac 2.1.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.1.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.1.0 on the App Store · Android 2.0 in Google Play closed testing, not yet public · [All downloads](https://meowdisplay.app/downloads)</sub>
+<sub>Mac 2.1.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.1.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.1.0 on the App Store · Android 2.0 on Google Play · [All downloads](https://meowdisplay.app/downloads)</sub>
 
 <p align="center">
 <a href="https://meowdisplay.app/press-kit/Graphics/MeowDisplay-Hero-Transparent.png"><img src="https://meowdisplay.app/press-kit/Previews/Graphics/MeowDisplay-Hero-Transparent.webp" alt="MeowDisplay 2.0 Mac app with connected devices, beside an iPhone showing Safari and TextEdit in two Window view panes" width="690"></a>
@@ -47,8 +47,8 @@ before deciding what fits your setup.
 
 ## MeowDisplay 2.1
 
-MeowDisplay 2.1 is out for Mac, iPhone and iPad. Android stays on 2.0 in
-closed testing. Distribution differs by platform as shown below.
+MeowDisplay 2.1 is out for Mac, iPhone and iPad. Android 2.0 is on Google
+Play. Distribution differs by platform as shown below.
 
 ### Platform availability
 
@@ -57,7 +57,7 @@ closed testing. Distribution differs by platform as shown below.
 | Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
 | Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
 | iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
-| Android · Android 10+ | **2.0 Google Play closed testing** (not yet public) | [Join closed testing](https://meowdisplay.app/android/early-access) |
+| Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
 or use this Mac as another Mac's display. The separate Receiver-only app is
@@ -107,8 +107,7 @@ a phone. The main changes are:
   dragging and right-clicking. Classic and Trackpad remain available.
 - **Per-device display modes:** choose Mirror, Extend or Window view independently
   for each receiver.
-- **Android receiver:** Android 2.0 is available through Google Play closed
-  testing, not public release.
+- **Android receiver:** Android 2.0 is available on Google Play.
 - **Files and clipboard:** Remote Finder and Unified Clipboard on the mobile
   receivers, with separate permissions granted by the Mac owner. Clipboard
   sharing starts off on both sides.
@@ -146,7 +145,7 @@ keeps the active line enlarged on the receiver.
 | **Connections** | USB · local Wi-Fi · Remote Access · Auto-Reconnect · Wake & Connect |
 | **Audio** | Mac system audio on the receiver · Mac keeps playing locally · A/V sync and Resync |
 | **Security** | Trusted pairing with a matching code · TLS 1.3 · pinned peer identity |
-| **Receivers** | iPhone and iPad · Android in closed testing · another Mac using the main app's receiver role or Receiver-only app, with keyboard and trackpad control (physical two-Mac input verification outstanding, [#12](https://github.com/raiseCatError/meowdisplay/issues/12)) |
+| **Receivers** | iPhone and iPad · Android · another Mac using the main app's receiver role or Receiver-only app, with keyboard and trackpad control (physical two-Mac input verification outstanding, [#12](https://github.com/raiseCatError/meowdisplay/issues/12)) |
 
 ## Why MeowDisplay?
 
@@ -465,7 +464,7 @@ Either side can start a session, and the Mac sender always streams. When
 connection approval is required, an explicit Connect waits for acceptance;
 background reconnects never prompt.
 
-Receivers include **iPhone**, **iPad**, **Android** (closed testing), and another
+Receivers include **iPhone**, **iPad**, **Android**, and another
 Mac using the main app's receiver role or the separate **Mac Receiver**. Once the
 sending Mac allows control, the receiving Mac's own keyboard and trackpad drive
 it while the video window is in front; press ⌃⌥⎋ to pause.
@@ -539,7 +538,7 @@ More in [SECURITY.md](SECURITY.md) and the
 | **MeowDisplay** (the Mac app for sharing and receiving) | macOS 14 or later |
 | **MeowDisplay Receiver** (a spare Mac as a display) | macOS 12 or later |
 | **MeowDisplay** for iPhone and iPad | iOS / iPadOS 16.4 or later |
-| **MeowDisplay** for Android (closed beta) | Android 10 or later; Mac 2.0 or later required. Build requirements: [AndroidReceiver/README.md](AndroidReceiver/README.md); features: [PARITY.md](PARITY.md) |
+| **MeowDisplay** for Android | Android 10 or later; Mac 2.0 or later required. Build requirements: [AndroidReceiver/README.md](AndroidReceiver/README.md); features: [PARITY.md](PARITY.md) |
 
 Remote control of the Mac needs Accessibility permission; capturing a
 display needs Screen Recording.
@@ -581,7 +580,7 @@ iPadOS 16.4 or later).
 1. [Download MeowDisplay 2.1 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg), open the DMG, drag MeowDisplay to
    Applications and open it.
 2. Install [MeowDisplay from the App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) on your iPhone or iPad
-   and open it. Android 2.0 is in [closed testing](https://meowdisplay.app/android/early-access).
+   and open it. Android 2.0 is on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android).
    To receive on another Mac, install the main app or the
    [Mac Receiver 2.1.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) (macOS 12+).
 3. Connect over USB or Wi-Fi, and pair the devices by confirming the matching

@@ -1,7 +1,7 @@
 # Compare MeowDisplay with other remote-display apps
 
 **Last audited:** 2026-11-05 (UTC)  
-**MeowDisplay reference:** 2.0.0 stable (Mac and iPhone/iPad); Android 2.0 closed testing  
+**MeowDisplay reference:** 2.0.0 stable (Mac and iPhone/iPad); Android 2.0 closed testing (audit date; Android 2.0 is now on Google Play)  
 **Evidence:** Official product sites, App Store listings, and public project documentation. **This is a documented feature comparison, not a hands-on benchmark.**
 
 Already using another app? This page is intended to help you decide whether MeowDisplay fits your setup—or whether an alternative is a better choice. Different products solve different problems, and a missing feature may matter more than a long feature list.
@@ -20,7 +20,7 @@ Already using another app? This page is intended to help you decide whether Meow
 | Use an **iPhone** as a Mac display | MeowDisplay supports iPhone; Apple's Sidecar does **not** support iPhone (iPad only). |
 | Connect by **USB** | MeowDisplay supports USB with iPhone/iPad. **Android does not currently have USB transport.** Connection support differs elsewhere; check each product's requirements. |
 | Connect **away from home** | MeowDisplay needs a network route you configure (for example Tailscale); it has **no MeowDisplay-hosted relay**. Some competitors provide automatic relays, sometimes behind a subscription. |
-| Need an **Android receiver today** | MeowDisplay 2.0 is in **closed testing** on Android, not public production. RustDesk, AnyDesk and Duet offer established Android products. |
+| Need an **Android receiver today** | MeowDisplay 2.0 for Android is on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android). It has fewer features than the Apple apps; see [PARITY.md](PARITY.md). RustDesk, AnyDesk and Duet offer established Android products. |
 | Want **free and open-source software** | MeowDisplay is GPLv3 with no feature paywall. **Sill is also completely free and open source** (Apache-2.0); RustDesk and PocketCtrl also publish source, with different scope and licensing. |
 
 ## Mac-to-phone and window-streaming alternatives
@@ -33,7 +33,7 @@ For this group, products with a **visible US App Store rating count** are listed
 
 | Product | Public availability | US App Store ratings* | Display / interaction approach | Free use and paid limits | Sources |
 | --- | --- | ---: | --- | --- | --- |
-| **[MeowDisplay](https://meowdisplay.app/)** | **2.0 stable** on Mac and iPhone/iPad; **Android closed test** | Not ranked | Mirror; virtual Extend; multi-pane Window view; Stage Peek; Direct Touch or Trackpad; Mac receiver | **Free, no paid feature tiers. GPLv3.** Remote access requires your own reachable network route; no hosted relay | [Release](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.0.0) · [Window view](WINDOW_MODE.md) · [Platform parity](PARITY.md) |
+| **[MeowDisplay](https://meowdisplay.app/)** | **2.0 stable** on Mac and iPhone/iPad; **Android 2.0 on Google Play** | Not ranked | Mirror; virtual Extend; multi-pane Window view; Stage Peek; Direct Touch or Trackpad; Mac receiver | **Free, no paid feature tiers. GPLv3.** Remote access requires your own reachable network route; no hosted relay | [Release](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.0.0) · [Window view](WINDOW_MODE.md) · [Platform parity](PARITY.md) |
 | **[Sill](https://getsill.app/)** | Public iPhone/iPad App Store + Mac download | 50 | Selected Mac window or desktop; direct touch, gestures and trackpad; upright iPhone defaults to picture plus trackpad/controls, with a **Larger Picture** option for windows | **Free, no purchases; Apache-2.0 open source.** Own network, USB or user-managed VPN/route | [Features](https://getsill.app/) · [Support](https://getsill.app/support.html) · [Terms](https://getsill.app/terms.html) · [Source](https://github.com/Saffsanity/sill) · [US App Store](https://apps.apple.com/us/app/sill-mac-streaming/id6816359860) |
 | **[Macky](https://apps.apple.com/us/app/macky-remote-mac-terminal/id6758050739)** | Public iPhone/iPad App Store + Mac companion | 19 | Desktop streaming and remote terminal; peer-to-peer WebRTC connection advertised | Free download, with Lifetime Pro in-app purchases (US listing shows multiple offers); current free-session restrictions not independently tested | [US App Store listing, features and purchases](https://apps.apple.com/us/app/macky-remote-mac-terminal/id6758050739) |
 | **[Mirage](https://mirage.ethanlipnik.com/)** | Public App Store; iPhone, iPad, Mac and Apple Vision | 8 | Individual app or desktop streams; **up to eight app streams with Pro**; touch/Pencil and multiple Apple-device receivers | **Free:** 1 window, 720p, 30fps, without audio or Connect Anywhere. **Pro:** $7.99/mo, $59/yr or $199 lifetime (US site) | [Official plan comparison](https://mirage.ethanlipnik.com/upgrade) · [App Store](https://apps.apple.com/us/app/mirage-remote-display/id6757893115) |
@@ -95,7 +95,7 @@ Other adjacent apps include [Glassy Desk](https://apps.apple.com/us/app/glassy-d
 
 - Your computer runs **Windows or Linux**. MeowDisplay has no Windows/Linux sender or receiver implementation or planned release commitment. [Platform scope](PARITY.md)
 - You require **automatic Internet connectivity through a hosted relay or account directory** with no network configuration. MeowDisplay doesn't run those services; use a remote-desktop tool that provides them. [Connection options](README.md#connections)
-- You need a **publicly released Android receiver** immediately. MeowDisplay's Android 2.0 remains in closed testing. [Release status](README.md#platform-availability--november-2-2026)
+- You need **Android feature parity** with the Apple apps. Android 2.0 is on Google Play but doesn't have every Apple feature. [Platform parity](PARITY.md)
 - You need a professionally managed **remote-support fleet**, enterprise administration or guaranteed service levels. MeowDisplay targets personal access to your own Mac, not centralized device administration.
 - You only need **an iPad second screen** and your devices meet Apple's requirements. Try Sidecar first; you may not need another app. [Apple Sidecar](https://support.apple.com/en-us/102597)
 
