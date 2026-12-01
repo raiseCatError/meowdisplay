@@ -79,7 +79,10 @@
     "stage": "in-progress",
     "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
     "startedAt": "2026-12-01T16:10:56Z",
-    "updatedAt": "2026-12-01T16:10:56Z"
+    "updatedAt": "2026-12-01T16:10:56Z",
+    "pending": [
+      "website"
+    ]
   },
   "events": [
     {
@@ -171,6 +174,14 @@
       "at": "2026-12-01T16:28:36Z",
       "event": "website",
       "to": "failed"
+    },
+    {
+      "at": "2026-12-01T16:28:57Z",
+      "event": "publication",
+      "to": "partially-published",
+      "pending": [
+        "website"
+      ]
     }
   ]
 }
