@@ -44,3 +44,7 @@ MacTests/CatModeTests.swift.plist
 press.html
 press-kit/*.zip
 press-kit/Previews/
+
+# Python bytecode
+__pycache__/
+*.pyc
