@@ -161,7 +161,28 @@ final class RemoteKeyboardResponderView: UITextView, UITextViewDelegate {
         // `KeyboardEditPlanner` (Shared/, UIKit-free) so they're covered by
         // MacTests; this just executes the plan.
         let deleteCount = KeyboardEditPlanner.graphemeCount(in: textView.text, utf16Range: range)
-        let actions = KeyboardEditPlanner.plan(rangeLength: deleteCount, replacementText: text)
+        send(KeyboardEditPlanner.plan(rangeLength: deleteCount, replacementText: text))
+        return true
+    }
+
+    /// Delete with nothing local to remove still has to reach the Mac (#345).
+    /// Every other Delete is forwarded by `shouldChangeTextIn` above.
+    override func deleteBackward() {
+        if let selection = selectedTextRange {
+            send(KeyboardEditPlanner.planDeleteBeyondLocalText(
+                caretOffset: offset(from: beginningOfDocument, to: selection.start),
+                selectionLength: offset(from: selection.start, to: selection.end),
+                hasMarkedText: markedTextRange != nil))
+        }
+        super.deleteBackward()
+    }
+
+    /// The Mac may hold text this view has never seen, so the keyboard must not
+    /// treat an empty local buffer as nothing to delete: that would stop
+    /// Delete's repeat-on-hold (#345).
+    override var hasText: Bool { true }
+
+    private func send(_ actions: [KeyboardEditPlanner.Action]) {
         // The strip mirrors exactly what is about to be sent, in the same order.
         for edit in TypedTextEcho.edits(for: actions) { echo.apply(edit) }
         refreshStrip()
@@ -178,7 +199,6 @@ final class RemoteKeyboardResponderView: UITextView, UITextViewDelegate {
                 onCommitText?(text)
             }
         }
-        return true
     }
 
     func textViewDidChange(_ textView: UITextView) {

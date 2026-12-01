@@ -47,6 +47,28 @@ enum KeyboardEditPlanner {
         return actions
     }
 
+    /// What a Delete press sends when it has nothing local to remove (#345).
+    ///
+    /// The responder's local text is only a rolling record of this keyboard
+    /// session. It is empty when the keyboard opens and runs out after enough
+    /// deletes, while the Mac usually still has text before its caret. UIKit
+    /// then has no local range to report, so `plan(rangeLength:replacementText:)`
+    /// sends nothing and the press has to be forwarded here instead.
+    ///
+    /// - Parameters:
+    ///   - caretOffset: UTF-16 offset of the selection's start in the local text.
+    ///   - selectionLength: length of the local selection.
+    ///   - hasMarkedText: whether IME composition is active. Deleting inside a
+    ///     composition stays local.
+    /// - Returns: one Backspace when the local edit can't remove anything, and
+    ///   otherwise nothing, because the edit callback forwards that deletion.
+    ///   The two paths never both send for one press.
+    static func planDeleteBeyondLocalText(caretOffset: Int, selectionLength: Int,
+                                          hasMarkedText: Bool) -> [Action] {
+        guard !hasMarkedText, caretOffset == 0, selectionLength == 0 else { return [] }
+        return [.backspace]
+    }
+
     /// Converts a UTF-16 `NSRange` (as `shouldChangeTextIn` reports it, and
     /// as `plan(rangeLength:...)` above expects for backward compatibility
     /// with the wire's one-Backspace-per-key semantics) into the number of
