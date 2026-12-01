@@ -15,9 +15,7 @@
     "runId": 46267373219,
     "createdAt": "2026-11-29T13:25:36Z"
   },
-  "superseded": [
-
-  ],
+  "superseded": [],
   "platforms": {
     "mac": {
       "stage": "approved",
@@ -42,9 +40,7 @@
           "sha256": "e6b923f56874795b9786b7aa5e0bcd0113e373b5cd511977e7703f17a94efe7d"
         }
       ],
-      "blockers": [
-
-      ],
+      "blockers": [],
       "updatedAt": "2026-11-29T13:48:49Z"
     },
     "ios": {
@@ -53,9 +49,7 @@
       "build": 1,
       "ipaSha256": "c4c529b8d995db9a6ab8612301511ca65daf177a40e5c6452085491edad01922",
       "runId": 46267373219,
-      "blockers": [
-
-      ],
+      "blockers": [],
       "updatedAt": "2026-12-01T16:10:05Z",
       "submittedAt": "2026-11-29T14:42:04Z",
       "storeState": "PENDING_DEVELOPER_RELEASE"
@@ -69,7 +63,10 @@
     "stage": "pending"
   },
   "publication": {
-    "stage": "not-started"
+    "stage": "in-progress",
+    "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+    "startedAt": "2026-12-01T16:10:56Z",
+    "updatedAt": "2026-12-01T16:10:56Z"
   },
   "events": [
     {
@@ -137,6 +134,11 @@
       "platform": "ios",
       "from": "submitted",
       "to": "approved"
+    },
+    {
+      "at": "2026-12-01T16:10:56Z",
+      "event": "publication",
+      "to": "in-progress"
     }
   ]
 }
