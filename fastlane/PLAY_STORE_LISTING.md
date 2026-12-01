@@ -10,7 +10,7 @@ the bundle only. When a field changes in Play Console, change it here too.
 > the store listing's contact details).
 
 Only claim what the Android app does today. Check every feature line against
-[PARITY.md](../PARITY.md) before each release.
+[PARITY.md](../docs/PARITY.md) before each release.
 
 ---
 

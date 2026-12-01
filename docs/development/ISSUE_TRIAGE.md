@@ -1,6 +1,6 @@
 # Issue triage and evidence-based product decisions
 
-This is a **maintainer guide**, not extra homework for people reporting a bug. Public issue forms stay short. Issues are a backlog of observations and proposals, **not** promises of delivery or authorization to implement. `dev` is the development baseline; release decisions follow [BRANCHING.md](../BRANCHING.md) and [RELEASE.md](../RELEASE.md).
+This is a **maintainer guide**, not extra homework for people reporting a bug. Public issue forms stay short. Issues are a backlog of observations and proposals, **not** promises of delivery or authorization to implement. `dev` is the development baseline; release decisions follow [BRANCHING.md](BRANCHING.md) and [RELEASE.md](../release/RELEASE.md).
 
 ## Intake: keep the question small
 

@@ -1,7 +1,7 @@
 # Receiver controls and settings
 
 What each receiver lets you set and do: iPhone, iPad (iOS app), Android, and the
-Mac Receiver. [PARITY.md](PARITY.md) covers whole-app parity (pairing,
+Mac Receiver. [PARITY.md](../PARITY.md) covers whole-app parity (pairing,
 transports, diagnostics); this page covers **controls**: input, gestures, trays,
 keyboard, Window mode, display modes, audio and where each setting lives.
 
@@ -13,7 +13,7 @@ publication. Sources: `iOS/ReceiverSettings.swift`, `Shared/ControlProfile.swift
 `AndroidReceiver/app/.../receiver/ReceiverSettings.kt`,
 `AndroidReceiver/core/.../controls/*`; `MacReceiver/*`. Both mobile apps persist
 the same `ReceiverControlPreferences` blob (schema 21). Names follow
-[TERMINOLOGY.md](TERMINOLOGY.md); labels quoted below are what the
+[TERMINOLOGY.md](../development/TERMINOLOGY.md); labels quoted below are what the
 apps show today.
 
 **Yes** works · **Partial** works with the gap noted · **No** not built ·
@@ -424,4 +424,4 @@ key down.
 - Settings are spread over twelve pages; Android has eight. Window Switcher is under Controls on iOS but Display on Android; Haptics under General on iOS but Input on Android; Auto-Reconnect under General on iOS but Session on Android.
 
 **All receivers**
-- Names for the same setting now match across apps ([TERMINOLOGY.md](TERMINOLOGY.md)). The one deliberate difference is Avoid Notch on iPhone and Avoid Cutouts on Android.
+- Names for the same setting now match across apps ([TERMINOLOGY.md](../development/TERMINOLOGY.md)). The one deliberate difference is Avoid Notch on iPhone and Avoid Cutouts on Android.

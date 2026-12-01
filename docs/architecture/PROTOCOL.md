@@ -13,11 +13,11 @@ for non-normative hints).
 
 Two companion documents:
 
-* [COMPATIBILITY.md](COMPATIBILITY.md) is the policy for *evolving* this
+* [COMPATIBILITY.md](../COMPATIBILITY.md) is the policy for *evolving* this
   protocol: version negotiation rationale, the additive-by-default rule, and
   the two-phase procedure for breaking changes. This document describes the
   wire as it is; that one describes how it changes.
-* [README.md](README.md) gives the product-level overview.
+* [README.md](../../README.md) gives the product-level overview.
 
 ### Naming
 
@@ -130,7 +130,7 @@ pairing advertisements carry `id` and `pv` discovery metadata (and the
 When several people are logged in to one Mac, each person's sender may opt
 in to four more `_opendisplay-mac-pair._tcp` TXT keys so receivers can list
 one Mac with its login sessions (additive, no `pv` change; see
-[SAME_MAC_SESSIONS.md](SAME_MAC_SESSIONS.md)): `hg` (16 lowercase hex
+[SAME_MAC_SESSIONS.md](../features/SAME_MAC_SESSIONS.md)): `hg` (16 lowercase hex
 digits, the same on every session of one Mac), `hn` (the Mac's name), `sl`
 (the session's chosen label, at most 32 characters) and `ss` (`a` while
 that login session is on the console, `i` while it is switched out). Like

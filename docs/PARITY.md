@@ -1,15 +1,15 @@
 # Receiver feature parity
 
-**MeowDisplay 2.0 is the stable Mac and iPhone/iPad release.** The main Mac
+**MeowDisplay 2.2.0 is the stable Mac and iPhone/iPad release.** The main Mac
 app shares and receives; the separate Receiver-only app remains available.
-Android 2.0 is on Google Play and works with Mac 2.0 or later (it doesn't get the 2.1 features; see [COMPATIBILITY.md](COMPATIBILITY.md)). Android requires Android 10+ and has no USB
-transport. See [platform availability](README.md#platform-availability).
+Android 2.0 is on Google Play and works with Mac 2.0 or later (it doesn't get the 2.1 or 2.2 features; see [COMPATIBILITY.md](COMPATIBILITY.md)). Android requires Android 10+ and has no USB
+transport. See [platform availability](../README.md#platform-availability).
 
 
 What each receiving app can do today: iPhone/iPad (iOS), Android, and Mac Receiver.
 Release availability and implementation rows reconciled on 2026-11-02 against
 `dev` and the 2.0 release source. Physical-test notes below are the existing
-2026-10-29 records; this documentation update did not repeat device QA. Words follow [TERMINOLOGY.md](TERMINOLOGY.md). Controls and where each setting lives: [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md).
+2026-10-29 records; this documentation update did not repeat device QA. Words follow [TERMINOLOGY.md](development/TERMINOLOGY.md). Controls and where each setting lives: [RECEIVER_CONTROLS.md](features/RECEIVER_CONTROLS.md).
 
 **Yes** works · **Partial** works with a gap noted · **No** not built yet · **—** not applicable.
 "Verified" says where it was last seen working: physical device, simulator/emulator, or unit tests only.
