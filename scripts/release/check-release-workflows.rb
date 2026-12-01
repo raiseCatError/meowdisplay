@@ -291,6 +291,10 @@ if (doc = load("release-publish.yml"))
   else
     err(name, "guard must reject any ref but release/<version>") unless release_ref_guard?(steps(guard).first || {}, version_from_input: true)
     err(name, "guard must require the branch to be at the candidate commit") unless run_text(steps(guard).first || {}).include?('"$GITHUB_SHA" = "$SHA"')
+    # Every Tests job, the complete iPhone Duo UI suite included, passed on that exact commit.
+    err(name, "guard must check that Tests passed on the candidate commit") unless steps(guard).any? { |s|
+      run_text(s).include?('scripts/ci/promotion_gate.py verify "$SHA" "release/$VERSION"')
+    } && guard.dig("permissions", "actions") == "read"
   end
   jobs.each do |id, job|
     next if id == "guard"
@@ -435,6 +439,13 @@ if (doc = load("release-dry-run.yml"))
   rs = doc.dig("jobs", "release-state")
   unless rs && env_name(rs) == "release-state" && steps(rs).any? { |s| run_text(s).include?("check-release-state-access.sh") }
     err(name, "must prove in a release-state job that only the release App writes release-state")
+  end
+  # Signing needs the private key, not just the certificate: import match into a
+  # throwaway keychain and require a valid Developer ID identity there.
+  rb = doc.dig("jobs", "release-build")
+  unless rb && env_name(rb) == "release-build" &&
+         steps(rb).any? { |s| run_text(s).strip == "scripts/release/check-developer-id-identity.sh" }
+    err(name, "must prove in a release-build job that the Developer ID identity in match imports with its private key")
   end
   # The website App: minted as release-publish.yml mints it, then used read-only.
   wu = doc.dig("jobs", "website-update")

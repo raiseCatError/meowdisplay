@@ -3,8 +3,8 @@
 Thanks for helping make MeowDisplay better. Bug reports, carefully described ideas, documentation, physical-device testing, translations, and focused code changes are welcome. You do not need to write code to contribute.
 
 The current platform versions and download channels are in
-[README.md](README.md#platform-availability--november-2-2026): Mac and
-iPhone/iPad 2.0 are stable releases, and Android 2.0 is in closed testing.
+[README.md](README.md#platform-availability): Mac and iPhone/iPad 2.1 are
+stable releases, and Android 2.0 is on Google Play.
 Keep documentation clear about that distinction, and record source
 inspection, automated tests and physical-device tests separately.
 

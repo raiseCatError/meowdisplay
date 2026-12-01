@@ -326,6 +326,207 @@ struct TileContentTransform: Equatable, Sendable {
     }
 }
 
+// MARK: - Overview pane
+
+/// Where every Mac display lands in an Overview pane, and back. Displays and the camera centre are
+/// in global Mac points (top-left origin, `CGDisplayBounds`); the pane is in canvas pixels.
+///
+/// The display arrangement is one source on the same free canvas as a window. The compositor
+/// and input both use its Fit or Fill transform, including the same manual zoom and pan.
+struct OverviewPaneLayout: Equatable, Sendable {
+    struct Display: Equatable, Sendable {
+        var id: UInt32
+        var bounds: WorkspaceRect
+    }
+
+    static let edgeMarginShare = EdgeAutoPan.marginShare
+    static let scrollPixelsPerPoint = 2.0
+    static let edgeInset = 1e-3
+
+    let displays: [Display]
+    let pane: WorkspaceRect
+    let union: WorkspaceRect?
+    private let transform: TileContentTransform
+
+    init(displays: [Display], pane: WorkspaceRect, zoom: WorkspacePaneZoom, fit: WorkspaceFit) {
+        let kept = displays.filter { $0.bounds.width > 0 && $0.bounds.height > 0 }
+        let union = Self.bounds(of: kept.map(\.bounds))
+        self.displays = kept
+        self.pane = pane
+        self.union = union
+        self.transform = TileContentTransform(tile: pane,
+                                              source: WorkspaceSize(width: union?.width ?? 0, height: union?.height ?? 0),
+                                              rotation: .none, fit: fit, zoom: zoom)
+    }
+
+    /// Construct a view from a global Mac point at its centre.
+    init(displays: [Display], pane: WorkspaceRect, zoom: Double, center: WorkspacePoint? = nil, fit: WorkspaceFit = .fit) {
+        let union = Self.bounds(of: displays.map(\.bounds).filter { $0.width > 0 && $0.height > 0 })
+        let z = WorkspacePaneZoom(scale: zoom,
+                                  centerX: center.flatMap { c in union.map { (c.x - $0.x) / $0.width } } ?? 0.5,
+                                  centerY: center.flatMap { c in union.map { (c.y - $0.y) / $0.height } } ?? 0.5)
+        self.init(displays: displays, pane: pane, zoom: z, fit: fit)
+    }
+
+    var zoom: Double { transform.zoom.scale }
+    var paneZoom: WorkspacePaneZoom { transform.effectiveZoom }
+    var center: WorkspacePoint { globalPoint(fromPane: WorkspacePoint(x: pane.midX, y: pane.midY)) }
+    var fitScale: Double {
+        guard let union else { return 0 }
+        return min(pane.width / union.width, pane.height / union.height)
+    }
+    var scale: Double { transform.scale }
+
+    func panePoint(fromGlobal g: WorkspacePoint) -> WorkspacePoint {
+        guard let u = union else { return WorkspacePoint(x: pane.midX, y: pane.midY) }
+        return transform.canvasPoint(fromSource: WorkspacePoint(x: g.x - u.x, y: g.y - u.y))
+    }
+
+    func globalPoint(fromPane p: WorkspacePoint) -> WorkspacePoint {
+        guard let u = union else { return WorkspacePoint(x: 0, y: 0) }
+        guard let s = transform.unclampedSourcePoint(fromCanvas: p) else { return WorkspacePoint(x: u.midX, y: u.midY) }
+        return WorkspacePoint(x: u.x + s.x, y: u.y + s.y)
+    }
+
+    func containsDisplayPoint(_ g: WorkspacePoint) -> Bool { displays.contains { $0.bounds.contains(g) } }
+
+    /// A display's whole rectangle in the pane (it may reach past the pane's edges when zoomed in).
+    func rect(for d: Display) -> WorkspaceRect {
+        let o = panePoint(fromGlobal: WorkspacePoint(x: d.bounds.x, y: d.bounds.y))
+        return WorkspaceRect(x: o.x, y: o.y, width: d.bounds.width * scale, height: d.bounds.height * scale)
+    }
+
+    /// The part of a display the pane shows; nil when it is wholly outside the pane.
+    func visibleRect(for d: Display) -> WorkspaceRect? { rect(for: d).intersection(pane) }
+
+    /// A finger's movement in canvas pixels -> the cursor's movement in global points.
+    func globalVector(fromPane dx: Double, _ dy: Double) -> WorkspacePoint {
+        let s = scale
+        guard s > 0 else { return WorkspacePoint(x: 0, y: 0) }
+        return WorkspacePoint(x: dx / s, y: dy / s)
+    }
+
+    /// `g` kept on a display: itself when a display has it, else the nearest point of the nearest
+    /// display (a point in a gap between displays, or past the arrangement's edge). Nil: no displays.
+    func clampToDisplays(_ g: WorkspacePoint) -> WorkspacePoint? {
+        var best: (point: WorkspacePoint, distance: Double)?
+        for d in displays {
+            let b = d.bounds
+            let p = WorkspacePoint(x: min(max(g.x, b.x), max(b.maxX - Self.edgeInset, b.x)),
+                                   y: min(max(g.y, b.y), max(b.maxY - Self.edgeInset, b.y)))
+            let dx = p.x - g.x, dy = p.y - g.y
+            let distance = dx * dx + dy * dy
+            if let b = best, b.distance <= distance { continue }
+            best = (p, distance)
+        }
+        return best?.point
+    }
+
+    func centered(on g: WorkspacePoint) -> OverviewPaneLayout {
+        OverviewPaneLayout(displays: displays, pane: pane, zoom: zoom, center: g, fit: transform.fit)
+    }
+
+    /// Follow a moving cursor near the pane edges (`EdgeAutoPan`, the rule every zoomable view
+    /// shares). Automatic panning stops at the arrangement edges while manual panning can leave
+    /// empty space around the displays.
+    func following(cursor g: WorkspacePoint) -> OverviewPaneLayout {
+        guard let u = union, scale > 0 else { return self }
+        let p = panePoint(fromGlobal: g)
+        if scale <= fitScale, pane.contains(p) { return self }
+        let margin = EdgeAutoPan.margin(width: pane.width, height: pane.height)
+        let c = center
+        let lo = panePoint(fromGlobal: WorkspacePoint(x: u.x, y: u.y))
+        let hi = panePoint(fromGlobal: WorkspacePoint(x: u.maxX, y: u.maxY))
+        // The arrangement moves by the shift; the camera's centre the other way.
+        let dx = EdgeAutoPan.contentShift(position: p.x, visibleLo: pane.x, visibleHi: pane.maxX, margin: margin,
+                                          contentLo: lo.x, contentHi: hi.x)
+        let dy = EdgeAutoPan.contentShift(position: p.y, visibleLo: pane.y, visibleHi: pane.maxY, margin: margin,
+                                          contentLo: lo.y, contentHi: hi.y)
+        let next = WorkspacePoint(x: c.x - dx / scale, y: c.y - dy / scale)
+        return next == c ? self : centered(on: next)
+    }
+
+    private static func bounds(of rects: [WorkspaceRect]) -> WorkspaceRect? {
+        guard let first = rects.first else { return nil }
+        var x0 = first.x, y0 = first.y, x1 = first.maxX, y1 = first.maxY
+        for r in rects.dropFirst() { x0 = min(x0, r.x); y0 = min(y0, r.y); x1 = max(x1, r.maxX); y1 = max(y1, r.maxY) }
+        return WorkspaceRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+}
+
+/// The receiver's rules for an Overview pane: when it is offered, the displays its menu lists,
+/// and where each gesture on a pane goes. Pure; the Stage Peek, pane chrome and touch code follow it.
+enum OverviewPaneInput {
+    /// The displays an Overview pane shows, in reading order: each drawn display (a mirror set
+    /// once), never one of MeowDisplay's own screens. As the Mac's `overviewDisplays`.
+    private static func drawnDisplays(_ catalog: [CatalogDisplayItem]) -> [OverviewDisplay] {
+        DisplayOverviewModel(catalog: catalog).drawnDisplays.filter { !$0.isMeow && !$0.isOwn }
+    }
+
+    static func shownDisplays(_ catalog: [CatalogDisplayItem]) -> [CatalogDisplayItem] {
+        drawnDisplays(catalog).compactMap { d in catalog.first { $0.id == d.id } }
+    }
+
+    static func viewportDisplays(_ catalog: [CatalogDisplayItem]) -> [OverviewPaneLayout.Display] {
+        drawnDisplays(catalog).map { d in
+            OverviewPaneLayout.Display(id: d.id, bounds: WorkspaceRect(x: d.frame.minX, y: d.frame.minY,
+                                                                      width: d.frame.width, height: d.frame.height))
+        }
+    }
+
+    /// Offered as a pane source only when the Mac shows Overview panes (`overviewPane`) and has
+    /// two or more displays to show in one.
+    static func offered(macOffers: Bool, displays: [CatalogDisplayItem]) -> Bool {
+        macOffers && shownDisplays(displays).count >= 2
+    }
+
+    /// The fingers on a pane, as the touch code tells them apart.
+    enum Gesture: Equatable, Sendable {
+        /// One finger: the pointer (moves, taps, holds and drags).
+        case oneFinger
+        /// Two fingers moving together.
+        case twoFingerDrag
+        case pinch
+    }
+
+    /// Where a gesture goes.
+    enum Route: Equatable, Sendable {
+        /// The pointer, in this model (a trackpad moves the Mac cursor relatively; a tap clicks;
+        /// tap, then hold and move, drags).
+        case pointer(PointerInputMode)
+        /// The Mac scrolls (at the cursor in an Overview pane).
+        case scrollMac
+        /// The pane's viewport zoom.
+        case zoomPane
+        /// The pane's picture moves.
+        case movePane
+        /// Nothing.
+        case none
+    }
+
+    /// In an Overview pane one finger is always a trackpad. A two-finger drag scrolls when
+    /// the Mac can take input and local view navigation doesn't own the gesture.
+    static func route(_ gesture: Gesture, kind: WorkspaceSource.Kind, preferred: PointerInputMode,
+                      inputReachesMac: Bool, moveViewActive: Bool) -> Route {
+        switch (gesture, kind) {
+        case (.oneFinger, .overview), (.oneFinger, .trackpad): return .pointer(.trackpad)
+        case (.pinch, .trackpad): return .none
+        case (.oneFinger, _): return .pointer(preferred)
+        case (.pinch, _): return .zoomPane
+        case (.twoFingerDrag, _):
+            return WorkspaceTwoFingerPolicy.scrollsMac(isPinch: false, inputReachesMac: inputReachesMac,
+                                                       moveViewActive: moveViewActive) ? .scrollMac : .movePane
+        }
+    }
+
+    /// The one-finger pointer model for a touch sequence that starts in a pane of `kind`.
+    static func pointerMode(preferred: PointerInputMode, kind: WorkspaceSource.Kind?) -> PointerInputMode {
+        guard let kind, case .pointer(let mode) = route(.oneFinger, kind: kind, preferred: preferred,
+                                                        inputReachesMac: true, moveViewActive: false) else { return preferred }
+        return mode
+    }
+}
+
 // MARK: - Sources
 
 /// What a tile shows. Identity is checked by the sender, never trusted from
@@ -345,6 +546,14 @@ struct WorkspaceSource: Equatable, Codable, Sendable {
     var windowID: UInt32
     var bundleID: String?
     var follow: Follow = .window
+    /// Durable identity for a physical display. Older saved layouts use the listed ID.
+    var displayUUID: String? = nil
+
+    func matches(_ other: WorkspaceSource) -> Bool {
+        guard host == other.host, kind == other.kind else { return false }
+        if let displayUUID, let otherUUID = other.displayUUID { return displayUUID == otherUUID }
+        return windowID == other.windowID
+    }
 
     /// A whole Mac display can fill a pane too (Full Desktop as a tile source). It is kept
     /// as a reserved window id with the high bit set (CGWindowIDs never get there), so
@@ -353,7 +562,28 @@ struct WorkspaceSource: Equatable, Codable, Sendable {
     static let displayKeyBit: UInt32 = 0x8000_0000
     static func displayKey(_ displayID: UInt32) -> UInt32 { displayKeyBit | (displayID & ~displayKeyBit) }
     static func isDisplayKey(_ id: UInt32) -> Bool { id & displayKeyBit != 0 }
+    /// True for every source that isn't a Mac window: a display, and the Overview too.
     var isDisplay: Bool { Self.isDisplayKey(windowID) }
+
+    /// The Overview pane source: every Mac display at once, where it sits in the Mac's arrangement
+    /// (`OverviewPaneLayout`). Its reserved key is the display key of `kCGNullDirectDisplay` (0),
+    /// which no real display has, so it is never taken for a window or a display. On the wire it
+    /// is `"overview": true` instead of `"window"` or `"display"`.
+    static let overviewKey: UInt32 = displayKeyBit
+    static func overview(host: String) -> WorkspaceSource { WorkspaceSource(host: host, windowID: overviewKey) }
+    var isOverview: Bool { windowID == Self.overviewKey }
+
+    /// Receiver-only pseudo-source, excluded from the Mac's capture requests.
+    static let trackpadKey = UInt32.max
+    static func trackpad(host: String) -> WorkspaceSource { WorkspaceSource(host: host, windowID: trackpadKey) }
+    var isTrackpad: Bool { windowID == Self.trackpadKey }
+
+    enum Kind: Equatable, Sendable { case window, display, overview, trackpad }
+    var kind: Kind {
+        if isTrackpad { return .trackpad }
+        if isOverview { return .overview }
+        return isDisplay ? .display : .window
+    }
 }
 
 struct WorkspaceTile: Equatable, Codable, Sendable {
@@ -415,7 +645,7 @@ struct WorkspaceTabView: Equatable, Codable, Sendable {
 
 extension WorkspaceSource {
     /// One window on one Mac (generation and follow aside): a tab's identity in its pane.
-    var tabKey: String { "\(host)#\(windowID)" }
+    var tabKey: String { "\(host)#\(displayUUID ?? String(windowID))" }
 }
 
 /// Pinch and pan inside one pane: the source point under the fingers when they came down stays
@@ -591,6 +821,18 @@ struct WorkspaceBackdrop: @unchecked Sendable {
 indirect enum WorkspaceNode: Equatable, Sendable {
     case slot(String?)
     case split(WorkspaceAxis, [WorkspaceNode], [Double])
+
+    /// The same tree, with ratios equal up to rounding (a renormalized copy of a fitted split).
+    func sameSplits(as other: WorkspaceNode, tolerance: Double = 1e-6) -> Bool {
+        switch (self, other) {
+        case (.slot(let a), .slot(let b)): return a == b
+        case (.split(let axisA, let childrenA, let ratiosA), .split(let axisB, let childrenB, let ratiosB)):
+            return axisA == axisB && childrenA.count == childrenB.count && ratiosA.count == ratiosB.count
+                && zip(ratiosA, ratiosB).allSatisfy { abs($0 - $1) <= tolerance }
+                && zip(childrenA, childrenB).allSatisfy { $0.sameSplits(as: $1, tolerance: tolerance) }
+        default: return false
+        }
+    }
 
     var tileIDs: [String] {
         switch self {
@@ -837,7 +1079,7 @@ struct WorkspaceLayout: Equatable, Sendable {
 
     private static func unique(_ list: [WorkspaceSource]) -> [WorkspaceSource] {
         var seen: [WorkspaceSource] = []
-        for s in list where !seen.contains(where: { $0.host == s.host && $0.windowID == s.windowID }) { seen.append(s) }
+        for s in list where !seen.contains(where: { $0.matches(s) }) { seen.append(s) }
         return seen
     }
 
@@ -846,8 +1088,8 @@ struct WorkspaceLayout: Equatable, Sendable {
         guard var tile = tiles[id] else { return self }
         guard let current = tile.source else { return replacingSource(of: id, with: source) }
         var list = tile.windows
-        if !list.contains(where: { $0.host == current.host && $0.windowID == current.windowID }) { list.append(current) }
-        list.removeAll { $0.host == source.host && $0.windowID == source.windowID }
+        if !list.contains(where: { $0.matches(current) }) { list.append(current) }
+        list.removeAll { $0.matches(source) }
         list.append(source)
         tile.tabs = list.count > 1 ? list : []
         tile.show(source)
@@ -929,6 +1171,10 @@ struct WorkspaceLayout: Equatable, Sendable {
     /// The pane (or floating pane) showing, or holding as a tab, this window, if any.
     func tile(holding host: String, windowID: UInt32) -> String? {
         allTileIDs.first { id in tiles[id]?.windows.contains { $0.host == host && $0.windowID == windowID } == true }
+    }
+
+    func tile(holding source: WorkspaceSource) -> String? {
+        allTileIDs.first { id in tiles[id]?.windows.contains { $0.matches(source) } == true }
     }
 
     /// A new pane beside the one in slot `index` (a drop on a pane's edge).
@@ -1484,8 +1730,11 @@ enum WorkspaceGeometry {
     /// the pane's label strip adds it as a tab, a band along an edge splits the pane,
     /// the middle replaces the pane's window. `labelHeight` is the label strip's
     /// height normalized to the workspace.
+    /// `tabRowOffsets`: how far (normalized) a pane's tab row sits below its top, when the
+    /// controls pushed it down (`WorkspacePaneReach`); drops there still add a tab.
     static func windowDrop(at point: WorkspacePoint, layout: WorkspaceLayout, frames: WorkspaceFrames, size: WorkspaceSize,
-                           labelHeight: Double, canSplit: Bool) -> WorkspaceWindowDrop? {
+                           labelHeight: Double, canSplit: Bool,
+                           tabRowOffsets: [String: Double] = [:]) -> WorkspaceWindowDrop? {
         guard let index = frames.slots.firstIndex(where: { $0.contains(point) }) else { return nil }
         let slot = frames.slots[index]
         guard let occupant = WorkspaceLayout.slotID(layout.root, at: index) else { return nil }
@@ -1495,8 +1744,15 @@ enum WorkspaceGeometry {
         }
         guard let tile = occupant, layout.tiles[tile]?.source != nil else { return .emptySlot(index: index, preview: slot) }
         let strip = min(labelHeight * 1.6, slot.height * 0.25)
-        if point.y - slot.y <= strip {
-            return .tab(tile: tile, preview: WorkspaceRect(x: slot.x, y: slot.y, width: slot.width, height: strip))
+        // A row the controls moved down is hit-tested at its drawn height, not the
+        // quarter-pane cap the top strip keeps in a short pane.
+        let moved = (tabRowOffsets[tile] ?? 0) > 0
+        let rowStrip = moved ? max(strip, labelHeight * 1.6) : strip
+        let rowTop = slot.y + min(max(0, tabRowOffsets[tile] ?? 0), max(0, slot.height - rowStrip))
+        if point.y - slot.y <= strip || (point.y >= rowTop && point.y - rowTop <= rowStrip) {
+            let atTop = point.y - slot.y <= strip
+            return .tab(tile: tile, preview: WorkspaceRect(x: slot.x, y: atTop ? slot.y : rowTop, width: slot.width,
+                                                           height: atTop ? strip : rowStrip))
         }
         if canSplit, case .split(let i, let edge, let preview)? = dropTarget(at: point, frames: frames, size: size, canSplit: true), i == index {
             return .split(index: i, edge: edge, preview: preview)
@@ -1540,6 +1796,41 @@ enum WorkspaceGeometry {
     }
 
     /// Smallest extent (points) a subtree needs along `axis`.
+    /// Whether every pane of the tree is at least `minimumTile` here (half a point of slack).
+    static func meetsMinimums(_ layout: WorkspaceLayout, in size: WorkspaceSize, hinge: WorkspaceHinge? = nil) -> Bool {
+        let frames = frames(for: layout, in: size, hinge: hinge)
+        return frames.tiles.allSatisfy { id, r in
+            frames.isFloat(id) || (r.width * size.width >= minimumTile.width - 0.5 && r.height * size.height >= minimumTile.height - 0.5)
+        }
+    }
+
+    /// The tree with each split's ratios moved the least for every pane to keep `minimumTile` in
+    /// this space (a layout made on a wider screen, then turned): shares above their minimum give
+    /// up room in proportion to what they have to spare. A split whose children can't all fit is
+    /// left as it is.
+    static func fittingMinimums(_ layout: WorkspaceLayout, in size: WorkspaceSize) -> WorkspaceLayout {
+        guard size.width > 0, size.height > 0, layout.maximized == nil else { return layout }
+        func fit(_ node: WorkspaceNode, rect: WorkspaceRect) -> WorkspaceNode {
+            guard case .split(let axis, var children, var ratios) = node, ratios.count == children.count else { return node }
+            let extent = axis == .horizontal ? rect.width * size.width : rect.height * size.height
+            let mins = children.map { minimumExtent($0, axis: axis) / max(extent, 1e-9) }
+            if extent > 0, mins.reduce(0, +) <= 1 + 1e-9, zip(ratios, mins).contains(where: { $0 < $1 - 1e-9 }) {
+                let need = zip(ratios, mins).map { max($1 - $0, 0) }.reduce(0, +)
+                let spare = zip(ratios, mins).map { max($0 - $1, 0) }
+                let total = spare.reduce(0, +)
+                if total > 0 {
+                    ratios = ratios.indices.map { i in ratios[i] < mins[i] ? mins[i] : ratios[i] - need * spare[i] / total }
+                }
+            }
+            let bounds = splitBounds(axis: axis, rect: rect, ratios: ratios, hinge: nil)
+            for i in children.indices { children[i] = fit(children[i], rect: bounds[i]) }
+            return .split(axis, children, ratios)
+        }
+        var copy = layout
+        copy.root = fit(layout.root, rect: .unit)
+        return copy
+    }
+
     static func minimumExtent(_ node: WorkspaceNode, axis: WorkspaceAxis) -> Double {
         switch node {
         case .slot: return axis == .horizontal ? minimumTile.width : minimumTile.height
@@ -1547,6 +1838,90 @@ enum WorkspaceGeometry {
             let mins = children.map { minimumExtent($0, axis: axis) }
             return a == axis ? mins.reduce(0, +) : (mins.max() ?? 0)
         }
+    }
+}
+
+// MARK: - Keeping panes' tabs reachable
+
+/// Every pane's tab row stays touchable: clear of the receiver's controls (the control tray, the
+/// Function Tray, the keypad, the keyboard, folds), so it can always be selected, dragged
+/// elsewhere or removed, and the dividers beside it held (owner QA, 2.2 round 2). Points, or any
+/// one space for all arguments.
+enum WorkspacePaneReach {
+    /// A pane's label strip: the labels (26) and its padding.
+    static let titleHeight = 40.0
+    /// The clear run a tab row prefers (the first tabs and their gaps)…
+    static let titleWidth = 160.0
+    /// …and the least it settles for (one 44 pt tab and a gap) before giving up.
+    static let minimumTitleWidth = 60.0
+    /// Kept between a tab row and a control.
+    static let gap = 8.0
+
+    private static func valid(_ r: WorkspaceRect) -> Bool {
+        r.width > 0 && r.height > 0 && [r.x, r.y, r.width, r.height].allSatisfy(\.isFinite)
+    }
+
+    /// The clear runs of `row` along x, with `cuts` removed.
+    static func segments(of row: WorkspaceRect, removing cuts: [WorkspaceRect]) -> [WorkspaceRect] {
+        var pieces = [(row.x, row.maxX)]
+        for c in cuts {
+            pieces = pieces.flatMap { lo, hi -> [(Double, Double)] in
+                guard c.x < hi, c.maxX > lo else { return [(lo, hi)] }
+                return [(lo, min(hi, c.x)), (max(lo, c.maxX), hi)].filter { $0.1 > $0.0 }
+            }
+        }
+        return pieces.sorted { $0.0 < $1.0 }.map { WorkspaceRect(x: $0.0, y: row.y, width: $0.1 - $0.0, height: row.height) }
+    }
+
+    /// Where a pane's tabs go: the first clear run at the top of the pane's safe part, else the
+    /// first one below the controls in its way, still inside the pane (a tray across the top of
+    /// a pane: the tabs sit just under it). nil: no row of the pane has room for a tab.
+    static func titleRow(pane: WorkspaceRect, safe: WorkspaceRect?, avoiding controls: [WorkspaceRect]) -> WorkspaceRect? {
+        guard valid(pane) else { return nil }
+        let area = safe.flatMap { pane.intersection($0) } ?? pane
+        let height = min(area.height, titleHeight)
+        let blocks = controls.filter(valid).map { WorkspaceRect(x: $0.x - gap, y: $0.y - gap, width: $0.width + 2 * gap, height: $0.height + 2 * gap) }
+        for least in [min(titleWidth, area.width), min(minimumTitleWidth, area.width)] {
+            var y = area.y
+            for _ in 0...blocks.count {
+                guard y + height <= area.maxY + 1e-9 else { break }
+                let row = WorkspaceRect(x: area.x, y: y, width: area.width, height: height)
+                let hits = blocks.filter { $0.intersection(row) != nil }
+                if let run = segments(of: row, removing: hits).first(where: { $0.width >= least - 1e-9 }) { return run }
+                guard let next = hits.map(\.maxY).filter({ $0 > y }).min() else { break }
+                y = next
+            }
+        }
+        return nil
+    }
+
+    /// The panes of `layout` (its tree; floats have their own pill) whose tabs have no clear row.
+    static func unreachable(_ layout: WorkspaceLayout, in size: WorkspaceSize, hinge: WorkspaceHinge? = nil,
+                            safe: WorkspaceRect?, avoiding controls: [WorkspaceRect]) -> Set<String> {
+        let frames = WorkspaceGeometry.frames(for: layout, in: size, hinge: hinge)
+        var out = Set<String>()
+        for (id, r) in frames.tiles where !frames.isFloat(id) {
+            if titleRow(pane: r.scaled(to: size), safe: safe, avoiding: controls) == nil { out.insert(id) }
+        }
+        return out
+    }
+
+    /// A divider moved by `delta` (as `WorkspaceGeometry.resizing`), stopping where a further move
+    /// would push a pane's tabs under the controls. `safe` and `controls` in points of `size`.
+    /// A pane already out of reach doesn't hold the divider: no move makes things worse.
+    static func resizing(_ layout: WorkspaceLayout, divider: WorkspaceDivider, delta: Double, in size: WorkspaceSize,
+                         hinge: WorkspaceHinge? = nil, safe: WorkspaceRect?, avoiding controls: [WorkspaceRect]) -> WorkspaceLayout {
+        let full = WorkspaceGeometry.resizing(layout, divider: divider, delta: delta, in: size)
+        guard full != layout, !controls.isEmpty, size.width > 0, size.height > 0 else { return full }
+        let before = unreachable(layout, in: size, hinge: hinge, safe: safe, avoiding: controls)
+        func ok(_ l: WorkspaceLayout) -> Bool { unreachable(l, in: size, hinge: hinge, safe: safe, avoiding: controls).isSubset(of: before) }
+        if ok(full) { return full }
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<16 {
+            let mid = (lo + hi) / 2
+            if ok(WorkspaceGeometry.resizing(layout, divider: divider, delta: delta * mid, in: size)) { lo = mid } else { hi = mid }
+        }
+        return lo > 0 ? WorkspaceGeometry.resizing(layout, divider: divider, delta: delta * lo, in: size) : layout
     }
 }
 
@@ -1570,8 +1945,22 @@ enum WorkspaceAdaptation {
         let capacity = WorkspaceGeometry.capacity(for: size, hinge: hinge)
         let ordered = saved.orderedTileIDs
         guard ordered.count > capacity else {
-            guard !saved.floats.isEmpty else { return Result(visible: saved, stacked: []) }
             var visible = saved
+            // Panes arranged on a larger space (or before a turn) keep at least the minimum here:
+            // their ratios give way, else the natural arrangement for that many panes.
+            if hinge == nil, size.width > 0, size.height > 0, !WorkspaceGeometry.meetsMinimums(saved, in: size) {
+                visible = WorkspaceGeometry.fittingMinimums(saved, in: size)
+                if !WorkspaceGeometry.meetsMinimums(visible, in: size) {
+                    let preset = WorkspacePreset.natural(for: ordered.count, landscape: size.width >= size.height)
+                    var natural = WorkspaceLayout(preset: preset, tiles: ordered.compactMap { saved.tiles[$0] })
+                    for f in saved.floats { natural.tiles[f.tile] = saved.tiles[f.tile] }
+                    natural.floats = saved.floats
+                    natural.maximized = saved.maximized
+                    natural.normalize()
+                    if WorkspaceGeometry.meetsMinimums(natural, in: size) { visible = natural }
+                }
+            }
+            guard !saved.floats.isEmpty else { return Result(visible: visible, stacked: []) }
             visible.floats = WorkspaceFloatGeometry.fitted(saved.floats, in: size, shown: floatsShown)
             return Result(visible: visible, stacked: [])
         }
@@ -1734,6 +2123,7 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
         /// Its window closed on the Mac and it was kept empty (absent otherwise; older readers
         /// drop the empty pane, as they always have).
         var emptied: Bool?
+        var displayUUID: String? = nil
     }
 
     struct TabRecord: Codable, Equatable, Sendable {
@@ -1745,6 +2135,7 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
         var rotation: Int?
         var fit: String?
         var zoom: [Double]?
+        var displayUUID: String? = nil
     }
 
     /// A floating pane (schema 4): its tile (in `tiles`), its frame on the canvas, and the edge
@@ -1785,9 +2176,10 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
                  tabs: $0.tabs.isEmpty ? nil : $0.tabs.map { [views = $0.tabViews] s in
                      let v = views[s.tabKey]
                      return TabRecord(host: s.host, window: s.windowID, bundle: s.bundleID, follow: s.follow.rawValue,
-                                      rotation: v.map { $0.rotation.rawValue }, fit: v.map { $0.fit.rawValue }, zoom: v?.zoom?.wire)
+                                      rotation: v.map { $0.rotation.rawValue }, fit: v.map { $0.fit.rawValue },
+                                      zoom: v?.zoom?.wire, displayUUID: s.displayUUID)
                  },
-                 zoom: $0.zoom?.wire, emptied: $0.source == nil && $0.emptied ? true : nil)
+                 zoom: $0.zoom?.wire, emptied: $0.source == nil && $0.emptied ? true : nil, displayUUID: $0.source?.displayUUID)
         }
         maximized = layout.maximized
         floats = layout.floats.isEmpty ? nil : layout.floats.map {
@@ -1813,7 +2205,8 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
             var source: WorkspaceSource?
             if let host = t.host, let window = t.window, !host.isEmpty {
                 source = WorkspaceSource(host: host, windowID: window, bundleID: t.bundle,
-                                         follow: t.follow.flatMap(WorkspaceSource.Follow.init(rawValue:)) ?? .window)
+                                         follow: t.follow.flatMap(WorkspaceSource.Follow.init(rawValue:)) ?? .window,
+                                         displayUUID: t.displayUUID)
             }
             // Fit unless Fill was chosen ("auto", the old default, shows the whole window too).
             let fit: WorkspaceFit = t.fit == WorkspaceFit.fill.rawValue ? .fill : .fit
@@ -1822,12 +2215,13 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
             if source == nil, t.emptied == true { tile.emptied = true }
             let tabs = (t.tabs ?? []).prefix(8).filter { !$0.host.isEmpty }.map {
                 WorkspaceSource(host: $0.host, windowID: $0.window, bundleID: $0.bundle,
-                                follow: $0.follow.flatMap(WorkspaceSource.Follow.init(rawValue:)) ?? .window)
+                                follow: $0.follow.flatMap(WorkspaceSource.Follow.init(rawValue:)) ?? .window,
+                                displayUUID: $0.displayUUID)
             }
             if tabs.count > 1, let s = source, tabs.contains(s) {
                 tile.tabs = Array(tabs)
                 for r in (t.tabs ?? []).prefix(8) where r.rotation != nil || r.fit != nil || r.zoom != nil {
-                    let key = WorkspaceSource(host: r.host, windowID: r.window).tabKey
+                    let key = WorkspaceSource(host: r.host, windowID: r.window, displayUUID: r.displayUUID).tabKey
                     guard key != s.tabKey, tile.tabs.contains(where: { $0.tabKey == key }) else { continue }
                     let v = WorkspaceTabView(rotation: WorkspaceRotation(degrees: r.rotation ?? 0), fit: r.fit == WorkspaceFit.fill.rawValue ? .fill : .fit,
                                              zoom: WorkspacePaneZoom(wire: r.zoom).flatMap { $0.isIdentity ? nil : $0 })
@@ -1856,5 +2250,13 @@ struct WorkspaceLayoutRecord: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try? encoder.encode(self)
+    }
+}
+
+/// Where a pane's app menu bar goes (`PaneMenuBar`): in the title row after the labels ending
+/// at `labelsEnd` only with room for the whole bar (`barWidth`) there, else on its own row.
+enum PaneMenuBarPlacement {
+    static func fitsBesideTitle(labelsEnd end: CGFloat, pane: CGRect, barWidth: CGFloat) -> Bool {
+        end > pane.minX && end < pane.maxX && pane.maxX - end + 2 >= barWidth
     }
 }

@@ -41,6 +41,7 @@ struct PerfStats: Equatable {
     var rttMs = 0.0              // control-channel round trip
     var e2eSamples: [Double] = []  // last ~120 per-frame e2e latencies, ms
     var transport = "—"          // USB, AWDL, or LAN from the live NWPath
+    var transportLabel = "—"     // how the overlay words it ("Thunderbolt" for a Thunderbolt IP link)
     var cursorPerSec = 0         // cursor position updates applied (this window)
     var cursorLost = 0           // cursor updates dropped as stale/reordered (this window)
     var macDrops = 0             // enc + net drops, this ~2s ping window
@@ -77,19 +78,90 @@ enum PeerUpdateSignal: Equatable {
 final class ReceiverTransportState: @unchecked Sendable {
     private let lock = NSLock()
     private var value = "—"
+    private var displayLabel = "—"
+    /// The live path's `isExpensive`/`isConstrained` (diagnostics only, #123).
+    private var cost: (expensive: Bool, constrained: Bool)?
+    private var path: ConnectionPathDescription?
+    private var observer: (@Sendable () -> Void)?
+    /// The connection a path may describe (set when it is ready, dropped with it). A path
+    /// update still queued for an earlier connection never lands after it went.
+    private var connection: ObjectIdentifier?
 
-    func set(_ newValue: String) {
+    /// `conn` is now the established connection.
+    func begin(_ conn: ObjectIdentifier) {
         lock.lock(); defer { lock.unlock() }
+        connection = conn
+    }
+
+    func setPathCost(expensive: Bool, constrained: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        cost = (expensive, constrained)
+    }
+
+    func pathCost() -> (expensive: Bool, constrained: Bool)? {
+        lock.lock(); defer { lock.unlock() }
+        return cost
+    }
+
+    /// `newValue` is the route label diagnostics and the Mac's stats log
+    /// keep (`ConnectionRoute.rawValue`); `label` is how the status text and
+    /// overlay word it (`ConnectionPathDescription.label`), the route label
+    /// itself when omitted. Both change together.
+    func set(_ newValue: String, label: String? = nil) {
+        lock.lock()
         value = newValue
+        displayLabel = label ?? newValue
+        path = ConnectionRoute(rawValue: newValue).map(ConnectionPathDescription.init(route:))
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The live path's route and wording (Settings' Active Connection), for `conn`; ignored
+    /// unless `conn` is the established connection.
+    func set(_ description: ConnectionPathDescription, for conn: ObjectIdentifier) {
+        lock.lock()
+        guard connection == conn else { lock.unlock(); return }
+        value = description.route.rawValue
+        displayLabel = description.label
+        path = description
+        let observer = self.observer
+        lock.unlock()
+        observer?()
     }
 
     func clear() {
-        set("—")
+        lock.lock()
+        value = "—"
+        displayLabel = "—"
+        path = nil
+        connection = nil
+        let observer = self.observer
+        lock.unlock()
+        observer?()
+    }
+
+    /// The established connection's route, nil when there is none (or it is not known yet).
+    func pathDescription() -> ConnectionPathDescription? {
+        lock.lock(); defer { lock.unlock() }
+        return path
+    }
+
+    /// Called after every change, on the writer's thread. The observer reads
+    /// `pathDescription()` when it runs, so the newest value always wins.
+    func setObserver(_ observer: @escaping @Sendable () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        self.observer = observer
     }
 
     func get() -> String {
         lock.lock(); defer { lock.unlock() }
         return value
+    }
+
+    func label() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return displayLabel
     }
 }
 
@@ -331,14 +403,15 @@ final class AVSyncPreference: @unchecked Sendable {
 /// while `lock` is held.
 final class ReceiverDecodedFrameSink: @unchecked Sendable {
     private let lock = NSLock()
-    private var callback: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)?
+    typealias Callback = (_ pixelBuffer: CVPixelBuffer, _ generation: UInt64, _ captureMs: Double?) -> Void
+    private var callback: Callback?
 
-    func get() -> ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)? {
+    func get() -> Callback? {
         lock.lock(); defer { lock.unlock() }
         return callback
     }
 
-    func set(_ callback: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)?) {
+    func set(_ callback: Callback?) {
         lock.lock(); defer { lock.unlock() }
         self.callback = callback
     }
@@ -693,6 +766,26 @@ final class AudioPreferenceBox: @unchecked Sendable {
     }
 }
 
+/// The TXT `id`s of the Macs the receiver's Bonjour browser
+/// (`_opendisplay-mac-pair._tcp`, peer-to-peer included) shows right now.
+/// Written from the browser's handler on `queue`, read by the pipeline actor
+/// when it decides whether a knock waits for the local route
+/// (`LocalFirstKnockPolicy`). Discovery metadata only: it decides the order
+/// routes are tried in, never trust. Same `NSLock` idiom as the boxes above.
+final class LocalMacVisibility: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    func update(_ newIDs: Set<String>) {
+        lock.lock(); ids = newIDs; lock.unlock()
+    }
+
+    func isVisible(peerID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return LocalFirstKnockPolicy.isVisibleLocally(peerID: peerID, discoveredIDs: ids)
+    }
+}
+
 /// Lock-protected box holding the lazily-constructed `pipeline` actor
 /// reference, installed once `pipeline`'s own `lazy var` initializer runs.
 /// Exists solely so `makePipelineHostEffects()`'s `ensureTLSListening`
@@ -749,6 +842,18 @@ final class StreamReceiverSelfBox: @unchecked Sendable {
     }
 }
 
+final class TrackpadCursorPresentation: ObservableObject {
+    @Published var location: CGPoint?
+
+    init(location: CGPoint? = nil) { self.location = location }
+}
+
+/// Where the Mac draws its own full-size cursor (normalized picture), published only while
+/// the Trackpad's pointer marks show, so those marks follow it from pane to pane.
+final class CursorEchoPresentation: ObservableObject {
+    @Published var echo: CGPoint?
+}
+
 final class StreamReceiver: ObservableObject {
 
     @MainActor @Published var status = "Starting…"
@@ -771,11 +876,31 @@ final class StreamReceiver: ObservableObject {
     /// frame) arrives.
     @MainActor @Published private(set) var activeStreamCodec: StreamCodec = .h264
     @MainActor @Published var connected = false
+    /// The route the established connection is on (Settings' Active Connection), from its live
+    /// path: AWDL, LAN, USB, Remote, or Thunderbolt for a verified Mac-to-Mac Thunderbolt link.
+    /// Nil while there is no connection or its path is not known yet; cleared with the
+    /// connection, so it never describes an earlier one. Display only.
+    @MainActor @Published private(set) var connectionPath: ConnectionPathDescription?
+
+    @MainActor func applyConnectionPath(_ path: ConnectionPathDescription?) {
+        if connectionPath != path { connectionPath = path }
+    }
     /// The paired Mac of the current session (nil when not connected).
     @MainActor var connectedMacPeerID: String? { connected ? reconnectContext.current().authenticatedPeerIDHint : nil }
     @MainActor @Published var videoSize = CGSize.zero   // for touch coordinate mapping
     @MainActor @Published private(set) var displayState = DisplayState.running
     @MainActor @Published private(set) var videoEnabled = true
+    @MainActor @Published private(set) var trackpadDisplayGeometry: [TrackpadDisplayGeometry] = []
+    @MainActor let trackpadCursor = TrackpadCursorPresentation()
+    @MainActor let cursorEcho = CursorEchoPresentation()
+    @MainActor private var trackpadLayoutSupported = false
+    @MainActor private var trackpadLayoutWatching = false
+    @MainActor private var trackpadLayoutInWindow = false
+    @MainActor private var trackpadLayoutControlGranted = false
+    @MainActor var canBrowseTrackpadStagePeek: Bool {
+        connected && !videoEnabled && macLock == nil && trackpadLayoutControlGranted
+            && session.allowsLiveInput && remoteInputMayLeave()
+    }
     /// Queue-confined copy used to distinguish an idempotent state push from
     /// an actual off/on transition that must retire decoder state.
     private var receivedVideoEnabled = true
@@ -797,6 +922,13 @@ final class StreamReceiver: ObservableObject {
     /// isn't active. While it's false, only releases leave this device (see
     /// `RemoteInputTransmission`). The Mac Receiver never closes it.
     @MainActor private(set) var localInputSurfaceOpen = true
+    /// Whether the app is active right now, as the system itself reports it
+    /// (iOS: `UIApplication.applicationState`, which UIKit changes before it
+    /// tells SwiftUI). `localInputSurfaceOpen` follows `scenePhase` through
+    /// an `onChange` after a render, so a delayed step whose pause ended in
+    /// that gap still found the surface open. The ticket reads this at the
+    /// moment each later step would leave. The Mac Receiver keeps the default.
+    @MainActor var applicationIsActive: @MainActor () -> Bool = { true }
     @MainActor @Published private(set) var confirmedDisplayMode: ReceiverDisplayMode?
     @MainActor @Published private(set) var pendingDisplayMode: ReceiverDisplayMode?
     @MainActor @Published private(set) var displayModeConfirmationGeneration = 0
@@ -808,9 +940,17 @@ final class StreamReceiver: ObservableObject {
     /// mode-switch path. Cleared on any disconnect (`setConnected`) or once
     /// the user acts on it.
     @MainActor @Published private(set) var mirrorUnavailable = false
+    /// The user chose Wait on the Mirror-unavailable offer (#255): the session
+    /// stays, and the Mac keeps watching for its display, resuming Mirror on
+    /// its own. Cleared by any confirmed mode, accepting Extend, or the end of
+    /// the connection. Only changes what the connection headline says.
+    @MainActor @Published private(set) var awaitingMirrorDisplay = false
     /// The Mac's screen is locked or switched to another user (`macLockState`): the receiver shows
     /// only its locked screen, over everything. Nil: not said (an older Mac, or unlocked).
     @MainActor @Published private(set) var macLock: MacLockNotice?
+    /// The Mac's displays are asleep (`macDisplaySleep`, #255): the session is up but there is no
+    /// picture to send. False when not said (an older Mac) and after any disconnect.
+    @MainActor @Published private(set) var macDisplayAsleep = false
     /// A frame that arrived after the last video reset (lock, video off/on, codec change) has been
     /// handed to presentation. The Mac's lock screen (6.19) shows only once this is true, so no
     /// picture from before the reset (the pre-lock desktop) can show, whichever renderer is on.
@@ -845,6 +985,9 @@ final class StreamReceiver: ObservableObject {
     /// `pv` 14) — same request/confirm bookkeeping as `confirmedDisplayMode`.
     @MainActor @Published private(set) var confirmedExtendShape: ExtendDisplayShapePreference?
     @MainActor @Published private(set) var pendingExtendShape: ExtendDisplayShapePreference?
+    /// Whether the last `extendShapeState` carried `desktopSize` — i.e. this
+    /// Mac supports Desktop Size. Gates the Desktop Size picker.
+    @MainActor @Published private(set) var macReportsDesktopSize = false
     @MainActor private var extendShapeRequestState = ExtendShapeRequestState()
     // Receiver-enforced max FPS (PART 2/3/4) — same request/confirm shape as
     // Extend shape above. `maxFPSState` (`lastMaxFPSState`) additionally
@@ -893,7 +1036,9 @@ final class StreamReceiver: ObservableObject {
     /// re-deriving it from `connected` alone, which used to miss states
     /// like reconnecting/paused.
     @MainActor var canonicalPhaseTitle: String {
-        session.interruption?.title ?? (session.phase == .connected ? String(localized: "Connected") : String(localized: "Waiting for a Mac…"))
+        session.interruption?.title ?? (session.phase == .connected
+            ? (awaitingMirrorDisplay ? String(localized: "Waiting for the Mac's display…") : String(localized: "Connected"))
+            : String(localized: "Waiting for a Mac…"))
     }
     /// Auto-Reconnect preference (Settings/Home toggle) — this receiver's own
     /// local setting, independent of the paired Mac's and not synced with
@@ -952,6 +1097,8 @@ final class StreamReceiver: ObservableObject {
     /// `exactModifiers` posts with only its own modifiers, so the arrow
     /// keypad's ⇧ ⌥ ⌘ never mix with the tray's latch (PROTOCOL.md `keyboard`).
     @MainActor @Published private(set) var macSupportsExactKeyModifiers = false
+    @MainActor @Published private(set) var macSupportsScrollAtCursor = false
+    @MainActor private var macSupportsPreservingCaptureMode = false
 
     @MainActor
     func noteWorkspaceEvent(_ event: WorkspaceEvent) {
@@ -960,10 +1107,14 @@ final class StreamReceiver: ObservableObject {
             macOffersWindows = features.contains(WindowWorkspaceWire.welcomeFeature)
             macSupportsTextCaret = features.contains(TextCaretWire.welcomeFeature)
             macSupportsExactKeyModifiers = features.contains(ExactKeyModifiersWire.welcomeFeature)
+            macSupportsScrollAtCursor = features.contains(WireMessage.scrollAtCursor)
+            macSupportsPreservingCaptureMode = features.contains(WireMessage.preserveCaptureMode)
         case .mode(let window): windowModeActive = window
         case .disconnected:
             macOffersWindows = false; windowModeActive = false; macSupportsTextCaret = false
             macSupportsExactKeyModifiers = false
+            macSupportsScrollAtCursor = false
+            macSupportsPreservingCaptureMode = false
         default: break
         }
     }
@@ -1338,6 +1489,10 @@ final class StreamReceiver: ObservableObject {
     /// storage here does not add or remove that race. `photonWindow` is
     /// exclusively `queue`-confined on every side (append/snapshot/reset).
     private let presentationTiming = ReceiverPresentationTimingState()
+    /// Opt-in streaming diagnostics for this session (#123,
+    /// `StreamDiagnosticsRecorder`). Measurement only; thread-safe; every
+    /// hook does nothing but a flag read while diagnostics are off.
+    let diagnostics: StreamDiagnosticsRecorder
     private var lastRttMs = 0.0
     private var e2eWindow: [Double] = []        // capture→display, ms
     private var encodeWindow: [Double] = []     // capture→socket on the Mac, ms
@@ -1390,6 +1545,11 @@ final class StreamReceiver: ObservableObject {
     /// that pane's rotation; nil in Mirror/Extend, where the sprite's own `normSize` applies.
     var onCursorPaneSize: ((CursorPaneSize?) -> Void)?
     private(set) var cursorPaneSize: CursorPaneSize?
+    /// Where the Mac cursor is while it is on another display (normalized to this one, so
+    /// outside 0...1) or, in Window mode, over no pane (with the active pane), for an
+    /// off-screen locator; nil otherwise. Never drawn as the cursor.
+    var onCursorOffDisplay: ((CursorLocatorTarget?) -> Void)?
+    @MainActor private(set) var cursorOffDisplay: CursorLocatorTarget?
     var onDisplayStateChange: ((DisplayState) -> Void)?
     // The video view attaches only once frames are on screen — usually AFTER
     // the connect-time sprite already arrived (the sender re-sends it only
@@ -1415,7 +1575,7 @@ final class StreamReceiver: ObservableObject {
     /// live value from without capturing `self`. This computed property is
     /// the entire compatibility surface: external callers (`onDecodedFrame
     /// = ...` / `= nil` in `iOS/OpenSidecarPhoneApp.swift`) are unchanged.
-    var onDecodedFrame: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)? {
+    var onDecodedFrame: ReceiverDecodedFrameSink.Callback? {
         get { decodedFrameSink.get() }
         set { decodedFrameSink.set(newValue) }
     }
@@ -1433,7 +1593,7 @@ final class StreamReceiver: ObservableObject {
 
     /// Called by the renderer's presented handler: maps the CACurrentMediaTime-
     /// based glass timestamp into wall-clock ms and computes true photon e2e.
-    func recordPresented(presentedTime: CFTimeInterval, captureMs: Double?) {
+    func recordPresented(presentedTime: CFTimeInterval, generation: UInt64, captureMs: Double?) {
         guard let captureMs, presentedTime > 0 else { return }
         let presentedWallMs = nowMs - (CACurrentMediaTime() - presentedTime) * 1000
         // Captured once, locally, for the same reason as `uiSink`/`pipeline`
@@ -1443,11 +1603,21 @@ final class StreamReceiver: ObservableObject {
         // `StreamReceiver`). `clockOffsetMs` is still read only when this
         // block actually executes on `queue`, not here at call time.
         let presentationTiming = self.presentationTiming
+        let diagnostics = self.diagnostics
+        let selfBox = self.selfBox
         queue.async {
+            // A drawable may complete after resync or reconnection. Its timestamp
+            // belongs to the frame's original generation and clock mapping.
+            guard selfBox.currentOnQueue()?.presentationGeneration == generation else { return }
+            let diagnosticsOn = diagnostics.isEnabled
+            let diagnosticsNow = diagnosticsOn ? StreamDiagnosticsClock.nowMs() : 0
+            // Observed presentation: the experimental Metal path's presented handler only.
+            if diagnosticsOn { diagnostics.increment(.observedPresentations, at: diagnosticsNow) }
             guard let offset = presentationTiming.clockOffsetMs else { return }
             let photon = (presentedWallMs + offset) - captureMs
             if photon > -50, photon < 5000 {
                 presentationTiming.appendPhoton(max(photon, 0))
+                if diagnosticsOn { diagnostics.recordDuration(.observedSubmitToGlass, ms: photon, at: diagnosticsNow) }
             }
         }
     }
@@ -1476,6 +1646,8 @@ final class StreamReceiver: ObservableObject {
         set { advertisementState.setServiceName(newValue) }
     }
     private let advertisementState = ReceiverAdvertisementState(serviceName: "MeowDisplay")
+    /// See `LocalMacVisibility`: which paired Macs the local network shows now.
+    private let localMacVisibility = LocalMacVisibility()
     private let pipelineBox = ReceiverPipelineActorBox()
     private let selfBox = StreamReceiverSelfBox()
 
@@ -1642,6 +1814,7 @@ final class StreamReceiver: ObservableObject {
     init(displayLayer: AVSampleBufferDisplayLayer, deviceKind: String,
          fallbackServiceName: String,
          maxEncodeWide: Int? = nil, maxEncodeHigh: Int? = nil, maxFPS: Int? = nil,
+         diagnostics: StreamDiagnosticsRecorder = StreamDiagnosticsRecorder(side: .receiver),
          isPeerPinned: @escaping @Sendable (String) -> Bool = { TrustStore.receiverRole.hasPin(peerID: $0) }) {
         self.displayLayer = displayLayer
         self.deviceKind = deviceKind
@@ -1649,6 +1822,7 @@ final class StreamReceiver: ObservableObject {
         self.maxEncodeWide = maxEncodeWide
         self.maxEncodeHigh = maxEncodeHigh
         self.maxFPS = maxFPS
+        self.diagnostics = diagnostics
         self.isPeerPinned = isPeerPinned
         // Seed the box with the real initial preference — `didSet` above
         // only fires on a subsequent change, never for this stored
@@ -1678,6 +1852,10 @@ final class StreamReceiver: ObservableObject {
             DispatchQueue.main.async { uiSink.publishPortFailures(failures) }
         }
         uiSink.target = self
+        let transportState = self.transportState
+        transportState.setObserver { [weak transportState] in
+            DispatchQueue.main.async { uiSink.publishConnectionPath(transportState?.pathDescription()) }
+        }
         pairingPrompt.ownerAuthenticator = LocalOwnerAuthenticator()
         pairingPrompt.trustPinLookup = { TrustStore.receiverRole.pin(peerID: $0) }
         pairingObservation = pairingPrompt.objectWillChange.sink { [weak self] _ in
@@ -2571,8 +2749,13 @@ final class StreamReceiver: ObservableObject {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(
             type: "_opendisplay-mac-pair._tcp", domain: nil), using: parameters)
         let uiSink = uiSink
+        let localMacVisibility = localMacVisibility
         browser.browseResultsChangedHandler = { results, _ in
             let discovered = Array(results)
+            localMacVisibility.update(Set(discovered.compactMap { result -> String? in
+                if case .bonjour(let txt) = result.metadata { return txt["id"] }
+                return nil
+            }))
             DispatchQueue.main.async {
                 uiSink.publishDiscoveredMacs(discovered)
                 #if DEBUG
@@ -2634,6 +2817,7 @@ final class StreamReceiver: ObservableObject {
         DispatchQueue.main.async {
             uiSink.publishCursorReset()
             uiSink.publishTextCaret(nil)
+            uiSink.publishTrackpadLayoutSupport(false)
         }
     }
 
@@ -2659,6 +2843,7 @@ final class StreamReceiver: ObservableObject {
     ) {
         reconnectContext.update { $0.manualConnectPeerID = nil }
         syncState.recordDataReceived(Date())
+        transportState.begin(ObjectIdentifier(conn))
         if let path = conn.currentPath {
             updateTransport(for: conn, path: path, transportState: transportState)
         }
@@ -2705,6 +2890,10 @@ final class StreamReceiver: ObservableObject {
         Self.updateTransport(for: conn, path: path, transportState: transportState)
     }
 
+    /// Decides "Thunderbolt" wording for the live path (Thunderbolt IP
+    /// lookup on macOS; never on iOS). Stateless, so one shared instance.
+    private static let hostToHostCableInterfaces: HostToHostCableInterfaceChecking = HostToHostCableInterfaces.current
+
     /// Static so `onPathUpdate`'s host-effect closure can call it with a
     /// directly-captured `transportState` instead of `self` — this is the
     /// only state the original instance method touched (see the call-site
@@ -2717,9 +2906,19 @@ final class StreamReceiver: ObservableObject {
             isUSB: path.usesInterfaceType(.loopback) || isLoopbackPeer,
             interfaceNames: path.availableInterfaces.map(\.name),
             remoteEndpointDescription: peer)
-        transportState.set(route.rawValue)
+        // The far end of a receiver's session is always a Mac sender. Only
+        // the macOS receiver can find a Thunderbolt link; elsewhere the
+        // check answers no and the wording is the route.
+        let description = ConnectionPathDescription(
+            route: route,
+            evidence: ConnectionPathEvidence(path: path, fallbackEndpoint: conn.endpoint, peerIsMac: true),
+            cableInterfaces: hostToHostCableInterfaces)
+        transportState.set(description, for: ObjectIdentifier(conn))
+        transportState.setPathCost(expensive: path.isExpensive, constrained: path.isConstrained)
+        ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
+            NetworkCost.PathFlags(path: path), reachability: route == .remote ? .remote : .local))
         let names = path.availableInterfaces.map(\.name).joined(separator: ",")
-        Log.info("connection path from \(peer): \(names) route=\(route.rawValue)")
+        Log.info("connection path from \(peer): \(names) route=\(route.rawValue) label=\(description.label)")
     }
 
     /// Same same-source SPKI re-encode `TrustStore`/`TLSConfigurator` use
@@ -2795,7 +2994,11 @@ final class StreamReceiver: ObservableObject {
                 presentationTiming.clockOffsetMs = best.offset
             }
             lastRttMs = rtt
+            ReceiverAdaptiveState.shared.noteRTT(rtt)
+            if diagnostics.isEnabled { diagnostics.recordRTT(rtt, at: StreamDiagnosticsClock.nowMs()) }
         case "ping":
+            // Adaptive (#123): `adaptive: 1` asks for 2 s `stats` with telemetry.
+            ReceiverAdaptiveState.shared.observeMacPing(obj, now: StreamDiagnosticsClock.nowSeconds())
             // The Mac piggybacks its send-side health on liveness pings.
             if let enc = obj["encDrops"] as? Int {
                 macEncDrops = enc
@@ -2810,6 +3013,9 @@ final class StreamReceiver: ObservableObject {
             macInputP50 = obj["inp50"] as? Double ?? macInputP50
             macInputP95 = obj["inp95"] as? Double ?? macInputP95
             macCapFps = obj["capFps"] as? Int ?? macCapFps
+            if let peer = StreamDiagnosticsPeerSummary.fromWire(obj[StreamDiagnosticsPeerSummary.wireKey], side: .sender) {
+                diagnostics.updatePeer(peer)
+            }
         case "cursor":
             applyCursor(obj)
         case WireMessage.textCaret:
@@ -2865,7 +3071,12 @@ final class StreamReceiver: ObservableObject {
             DispatchQueue.main.async { uiSink.publishMirrorDisplayState(update) }
         case WireMessage.extendShapeState:
             guard let preference = ExtendDisplayShapePreference(message: obj) else { return }
-            DispatchQueue.main.async { uiSink.publishConfirmedExtendShape(preference) }
+            // Presence of `desktopSize` is how a Mac advertises Desktop Size
+            // support (PROTOCOL.md 6.7); an older Mac omits it.
+            let reportsDesktopSize = ExtendDisplayShapePreference.desktopSize(inMessage: obj) != nil
+            DispatchQueue.main.async {
+                uiSink.publishConfirmedExtendShape(preference, reportsDesktopSize: reportsDesktopSize)
+            }
         case WireMessage.streamingProfileState:
             guard let update = StreamingProfileStateUpdate(message: obj) else { return }
             DispatchQueue.main.async { uiSink.publishStreamingProfile(update) }
@@ -2882,7 +3093,12 @@ final class StreamReceiver: ObservableObject {
             // old Mac can't diagnose that itself, so we surface it here.
             let macPV = obj["pv"] as? Int ?? WireProtocol.assumedWhenAbsent
             DispatchQueue.main.async { uiSink.publishMacProtocolVersion(macPV) }
-            let macFeatures = Set((obj["features"] as? [String] ?? []).prefix(16).map { String($0.prefix(32)) })
+            var macFeatures = Set((obj["features"] as? [String] ?? []).prefix(WindowWorkspaceWire.welcomeFeatureLimit).map { String($0.prefix(32)) })
+            if macFeatures.contains(WindowWorkspaceWire.welcomeFeature) {
+                macFeatures.formUnion((obj["workspaceFeatures"] as? [String] ?? []).prefix(8).map { String($0.prefix(32)) })
+            }
+            let supportsTrackpadLayout = macFeatures.contains(TrackpadLayoutWire.welcomeFeature)
+            DispatchQueue.main.async { uiSink.publishTrackpadLayoutSupport(supportsTrackpadLayout) }
             workspaceEvents.emit(.features(macFeatures))
             macTakesRemoteEndpoints = macFeatures.contains(RemoteEndpointsWire.welcomeFeature)
             sendRemoteEndpointsIfSupported()
@@ -2982,6 +3198,11 @@ final class StreamReceiver: ObservableObject {
                 target = nil
             }
             DispatchQueue.main.async { uiSink.publishSmartTouchProbeResult(id: id, target: target) }
+        case MacDisplaySleepWire.type:
+            guard let asleep = MacDisplaySleepWire.asleep(from: obj) else { return }
+            // The last picture goes now: a sleeping Mac must not leave a frozen frame behind.
+            if asleep { resetDecoderForVideoStateChange() }
+            DispatchQueue.main.async { uiSink.publishMacDisplayAsleep(asleep) }
         case MacLockWire.type:
             guard let notice = MacLockNotice(message: obj) else { return }
             // The last picture goes now, not when video-off follows. While this device shows the
@@ -3008,6 +3229,11 @@ final class StreamReceiver: ObservableObject {
                 resetDecoderForVideoStateChange()
             }
             DispatchQueue.main.async { uiSink.publishVideoState(width: update.width, height: update.height, enabled: update.enabled) }
+        case TrackpadLayoutWire.state:
+            let inWindow = obj[WorkspaceTrackpadWire.inputKey] as? Bool == true
+            guard (!receivedVideoEnabled || inWindow), sessionAdmission.admitted else { return }
+            let sample = TrackpadLayoutWire.Sample.parse(obj) ?? .init(displays: [], cursor: nil, inWindow: inWindow)
+            DispatchQueue.main.async { uiSink.publishTrackpadLayout(sample) }
         case WireMessage.audioState:
             guard let update = AudioStateUpdate(message: obj) else { return }
             if !update.enabled { resetAudioPlayback() }
@@ -3069,8 +3295,16 @@ final class StreamReceiver: ObservableObject {
         #if DEBUG
         logCursorPositionTraceIfDue(x: x, y: y, visible: visible)
         #endif
+        let offDisplay = CursorOffDisplayReport.target(visible: visible, why: obj["why"] as? String,
+                                                       x: obj["x"] as? Double, y: obj["y"] as? Double,
+                                                       px: obj["px"] as? Double, py: obj["py"] as? Double,
+                                                       pw: obj["pw"] as? Double, ph: obj["ph"] as? Double,
+                                                       rx: obj["rx"] as? Double, ry: obj["ry"] as? Double)
         let uiSink = self.uiSink
-        DispatchQueue.main.async { uiSink.publishCursorPosition(x: x, y: y, visible: visible) }
+        DispatchQueue.main.async {
+            uiSink.publishCursorPosition(x: x, y: y, visible: visible)
+            uiSink.publishCursorOffDisplay(offDisplay)
+        }
     }
 
     /// The Mac's focused text caret (PROTOCOL.md 6.11). Malformed frames and
@@ -3108,6 +3342,9 @@ final class StreamReceiver: ObservableObject {
         presenter.enqueueFlushAndRemoveImage()
         videoDecoder.enqueueReset()
         presentationTiming.resetPhotonWindow()
+        // A new session: diagnostics start over too.
+        diagnostics.reset()
+        ReceiverAdaptiveState.shared.resetSession()
         // A new connection is a new generation (RECONNECT — never play
         // stale audio, and never present a video frame delayed by a
         // negative offset from the superseded connection). Shadow bump
@@ -3235,6 +3472,11 @@ final class StreamReceiver: ObservableObject {
         // only while this receiver's QUIC listener is bound; a sender treats
         // absence as TCP-only and never infers QUIC from `pv`.
         hello.merge(QUICPeerCapability.advertisedFields(quicAvailable: helloState.isQUICAvailable())) { $1 }
+        // Additive (#123, PROTOCOL.md 6.20): effective refresh + telemetry
+        // flag, cost hint and "Use less data". Old Macs ignore them.
+        let adaptiveFields = ReceiverAdaptiveState.shared.helloFields
+        hello.merge(adaptiveFields.wireFields) { $1 }
+        ReceiverAdaptiveState.shared.noteHelloSent(adaptiveFields, now: StreamDiagnosticsClock.nowSeconds())
         // Additive: the addresses this receiver can be reached on, so the
         // sender can probe for a better (cabled) path and migrate a WiFi
         // session onto it — mDNS resolution under an interface-restricted
@@ -3262,9 +3504,9 @@ final class StreamReceiver: ObservableObject {
     /// peer-to-peer interfaces (awdl/llw/utun) never carry this traffic and
     /// are skipped.
     private static func reachableAddresses() -> [String] {
-        var result: [String] = []
+        var candidates: [CableCandidateSelection.AdvertisedAddress] = []
         var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return result }
+        guard getifaddrs(&list) == 0, let first = list else { return [] }
         defer { freeifaddrs(list) }
         for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let ifa = ptr.pointee
@@ -3291,10 +3533,11 @@ final class StreamReceiver: ObservableObject {
             // getnameinfo appends %scope to link-local IPv6 — strip it, the
             // receiver-side zone id is meaningless to the sender.
             if let percent = addr.firstIndex(of: "%") { addr = String(addr[..<percent]) }
-            if !result.contains(addr) { result.append(addr) }
-            if result.count >= 12 { break }
+            candidates.append(.init(interface: name, address: addr))
         }
-        return result
+        // Deduplicated and capped at 12 there: unchanged under the cap; over
+        // it a cable's addresses are not the ones dropped.
+        return CableCandidateSelection.advertisedAddresses(candidates)
     }
 
     /// Touch events: x/y normalized [0,1] in video space, origin top-left.
@@ -3309,9 +3552,18 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// Two-finger scroll: dx/dy in video pixels (natural-scrolling sign).
-    @MainActor func sendScroll(dx: Double, dy: Double) {
+    @MainActor func sendScroll(dx: Double, dy: Double, trackpad: Bool = false, confined: Bool = false,
+                               atCurrentCursor: Bool = false, workspaceTrackpad: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
-        sendUIControl(["type": "scroll", "dx": dx, "dy": dy])
+        guard !atCurrentCursor || macSupportsScrollAtCursor else { return }
+        var message: [String: Any] = ["type": "scroll", "dx": dx, "dy": dy]
+        if atCurrentCursor { message[WireMessage.scrollAtCursor] = true }
+        if workspaceTrackpad { message[WorkspaceTrackpadWire.inputKey] = true }
+        if trackpad {
+            message["trackpadPoints"] = true
+            message["confined"] = confined
+        }
+        sendUIControl(message)
     }
 
     /// Send a semantic gesture without changing the meaning of touch/scroll input.
@@ -3331,19 +3583,45 @@ final class StreamReceiver: ObservableObject {
         sendTaggedInput(["type": "pointer", "action": "move", "x": x, "y": y])
     }
 
-    /// Relative cursor move: `dx`/`dy` in video pixels (same convention as
-    /// `scroll`), no button implied.
-    @MainActor func sendPointerMoveRelative(dx: Double, dy: Double) {
+    /// Relative movement in video pixels, or Quartz points on a Trackpad peer.
+    /// `autoPan`: this receiver's own relative pointer (Trackpad mode or Direct Touch's precision
+    /// move), which a Window-mode pane's view may follow (`WorkspaceAutoPanWire.pointerKey`).
+    @MainActor func sendPointerMoveRelative(dx: Double, dy: Double, trackpad: Bool = false, confined: Bool = false,
+                                                  workspaceTrackpad: Bool = false, autoPan: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
-        sendTaggedInput(["type": "pointer", "action": "moveRelative", "dx": dx, "dy": dy])
+        sendTaggedInput(Self.pointerMoveRelativeMessage(dx: dx, dy: dy, trackpad: trackpad, confined: confined,
+                                                        workspaceTrackpad: workspaceTrackpad, autoPan: autoPan))
+    }
+
+    nonisolated static func pointerMoveRelativeMessage(dx: Double, dy: Double, trackpad: Bool, confined: Bool,
+                                                       workspaceTrackpad: Bool, autoPan: Bool) -> [String: Any] {
+        var message: [String: Any] = ["type": "pointer", "action": "moveRelative", "dx": dx, "dy": dy]
+        if trackpad {
+            message["trackpadPoints"] = true
+            message["confined"] = confined
+            if workspaceTrackpad { message[WorkspaceTrackpadWire.inputKey] = true }
+        }
+        if autoPan { message[WorkspaceAutoPanWire.pointerKey] = true }
+        return message
     }
 
     /// Presses `button` down at the Mac's current cursor position with the
     /// given click count (1 = single, 2 = double, 3 = triple — mirrors
     /// `NSEvent.clickCount`/`CGEventClickState`).
-    @MainActor func sendPointerDown(button: PointerButton, clickCount: Int) {
+    @MainActor func sendPointerDown(button: PointerButton, clickCount: Int, trackpad: Bool = false,
+                                    confined: Bool = false, workspacePoint: CGPoint? = nil,
+                                    workspaceTrackpad: Bool = false) {
         guard displayState == .running, remoteInputMayLeave() else { return }
-        sendTaggedInput(["type": "pointer", "action": "down", "button": button.wireValue, "clickCount": clickCount])
+        var message: [String: Any] = ["type": "pointer", "action": "down", "button": button.wireValue, "clickCount": clickCount]
+        if trackpad {
+            message["trackpadPoints"] = true
+            message["confined"] = confined
+            if workspaceTrackpad { message[WorkspaceTrackpadWire.inputKey] = true }
+        } else if let workspacePoint {
+            message["x"] = workspacePoint.x
+            message["y"] = workspacePoint.y
+        }
+        sendTaggedInput(message)
     }
 
     /// Releases `button`. Every `down` a receiver sends MUST be followed by
@@ -3397,7 +3675,18 @@ final class StreamReceiver: ObservableObject {
 
     /// `keyboard`, `touch` and `pointer` messages. Tagging happens in `sendUIControl`, for every
     /// input family alike (`LockScreenInputTagState`).
+    #if DEBUG && os(iOS)
+    @MainActor var onFixturePointerButton: ((String) -> Void)?
+    #endif
+
     @MainActor private func sendTaggedInput(_ message: [String: Any]) {
+        #if DEBUG && os(iOS)
+        if let onFixturePointerButton, message["type"] as? String == "pointer",
+           let action = message["action"] as? String, let button = message["button"] as? String,
+           let count = message["clickCount"] as? Int {
+            onFixturePointerButton("\(action) \(button) \(count)")
+        }
+        #endif
         sendUIControl(message)
     }
 
@@ -3495,10 +3784,17 @@ final class StreamReceiver: ObservableObject {
         if !open { releaseLocalInput() }
     }
 
+    /// The surface as a delayed step sees it: open, and the app still active
+    /// (`applicationIsActive`), so a step due while the app is resigning
+    /// active stops even before SwiftUI closes the surface.
+    @MainActor var inputSurfaceUsable: Bool {
+        localInputSurfaceOpen && applicationIsActive()
+    }
+
     /// The ticket a delayed remote action must still hold before each later
     /// step goes out. It's nil while input can't leave this device.
     @MainActor var remoteInputTicket: RemoteInputTicket? {
-        RemoteInputTicket.current(surfaceOpen: localInputSurfaceOpen,
+        RemoteInputTicket.current(surfaceOpen: inputSurfaceUsable,
                                   displayRunning: displayState == .running,
                                   sessionLive: session.allowsLiveInput,
                                   controlGeneration: controlResetGeneration,
@@ -3531,9 +3827,46 @@ final class StreamReceiver: ObservableObject {
         sendUIControl(LockScreenWire.request(show: show))
     }
 
-    @MainActor func requestVideoEnabled(_ enabled: Bool) {
+    @MainActor func requestVideoEnabled(_ enabled: Bool, preserveCaptureMode: Bool = false,
+                                        resumeWindow: Bool = false) {
         guard connected, macSupportsVideoControl else { return }
-        sendUIControl(["type": WireMessage.videoRequest, "enabled": enabled])
+        var request: [String: Any] = ["type": WireMessage.videoRequest, "enabled": enabled]
+        if !enabled && preserveCaptureMode && macSupportsPreservingCaptureMode {
+            request[WireMessage.preserveCaptureMode] = true
+        }
+        if enabled && resumeWindow { request[WorkspaceTrackpadWire.resumeWindowKey] = true }
+        sendUIControl(request)
+    }
+
+    @MainActor func requestTrackpadLayout(inWindow: Bool = false) {
+        guard trackpadLayoutSupported, connected, (!videoEnabled || inWindow && windowModeActive), macLock == nil,
+              trackpadLayoutControlGranted, session.allowsLiveInput, remoteInputMayLeave() else { return }
+        trackpadLayoutWatching = true
+        trackpadLayoutInWindow = inWindow
+        sendUIControl(["type": TrackpadLayoutWire.watch, "on": true, WorkspaceTrackpadWire.inputKey: inWindow])
+    }
+
+    @MainActor func stopTrackpadLayout() {
+        if connected, trackpadLayoutWatching {
+            sendUIControl(["type": TrackpadLayoutWire.watch, "on": false])
+        }
+        // Window mode: the panes' pointer marks keep the cursor's last place, and the display
+        // geometry that places it, when the Trackpad goes idle, instead of vanishing. A
+        // disconnect or a revoked control clears both (`clearTrackpadLayout`).
+        let keep = connected && windowModeActive && trackpadLayoutControlGranted
+        let kept = keep ? (trackpadCursor.location, trackpadDisplayGeometry) : nil
+        clearTrackpadLayout()
+        if let kept, let location = kept.0 {
+            trackpadCursor.location = location
+            trackpadDisplayGeometry = kept.1
+        }
+    }
+
+    @MainActor private func clearTrackpadLayout() {
+        trackpadLayoutWatching = false
+        trackpadLayoutInWindow = false
+        if !trackpadDisplayGeometry.isEmpty { trackpadDisplayGeometry = [] }
+        if trackpadCursor.location != nil { trackpadCursor.location = nil }
     }
 
     /// Requests a Mac-side streaming profile over the existing authenticated
@@ -3639,7 +3972,7 @@ final class StreamReceiver: ObservableObject {
         guard connected,
               macProtocolVersion >= WireProtocol.displayModeWireVersion,
               videoEnabled || mode == .mirror,
-              displayModeRequestState.request(mode) else { return false }
+              displayModeRequestState.request(mode, leavingWindow: windowModeActive) else { return false }
         pendingDisplayMode = displayModeRequestState.pendingMode
         controlResetGeneration &+= 1
         sendCancelActiveInput()
@@ -3675,7 +4008,19 @@ final class StreamReceiver: ObservableObject {
     @MainActor
     func acceptMirrorUnavailableOffer() {
         mirrorUnavailable = false
+        awaitingMirrorDisplay = false
         requestDisplayMode(.extend)
+    }
+
+    /// "Wait" from the Mirror-unavailable offer (#255): keep this session.
+    /// The Mac goes on watching for a usable display and starts Mirror by
+    /// itself when one is stably back (`offerExtendOrFailMirror`); nothing
+    /// goes on the wire. If none comes back in the Mac's bounded wait, the
+    /// Mac ends the attempt as before.
+    @MainActor
+    func waitForMirrorDisplay() {
+        mirrorUnavailable = false
+        awaitingMirrorDisplay = true
     }
 
     /// "Cancel" from the Mirror-unavailable offer: deliberately end this
@@ -3733,6 +4078,7 @@ final class StreamReceiver: ObservableObject {
         // longer reach a "Use Extend" button that isn't there anymore.
         mirrorUnavailable = false
         mirrorRejectedWhileExtending = false
+        awaitingMirrorDisplay = false
     }
 
     /// Requests an Extend display shape change without predicting its
@@ -3771,7 +4117,8 @@ final class StreamReceiver: ObservableObject {
     }
 
     @MainActor
-    func applyConfirmedExtendShape(_ preference: ExtendDisplayShapePreference) {
+    func applyConfirmedExtendShape(_ preference: ExtendDisplayShapePreference, reportsDesktopSize: Bool) {
+        macReportsDesktopSize = reportsDesktopSize
         _ = extendShapeRequestState.confirm(preference)
         confirmedExtendShape = extendShapeRequestState.confirmed
         pendingExtendShape = extendShapeRequestState.pending
@@ -3901,6 +4248,13 @@ final class StreamReceiver: ObservableObject {
     @discardableResult
     func sendWorkspace(_ message: [String: Any]) -> Bool {
         guard connected else { return false }
+        if message[TrackpadStagePeekWire.tokenKey] != nil {
+            guard canBrowseTrackpadStagePeek else { return false }
+        }
+        if message["type"] as? String == WorkspaceExtendedDisplayWire.request {
+            guard videoEnabled, macLock == nil, trackpadLayoutControlGranted,
+                  session.allowsLiveInput, remoteInputMayLeave() else { return false }
+        }
         sendUIControl(message)
         return true
     }
@@ -4125,6 +4479,7 @@ final class StreamReceiver: ObservableObject {
             guard let receiver = selfBox.currentOnQueue() else { return }
             receiver.presentationGeneration &+= 1
             presenter.enqueueAdvanceGeneration()
+            receiver.diagnostics.noteGeneration(receiver.presentationGeneration, at: StreamDiagnosticsClock.nowMs())
             receiver.resetAudioPlayback(keepingFormat: true)
             #if DEBUG
             Log.info("audioTrace: resync — anchor cleared, video generation advanced to \(receiver.presentationGeneration)")
@@ -4523,6 +4878,7 @@ final class StreamReceiver: ObservableObject {
         // and is more precise than counting raw TCP chunks (which could
         // span multiple frames or arrive as a fraction of one).
         bytesThisWindow += CMSampleBufferGetTotalSampleSize(sample)
+        ReceiverAdaptiveState.shared.noteFrame(now: StreamDiagnosticsClock.nowSeconds())
         #if DEBUG
         debugFramesReceivedWindow += 1
         let arrivalNow = Date()
@@ -4615,6 +4971,18 @@ final class StreamReceiver: ObservableObject {
             }
         }
 
+        if diagnostics.isEnabled {
+            var mapped: Double?
+            if let captureMs, let offset = presentationTiming.clockOffsetMs {
+                let e2e = (nowMs + offset) - captureMs
+                if e2e > -50, e2e < 5000 { mapped = e2e }
+            }
+            var wireSpan: Double?
+            if let captureMs, let sendMs { wireSpan = sendMs - captureMs }
+            diagnostics.recordArrival(bytes: CMSampleBufferGetTotalSampleSize(sample), wireSubmitToSendMs: wireSpan,
+                                      mappedSubmitToReceiveMs: mapped, at: StreamDiagnosticsClock.nowMs())
+        }
+
         framesThisWindow += 1
         let elapsed = now.timeIntervalSince(fpsWindowStart)
         if elapsed >= 1.0 {
@@ -4637,6 +5005,7 @@ final class StreamReceiver: ObservableObject {
             stats.rttMs = lastRttMs
             stats.e2eSamples = e2eRing
             stats.transport = transport
+            stats.transportLabel = transportState.label()
             stats.macDrops = macDrops
             stats.macEncDrops = macEncDrops
             stats.macNetDrops = macNetDrops
@@ -4677,28 +5046,10 @@ final class StreamReceiver: ObservableObject {
 
             // Every 5s, report the aggregate to the Mac so its log holds the
             // full pipeline picture for offline analysis.
-            statsReportCounter += 1
-            if statsReportCounter >= 5 {
-                statsReportCounter = 0
-                sendControl([
-                    "type": "stats",
-                    "transport": transport,
-                    "fps": fps,
-                    "mbps": (stats.mbps * 10).rounded() / 10,
-                    "e2e50": stats.e2eP50.rounded(),
-                    "e2e95": stats.e2eP95.rounded(),
-                    "enc50": stats.encodeP50.rounded(),
-                    "rtt": lastRttMs.rounded(),
-                    "stalls": stats.stalls,
-                    "cur": stats.cursorPerSec,
-                    "curLost": stats.cursorLost,
-                    "inp50": macInputP50.rounded(),
-                    "capFps": macCapFps,
-                    "dec50": stats.decodeP50.rounded(),
-                    "ph50": stats.photonP50.rounded(),
-                    "ph95": stats.photonP95.rounded(),
-                    "offsetKnown": presentationTiming.clockOffsetMs != nil,
-                ])
+            // Every 5 windows, or every 2 while the Mac announces adaptive
+            // mode (#123, `AdaptiveTelemetryCadence`).
+            if let statsMessage = endStatsWindow(fps: fps, stats: stats, now: StreamDiagnosticsClock.nowSeconds()) {
+                sendControl(statsMessage)
                 e2eWindow.removeAll(keepingCapacity: true)
                 encodeWindow.removeAll(keepingCapacity: true)
                 videoTelemetry.clearDecodeDurationWindow()
@@ -4708,6 +5059,57 @@ final class StreamReceiver: ObservableObject {
             let uiSink = self.uiSink
             DispatchQueue.main.async { uiSink.publishPerf(fps: fps, perf: stats) }
         }
+    }
+
+    /// `queue` only, from `presentDecodedSample` at the end of each one-second
+    /// FPS window: counts the window and, on the windows that report (every
+    /// 5, or every 2 while the Mac announces adaptive mode), returns the
+    /// `stats` message to send; nil on the others. `now` is
+    /// `StreamDiagnosticsClock.nowSeconds()`.
+    private func endStatsWindow(fps: Int, stats: PerfStats, now adaptiveNow: TimeInterval) -> [String: Any]? {
+        statsReportCounter += 1
+        guard statsReportCounter >= ReceiverAdaptiveState.shared.statsEveryWindows(now: adaptiveNow) else { return nil }
+        statsReportCounter = 0
+        var statsMessage: [String: Any] = [
+            "type": "stats",
+            "transport": transport,
+            "fps": fps,
+            "mbps": (stats.mbps * 10).rounded() / 10,
+            "e2e50": stats.e2eP50.rounded(),
+            "e2e95": stats.e2eP95.rounded(),
+            "enc50": stats.encodeP50.rounded(),
+            "rtt": lastRttMs.rounded(),
+            "stalls": stats.stalls,
+            "cur": stats.cursorPerSec,
+            "curLost": stats.cursorLost,
+            "inp50": macInputP50.rounded(),
+            "capFps": macCapFps,
+            "dec50": stats.decodeP50.rounded(),
+            "ph50": stats.photonP50.rounded(),
+            "ph95": stats.photonP95.rounded(),
+            "offsetKnown": presentationTiming.clockOffsetMs != nil,
+        ]
+        // Diagnostics (#123): optional `diag` summary, only while on.
+        if diagnostics.isEnabled {
+            let route = DiagnosticsRouteClass(label: transport)
+            let cost = transportState.pathCost()
+            let metal = useMetalPath && onDecodedFrame != nil
+            let offsetKnown = presentationTiming.clockOffsetMs != nil
+            diagnostics.updateContext { context in
+                context.route = route
+                context.pathExpensive = cost?.expensive
+                context.pathConstrained = cost?.constrained
+                context.presentationPath = metal ? .metal : .displayLayer
+                context.clockOffsetKnown = offsetKnown
+            }
+            statsMessage[StreamDiagnosticsPeerSummary.wireKey] = StreamDiagnosticsPeerSummary.from(diagnostics.snapshot()).wireFields
+        }
+        // Adaptive (#123): windowed telemetry, only while announced.
+        let decodeDurations = videoTelemetry.snapshotDecodeDurationsMs()
+        statsMessage.merge(ReceiverAdaptiveState.shared.drainTelemetryFields(
+            now: adaptiveNow,
+            decodeP95Ms: decodeDurations.isEmpty ? nil : percentile(decodeDurations, 0.95))) { current, _ in current }
+        return statsMessage
     }
 
     // MARK: - Explicit decode (Metal renderer path) — C4: ReceiverVideoDecoder
@@ -4738,6 +5140,19 @@ final class StreamReceiver: ObservableObject {
             guard now.timeIntervalSince(lastRequest) > minimumInterval else { return false }
             lastRequest = now
             return true
+        }
+
+        /// Like `shouldSend`, but a request that falls inside the window is
+        /// not lost: returns the seconds until the window closes (nil means
+        /// "send now", and the send is recorded). For a request the host
+        /// cannot re-raise later, such as the one-per-generation
+        /// stale-compressed-frame discard.
+        func sendNowOrDelay(now: Date, minimumInterval: TimeInterval) -> TimeInterval? {
+            lock.lock(); defer { lock.unlock() }
+            let elapsed = now.timeIntervalSince(lastRequest)
+            guard elapsed > minimumInterval else { return minimumInterval - elapsed + 0.05 }
+            lastRequest = now
+            return nil
         }
     }
 
@@ -5344,6 +5759,19 @@ final class StreamReceiver: ObservableObject {
         queue.async { selfBox.currentOnQueue()?.handleVideoChannelJSON(data) }
     }
 
+    /// Ends one stats window at `now` on `queue`, as `presentDecodedSample`
+    /// does (`endStatsWindow`), and hands back the `stats` message serialized
+    /// as `sendControl` serializes it, or nil for a window that does not report.
+    func endStatsWindowForTesting(fps: Int, stats: PerfStats, now: TimeInterval,
+                                  _ completion: @escaping @Sendable (Data?) -> Void) {
+        let selfBox = self.selfBox
+        queue.async {
+            guard let receiver = selfBox.currentOnQueue() else { return }
+            let message = receiver.endStatsWindow(fps: fps, stats: stats, now: now)
+            completion(message.flatMap { try? JSONSerialization.data(withJSONObject: $0) })
+        }
+    }
+
     func probeForTesting(_ completion: @escaping @Sendable (ConnectRequestTestProbe) -> Void) {
         let reconnectContext = self.reconnectContext
         let pipeline = self.pipeline
@@ -5591,8 +6019,9 @@ final class StreamReceiver: ObservableObject {
             // Receiver Swift6-B1: `telemetry` (`ReceiverVideoTelemetry`) is a
             // Sendable value captured on its own — no `self`, no queue hop,
             // just the lock-protected append. Per-frame hot path.
-            decodeDurationMs: { ms in
+            decodeDurationMs: { [diagnostics = self.diagnostics] ms in
                 telemetry.recordDecodeDuration(ms)
+                if diagnostics.isEnabled { diagnostics.recordDuration(.decode, ms: ms, at: StreamDiagnosticsClock.nowMs()) }
             },
             requestKeyframe: {
                 queue.async {
@@ -5644,20 +6073,21 @@ final class StreamReceiver: ObservableObject {
                 decodeViaVideoDecoder: { box, generation, captureMs in
                     decoderRef.get()?.enqueueDecode(box, generation: generation, captureMs: captureMs)
                 },
-                decodedFrameReady: { box, captureMs in
+                decodedFrameReady: { box, generation, captureMs in
                     queue.async {
                         #if DEBUG
                         telemetry.incrementDebugDecodedCount()
                         #endif
-                        decodedFrameSink.get()?(box.value, captureMs)
+                        decodedFrameSink.get()?(box.value, generation, captureMs)
                     }
                 },
                 // Receiver Swift6-B1: both effects below now capture only
                 // `telemetry` — a Sendable value, no `self`, no queue hop.
                 // Per-frame (flush) / per-window (debug presented) hot
                 // path.
-                decodeFlushIncurred: {
+                decodeFlushIncurred: { [diagnostics = self.diagnostics] in
                     telemetry.incrementFlushCount()
+                    if diagnostics.isEnabled { diagnostics.increment(.displayLayerFlushes, at: StreamDiagnosticsClock.nowMs()) }
                     // The layer failed and was flushed: it shows nothing until the next
                     // keyframe, and the Mac sends one on its own only every 60 s. Ask now,
                     // through the same 1 s throttle as the decoder's requests.
@@ -5671,7 +6101,29 @@ final class StreamReceiver: ObservableObject {
                     #if DEBUG
                     telemetry.incrementDebugPresentedCount()
                     #endif
-                }))
+                },
+                // A delayed (A/V Sync) frame was dropped still compressed after
+                // Resync/reset: later P-frames have no reference until an IDR.
+                // Same 1 s throttle as the other keyframe requests, but this
+                // one fires once per generation, so a request that lands
+                // inside the window is retried when the window closes (the
+                // earlier request's IDR may be one of the dropped frames).
+                compressedFrameDiscardedBeforeDecode: {
+                    queue.async {
+                        let send: @Sendable () -> Void = {
+                            Log.info("requesting keyframe (stale compressed frame dropped before decode)")
+                            Self.sendControl(["type": "kf"], sendTargetBox: sendTargetBox)
+                        }
+                        guard let wait = keyframeThrottle.sendNowOrDelay(now: Date(), minimumInterval: 1.0) else {
+                            return send()
+                        }
+                        queue.asyncAfter(deadline: .now() + wait) {
+                            guard keyframeThrottle.shouldSend(now: Date(), minimumInterval: 1.0) else { return }
+                            send()
+                        }
+                    }
+                }),
+            diagnostics: diagnostics)
     }
 
     /// C1: the sole authoritative owner of `connection`/`pendingConnections`/
@@ -5729,7 +6181,7 @@ final class StreamReceiver: ObservableObject {
             },
             setStatusConnected: {
                 queue.async {
-                    let text = "Connected · \(transportState.get())"
+                    let text = "Connected · \(transportState.label())"
                     Log.info("status: \(text)")
                     DispatchQueue.main.async { sink.publishStatus(text) }
                 }
@@ -5801,6 +6253,7 @@ final class StreamReceiver: ObservableObject {
         let pairingSuppressionState = self.pairingSuppressionState
         let advertisementState = self.advertisementState
         let pipelineBox = self.pipelineBox
+        let localMacVisibility = self.localMacVisibility
         // `selfBox` lets `beginAdoption` below reach `beginAdoptionHostWork`
         // at call time with zero `StreamReceiver` capture — see
         // `StreamReceiverSelfBox`'s doc comment.
@@ -5831,6 +6284,9 @@ final class StreamReceiver: ObservableObject {
                 queue.async {
                     Self.requestRemoteConnect(peerID: peerID, intent: .automatic, queue: queue, completion: completion)
                 }
+            },
+            macVisibleLocally: { peerID in
+                localMacVisibility.isVisible(peerID: peerID)
             },
             resolvePinnedPeerID: { connection in
                 Self.resolveAuthenticatedPeerID(from: connection)
@@ -5873,6 +6329,25 @@ final class StreamReceiver: ObservableObject {
                 queue.async {
                     Self.sendControl(["type": "ping", "t": Date().timeIntervalSince1970 * 1000],
                                       sendTargetBox: sendTargetBox)
+                    // Adaptive (#123): a change the Mac uses (effective
+                    // refresh, cost, "Use less data") re-sends hello, at most
+                    // once per 5 s with the latest values (A9); the one-time
+                    // suggestion is evaluated here too.
+                    let adaptiveState = ReceiverAdaptiveState.shared
+                    if let connection = sendTargetBox.current()?.connection, connection.state == .ready,
+                       adaptiveState.consumeHelloResend(now: StreamDiagnosticsClock.nowSeconds()) {
+                        Self.sendHello(
+                            on: connection, helloState: helloState, displayGeometryState: displayGeometryState,
+                            avSyncPreference: avSyncPreference, sendTargetBox: sendTargetBox,
+                            deviceKind: deviceKind, maxEncodeWide: maxEncodeWide, maxEncodeHigh: maxEncodeHigh,
+                            maxFPS: maxFPS, advertisedProtocolVersion: advertisedProtocolVersion,
+                            advertisesAddresses: advertises)
+                    }
+                    if adaptiveState.checkSuggestion(now: StreamDiagnosticsClock.nowSeconds()) {
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: ReceiverAdaptiveState.suggestionNotification, object: nil)
+                        }
+                    }
                 }
             },
             checkAddressChangeAndSendHello: { conn in
@@ -5937,6 +6412,7 @@ final class StreamReceiver: ObservableObject {
         let presenter = presenter
         let videoDecoderRef = videoDecoderRef
         let uiSink = uiSink
+        let diagnostics = self.diagnostics
         return .init(
             controlMessage: { data in
                 queue.async { selfBox.currentOnQueue()?.handleVideoChannelJSON(data) }
@@ -5946,6 +6422,7 @@ final class StreamReceiver: ObservableObject {
             },
             codecConfigurationChanged: { box, videoSize in
                 queue.async {
+                    diagnostics.sampleColourReceiverFormat(box.value)   // colour metadata (#241), read-only
                     // Retires the previous session's/format's currently-
                     // displayed frame — see `handleAnnexB`'s old inline
                     // comment (now `ReceiverFramePipeline.handleAnnexB`)
@@ -6085,6 +6562,8 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyConnectedUIMirrorFields(_ value: Bool) {
         connected = value
         if !value {
+            connectionPath = nil
+            applyTrackpadLayoutSupport(false)
             self.authenticatedPeerID = nil
             self.macProtocolVersion = WireProtocol.assumedWhenAbsent
             self.videoEnabled = true
@@ -6102,6 +6581,7 @@ final class StreamReceiver: ObservableObject {
             // known from a live Mac; a fresh extendShapeState arrives on
             // the next hello.
             self.confirmedExtendShape = nil
+            self.macReportsDesktopSize = false
             // Same reasoning again: only ever known from a live Mac.
             self.confirmedMaxFPS = nil
             self.lastMaxFPSState = nil
@@ -6112,7 +6592,9 @@ final class StreamReceiver: ObservableObject {
             // a fresh one arrives on the Mac's own next attempt, if any.
             self.mirrorUnavailable = false
             self.mirrorRejectedWhileExtending = false
+            self.awaitingMirrorDisplay = false
             self.macLock = nil
+            self.macDisplayAsleep = false
             self.setLockScreenInputTag(LockScreenInputTagState())
         }
     }
@@ -6131,15 +6613,31 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func applyCursorReset() {
         cursorState = (0.5, 0.5, false)
+        cursorEcho.echo = nil
         cursorSprite = nil
         cursorPaneSize = nil
+        cursorOffDisplay = nil
         onCursorPaneSize?(nil)
         onCursor?(0.5, 0.5, false)
+        onCursorOffDisplay?(nil)
+    }
+
+    @MainActor func applyCursorOffDisplayUpdate(_ p: CursorLocatorTarget?) {
+        guard p != cursorOffDisplay else { return }
+        cursorOffDisplay = p
+        onCursorOffDisplay?(p)
     }
 
     @MainActor func applyCursorPositionUpdate(x: Double, y: Double, visible: Bool) {
         cursorState = (x, y, visible)
         onCursor?(x, y, visible)
+        refreshCursorEcho()
+    }
+
+    @MainActor private func refreshCursorEcho() {
+        let state = cursorState
+        let echo = state.visible && trackpadCursor.location != nil ? CGPoint(x: state.x, y: state.y) : nil
+        if echo != cursorEcho.echo { cursorEcho.echo = echo }
     }
 
     @MainActor func applyTextCaretUpdate(_ rect: CGRect?) {
@@ -6216,7 +6714,29 @@ final class StreamReceiver: ObservableObject {
     }
 
     @MainActor func applyAllowInputStateChangeUpdate(_ state: SessionInputWireState) {
+        trackpadLayoutControlGranted = state == .allowed
+        if !trackpadLayoutControlGranted { clearTrackpadLayout() }
         onAllowInputStateChange?(state)
+    }
+
+    @MainActor func applyTrackpadLayoutSupport(_ supported: Bool) {
+        trackpadLayoutSupported = supported
+        if !supported {
+            trackpadLayoutControlGranted = false
+            clearTrackpadLayout()
+        }
+    }
+
+    @MainActor func applyTrackpadLayout(_ sample: TrackpadLayoutWire.Sample) {
+        guard connected, (!videoEnabled || trackpadLayoutInWindow && windowModeActive), macLock == nil, trackpadLayoutWatching,
+              sample.inWindow == trackpadLayoutInWindow,
+              trackpadLayoutControlGranted, session.allowsLiveInput, remoteInputMayLeave() else { return }
+        if trackpadDisplayGeometry != sample.displays { trackpadDisplayGeometry = sample.displays }
+        if trackpadCursor.location != sample.cursor {
+            trackpadCursor.location = sample.cursor
+            // The Mac resends an unchanged cursor only when it moves: seed the echo now.
+            refreshCursorEcho()
+        }
     }
 
     @MainActor func applyVideoStateUpdate(width: Int?, height: Int?, enabled: Bool) {
@@ -6224,6 +6744,7 @@ final class StreamReceiver: ObservableObject {
             videoSize = CGSize(width: width, height: height)
         }
         videoEnabled = enabled
+        if enabled && !trackpadLayoutInWindow { clearTrackpadLayout() }
     }
 
     @MainActor func applyActiveStreamCodecUpdate(_ codec: StreamCodec) {
@@ -6238,8 +6759,13 @@ final class StreamReceiver: ObservableObject {
         if freshFrameSinceVideoReset != fresh { freshFrameSinceVideoReset = fresh }
     }
 
+    @MainActor func applyMacDisplayAsleep(_ asleep: Bool) {
+        if macDisplayAsleep != asleep { macDisplayAsleep = asleep }
+    }
+
     @MainActor func applyMacLockUpdate(_ notice: MacLockNotice) {
         macLock = notice.isLocked ? notice : nil
+        if notice.isLocked { clearTrackpadLayout() }
         // Tagged from the moment this device knows the Mac is locked, untagged from the moment it
         // knows it's unlocked; a view the Mac no longer calls active ends here too.
         setLockScreenInputTag(LockScreenInputTagState(
@@ -6249,6 +6775,7 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func applyMirrorUnavailableClear() {
         mirrorUnavailable = false
+        awaitingMirrorDisplay = false
     }
 
     @MainActor func applyMirrorRejectionClear() {
@@ -6266,6 +6793,7 @@ final class StreamReceiver: ObservableObject {
         extendShapeRequestState.reset()
         confirmedExtendShape = nil
         pendingExtendShape = nil
+        macReportsDesktopSize = false
     }
 
     @MainActor func applyMaxFPSStateReset() {

@@ -9,8 +9,13 @@ struct MacLockedCover: View {
     let notice: MacLockNotice
     let macName: String
     var lockFlow = LockScreenFlow()
+    /// Local actions that never need control of the Mac (#255): the cover takes every touch, so
+    /// they have to be on it. Nil hides one.
+    var onSettings: (() -> Void)?
+    var onBackToHome: (() -> Void)?
     var onShowLockScreen: () -> Void = {}
     var onHideLockScreen: () -> Void = {}
+    var onCancelLockScreen: () -> Void = {}
     let onDisconnect: () -> Void
 
     /// The Mac offers its own lock screen to this device (or is waiting on a step toward it).
@@ -47,6 +52,10 @@ struct MacLockedCover: View {
         VStack(spacing: 8) {
             if lockFlow.isWaiting {
                 status(waitingText)
+                // A way out that isn't Disconnect: stop waiting and keep the session (#255).
+                Button("Cancel", action: onCancelLockScreen)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("macLockedCancelLockScreen")
             } else if notice.showsMacLockScreen, lockFlow.isShowing {
                 // The Mac said `active`; the picture isn't playing yet.
                 status(String(localized: "Waiting for the lock screen picture…"))
@@ -120,9 +129,22 @@ struct MacLockedCover: View {
             Text("Your layout comes back when it’s unlocked.")
                 .font(.footnote).foregroundStyle(.white.opacity(0.55)).multilineTextAlignment(.center)
             if notice.state == .locked || lockFlow.isWaiting || lockFlowFailed { lockScreenControls }
+            HStack(spacing: 10) {
+                if let onBackToHome {
+                    Button(action: onBackToHome) { Label("Back to Home", systemImage: "house") }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("macLockedBackToHome")
+                }
+                if let onSettings {
+                    Button(action: onSettings) { Label("Settings", systemImage: "gearshape") }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("macLockedSettings")
+                }
+            }
+            .tint(.white)
+            .padding(.top, 6)
             Button("Disconnect", role: .destructive, action: onDisconnect)
                 .buttonStyle(.bordered)
-                .padding(.top, 6)
                 .accessibilityIdentifier("macLockedDisconnect")
         }
         .padding(.horizontal, 20)

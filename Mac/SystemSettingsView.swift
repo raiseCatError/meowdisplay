@@ -113,9 +113,11 @@ struct SystemSettingsView: View {
                 Text("Prevent this Mac from automatically sleeping while MEOW is running, so remote devices can connect without Wake-on-LAN.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("The display can still turn off normally. Closing a MacBook's lid can still put it to sleep; closed-lid use requires your MacBook to be connected to power and is up to macOS.")
+                Text("The display can still turn off normally. Closing a MacBook's lid without an external display can still put it to sleep — Stay Awake with Lid Closed below covers that case.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                ClosedLidAvailabilityRow(controller: controller)
+                    .padding(.top, 4)
                 DisclosureGroup("Prefer Terminal?") {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("caffeinate -i")
@@ -151,6 +153,8 @@ struct SystemSettingsView: View {
                     .controlSize(.small)
             }
 
+            StreamDiagnosticsSettingsSection(controller: controller)
+
             Section {
                 // Devices list this Mac with the same ID, so two Macs with one name can be told apart.
                 if let spki = TrustStore.shared.ownSPKI() {
@@ -168,6 +172,11 @@ struct SystemSettingsView: View {
                     // non-interactive detail row.
                     .contentShape(Rectangle())
                     .onTapGesture { registerCatModeTap() }
+                Button {
+                    MacWhatsNew.showCurrent()
+                } label: {
+                    Label("What's New", systemImage: "sparkles")
+                }
                 Link(destination: ProjectLinks.gitHub) {
                     Label("MeowDisplay on GitHub", systemImage: "link")
                 }

@@ -170,11 +170,21 @@ struct StagePeekDock: View {
                 }
                 .frame(height: CGFloat(shown) * Self.rowHeight + 16, alignment: .top)
                 .clipped()
+                // Scrolling: a row half under the top or bottom edge fades out, so its names
+                // don't read as sitting on the next row's icons (owner's screenshot, 2026-11-15).
+                .mask { edgeFade(height: CGFloat(shown) * Self.rowHeight + 16, scrolls: layout.needsScroll(rows: shown)) }
             }
             grabber(layout: layout, shown: shown)
         }
         .legibleGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: shown)
+    }
+
+    private func edgeFade(height: CGFloat, scrolls: Bool) -> some View {
+        let f = scrolls ? min(10 / max(height, 1), 0.2) : 0
+        return LinearGradient(stops: [.init(color: scrolls ? .clear : .black, location: 0), .init(color: .black, location: f),
+                                      .init(color: .black, location: 1 - f), .init(color: scrolls ? .clear : .black, location: 1)],
+                              startPoint: .top, endPoint: .bottom)
     }
 
     /// The handle under the bar: pull it down for more rows, up for fewer; a tap shows every app
@@ -262,6 +272,7 @@ struct StagePeekDock: View {
                                            : String(localized: "Running, \(app.windowCount) windows"))
                                         : String(localized: "Not running"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("stagePeekDockApp")
     }
 }
 
@@ -271,6 +282,26 @@ private struct StagePeekDockScrollKey: PreferenceKey {
 }
 
 // MARK: - Cards
+
+struct StagePeekRestoreButton: View {
+    @ObservedObject var model: WorkspaceModel
+    let window: CatalogWindowItem
+
+    var body: some View {
+        if let action = model.minimizedWindowAction(window) {
+            Button { model.showMinimizedWindow(window) } label: {
+                Image(systemName: action == .show ? "macwindow" : "hand.raised")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .background(.black.opacity(0.65), in: Circle())
+            .accessibilityLabel(Text(action.title))
+            .accessibilityIdentifier("stagePeekShowOnMac")
+        }
+    }
+}
 
 struct StagePeekWindowCard: View {
     @ObservedObject var model: WorkspaceModel
@@ -382,7 +413,159 @@ struct StagePeekDisplayCard: View {
     }
 }
 
+// MARK: - Display arrangement map
+
+/// One real display in the arrangement map: its thumbnail filling a small rounded rectangle at the
+/// display's place in the Mac's arrangement. The gallery adds the gestures (as for the grid's cards).
+private struct StagePeekArrangementDisplayTile: View {
+    let thumbnail: CGImage?
+    let name: String
+    let label: String
+    let isMain: Bool
+    let isMirrored: Bool
+    let current: Bool
+    let showsName: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        shape.fill(Color(white: 0.08))
+            .overlay { picture }
+            // The menu bar's cue: the main display.
+            .overlay(alignment: .top) { if isMain { Rectangle().fill(Color.white.opacity(0.55)).frame(height: 3) } }
+            .overlay(alignment: .bottomLeading) { if showsName { caption } }
+            .overlay(alignment: .topTrailing) { if isMirrored { mirroredBadge } }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(current ? meowAccent : Color.white.opacity(0.18), lineWidth: current ? 2.5 : 0.6))
+            .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var picture: some View {
+        if let thumbnail {
+            Image(decorative: thumbnail, scale: 1).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+        }
+    }
+
+    private var caption: some View {
+        Text(name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.5))
+    }
+
+    private var mirroredBadge: some View {
+        Text("Mirrored").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Color.black.opacity(0.6), in: Capsule())
+            .padding(5)
+    }
+}
+
+/// A MeowDisplay virtual display in the arrangement map: this device's own, or another MeowDisplay
+/// screen. Never captured, never tappable; only a dashed outline that keeps the arrangement honest.
+/// The full-screen overview draws the same tile.
+struct StagePeekArrangementPlaceholderTile: View {
+    let kind: DisplayArrangementLayout.Tile.Kind
+    let size: CGSize
+
+    private var symbol: String {
+        switch kind {
+        case .thisDevice: return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        default: return "rectangle.on.rectangle"
+        }
+    }
+
+    private var title: String {
+        switch kind {
+        case .thisDevice:
+            return UIDevice.current.userInterfaceIdiom == .pad ? String(localized: "This iPad") : String(localized: "This iPhone")
+        default: return String(localized: "MeowDisplay")
+        }
+    }
+
+    private var accessibilityText: String {
+        kind == .thisDevice ? String(localized: "This device's extended display") : String(localized: "Another MeowDisplay screen")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        shape.fill(Color.white.opacity(0.04))
+            .overlay(shape.strokeBorder(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .overlay { content }
+            // Not tappable, but a tap here must not fall through to the gallery's empty-space
+            // tap (which closes the peek): the placeholder is part of the map, not empty space.
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityText)
+    }
+
+    @ViewBuilder private var content: some View {
+        if size.height >= 24 {
+            VStack(spacing: 2) {
+                Image(systemName: symbol).font(.system(size: size.height >= 56 ? 20 : 13))
+                if size.height >= 44 { Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1) }
+            }
+            .foregroundStyle(Color.white.opacity(0.75))
+            .padding(4)
+        }
+    }
+}
+
 // MARK: - Expanded gallery
+
+private struct ExtendedDisplaySetup: View {
+    @ObservedObject var model: WorkspaceModel
+    let size: CGSize
+    let scale: CGFloat
+    @State private var shape = ExtendDisplayShape.automatic
+    @State private var desktopSize = ExtendDesktopSize.standard
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Aspect Ratio", selection: $shape) {
+                    Text("Match Receiver").tag(ExtendDisplayShape.automatic)
+                    Text(ExtendDisplayShape.r16x10.title).tag(ExtendDisplayShape.r16x10)
+                    Text(ExtendDisplayShape.r16x9.title).tag(ExtendDisplayShape.r16x9)
+                    Text(ExtendDisplayShape.r4x3.title).tag(ExtendDisplayShape.r4x3)
+                }
+                Picker("Resolution", selection: $desktopSize) {
+                    Text("Automatic").tag(ExtendDesktopSize.standard)
+                    Text(ExtendDesktopSize.larger.title).tag(ExtendDesktopSize.larger)
+                    Text(ExtendDesktopSize.largest.title).tag(ExtendDesktopSize.largest)
+                }
+                Text("The Mac adds the display as a tab. The display stays available while this Window session is connected.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if model.extendedDisplayBusy {
+                    ProgressView("Adding Extended Display…")
+                }
+                if let notice = model.extendedDisplayNotice { Text(notice).foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Add Extended Display")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(model.extendedDisplayBusy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        model.requestExtendedDisplay(size: size, scale: scale,
+                                                     shape: shape, desktopSize: desktopSize)
+                    }
+                    .disabled(model.extendedDisplayBusy || model.controlState() != .allowed)
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.extendedDisplayBusy)
+        .onChange(of: model.extendedDisplayBusy) { busy in
+            if !busy, model.extendedDisplayNotice == nil, model.extendedDisplayID != nil { dismiss() }
+        }
+    }
+}
 
 struct StagePeekGallery: View {
     @ObservedObject var model: WorkspaceModel
@@ -393,8 +576,10 @@ struct StagePeekGallery: View {
     let topInset: CGFloat
     let onWindow: (CatalogWindowItem) -> Void
     let onDisplay: (CatalogDisplayItem) -> Void
+    let onAddDisplayFromMirror: (CatalogDisplayItem, Bool) -> Void
     let onApp: (MacAppItem) -> Void
     let onAddTile: (CatalogWindowItem) -> Void
+    var onAddOverviewTab: (() -> Void)?
     /// A card was dropped (or the drag ended): the peek decides whether to close.
     var onDragEnded: (Bool) -> Void = { _ in }
     /// Search the Mac's approved folders for the query (Remote Finder), when the Mac offers it.
@@ -408,9 +593,13 @@ struct StagePeekGallery: View {
     var height: CGFloat = 600
     /// Open as Floating Window (nil: not offered).
     var onFloat: ((CatalogWindowItem) -> Void)?
+    /// Open Fullscreen for the app shown (its header, its empty state; nil: not offered).
+    var onFullscreen: ((MacAppItem) -> Void)? = nil
+    var receiverSize: CGSize = .zero
     @AppStorage(StagePeekExpandedLayout.storageKey) private var expandedLayout = StagePeekExpandedLayout.gallery.rawValue
     @State private var spatialPage = 0
     @State private var visible: [UInt32] = []
+    @State private var showDisplayOverview = false
     @Environment(\.controlRequest) private var controlRequest
     /// The card showing its Close Window button (swiped left), and a swipe in progress.
     @State private var revealed: UInt32?
@@ -421,15 +610,26 @@ struct StagePeekGallery: View {
     @State private var menuWindow: CatalogWindowItem?
     @State private var confirmClose: CatalogWindowItem?
     @State private var cardGestureClock = CardGestureClock()
+    /// The arrangement the Arrange… editor opened with (nil: closed).
+    @State private var arrangeOverview: DisplayOverviewModel?
+    @State private var showExtendedDisplaySetup = false
+    @State private var confirmRemoveExtendedDisplay = false
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @ScaledMetric(relativeTo: .footnote) private var textScale: CGFloat = 1
+    /// The width the gallery actually has on screen. `width` is what the peek offers; inside a
+    /// narrower container (an extended display's pane, a split view) laying out to `width` made
+    /// the content wider than the screen and cut text off at both edges (2.2 QA).
+    @State private var measuredWidth: CGFloat?
 
     static let revealWidth: CGFloat = 96
 
+    private var layoutWidth: CGFloat { min(width, measuredWidth ?? width) }
+
     /// As many columns as fit at a readable size; phones and narrow split views two at most.
     private var columnCount: Int {
-        StagePeekGalleryLayout.columns(width: width, compactSize: horizontalSize == .compact || verticalSize == .compact,
+        StagePeekGalleryLayout.columns(width: layoutWidth, compactSize: horizontalSize == .compact || verticalSize == .compact,
                                        textScale: textScale)
     }
 
@@ -481,20 +681,24 @@ struct StagePeekGallery: View {
                     if windows.isEmpty { emptyApp(app) } else { windowsView(windows, cols) }
                 } else {
                     if let displays = model.catalog?.displays, !displays.isEmpty {
-                        sectionTitle(String(localized: "Displays"))
-                        LazyVGrid(columns: cols, spacing: 16) {
-                            ForEach(displays) { d in
-                                let source = model.displayWindow(d)
-                                StagePeekDisplayCard(model: model, display: d,
-                                                     current: model.windowMode ? tiled.contains(WorkspaceSource.displayKey(d.id)) : d.isMain)
-                                    .scaleEffect(held == source.id ? 1.04 : 1)
-                                    // The desktop is a pane source too: hold and drag it onto a pane.
-                                    .overlay(cardGestures(source, onTap: { onDisplay(d) }, swipe: false))
-                                    .accessibilityAddTraits(.isButton)
-                                    .accessibilityAction { onDisplay(d) }
-                                    .accessibilityAction(named: "Show in Pane") { onDisplay(d) }
+                        displaysHeader(displays)
+                        if model.overviewTabTarget != nil, let onAddOverviewTab {
+                            Button(action: onAddOverviewTab) {
+                                Label("Add Overview as Tab", systemImage: "rectangle.on.rectangle")
                             }
+                            .accessibilityHint("Shows the live Mac displays as a tab in the current pane.")
+                            .accessibilityIdentifier("displayOverviewAddAsTab")
                         }
+                        displaysSection(displays, cols)
+                    }
+                    if model.windowMode, model.extendedDisplaySupported, receiverSize.width > 0 {
+                        extendedDisplayAction
+                    }
+                    if model.windowMode, model.workspaceTrackpadSupported {
+                        Button { model.addTrackpadTab() } label: {
+                            Label("Add Trackpad", systemImage: "trackpad")
+                        }
+                        .accessibilityIdentifier("stagePeekAddTrackpad")
                     }
                     sectionTitle(String(localized: "Windows"))
                     if allWindows.isEmpty {
@@ -506,11 +710,18 @@ struct StagePeekGallery: View {
                 }
                 Color.clear.frame(height: 16)
             }
+            // Exactly the room there is: a wide child can't push the page past the edges.
+            .frame(width: max(layoutWidth - 40, 0), alignment: .topLeading)
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
             // Behind the cards: only a tap on empty space lands here (owner, 2026-10-31).
             .background(Color.white.opacity(0.001).onTapGesture { if model.drag == nil { onEmptyTap() } })
         }
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { measuredWidth = g.size.width }
+                .onChange(of: g.size.width) { measuredWidth = $0 }
+        })
         .scrollDismissesKeyboard(.interactively)
         .scrollDisabled(model.drag != nil)
         // A sideways flick toward the peek's edge compacts the gallery: not one that swiped
@@ -521,6 +732,11 @@ struct StagePeekGallery: View {
             if toward > 90, toward > abs(v.translation.height) * 1.5 { onCompact() }
         })
         .onChange(of: visible) { model.thumbnailPriority = $0 }
+        .modifier(DisplayOverviewPresentation(isPresented: $showDisplayOverview, model: model, onShowInPane: onDisplay,
+                                              onAddAsNewPane: { d in
+                                                  if model.canAddDisplayFromMirror(d) { onAddDisplayFromMirror(d, false) }
+                                                  else { onAddTile(model.displayWindow(d)) }
+                                              }))
         .onChange(of: model.closingWindows) { closing in if let r = revealed, closing.contains(r) { revealed = nil } }
         .confirmationDialog(menuWindow.map { $0.title.isEmpty ? $0.app : $0.title } ?? "",
                             isPresented: Binding(get: { menuWindow != nil }, set: { if !$0 { menuWindow = nil } }),
@@ -539,6 +755,204 @@ struct StagePeekGallery: View {
         } message: { _ in
             Text("Only this window closes; its app keeps running. If it has unsaved changes, the app asks on the Mac.")
         }
+        .modifier(DisplayArrangementEditorPresentation(model: model, overview: $arrangeOverview))
+        .sheet(isPresented: $showExtendedDisplaySetup) {
+            ExtendedDisplaySetup(model: model, size: receiverSize, scale: displayScale)
+        }
+        .confirmationDialog("Remove Extended Display?", isPresented: $confirmRemoveExtendedDisplay) {
+            Button("Remove Extended Display", role: .destructive) { model.removeExtendedDisplay() }
+        }
+    }
+
+    private var extendedDisplayAction: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if inputAllowed {
+                if model.extendedDisplayID != nil {
+                    Button(role: .destructive) { confirmRemoveExtendedDisplay = true } label: {
+                        Label("Remove Extended Display…", systemImage: "minus.rectangle")
+                    }
+                } else {
+                    Button { showExtendedDisplaySetup = true } label: {
+                        Label("Add Extended Display", systemImage: "plus.rectangle")
+                    }
+                    .accessibilityIdentifier("stagePeekAddExtendedDisplay")
+                }
+            } else {
+                MoreActionsNeedControl(detail: String(localized: "Request control to add an extended display."))
+            }
+            if model.extendedDisplayBusy, !showExtendedDisplaySetup { ProgressView() }
+            if let notice = model.extendedDisplayNotice, !showExtendedDisplaySetup {
+                Text(notice).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .disabled(model.extendedDisplayBusy)
+    }
+
+    /// The Mac's displays: in their real arrangement when the Mac sent it for two or more of them,
+    /// otherwise (one display, or an older Mac) the grid of cards.
+    @ViewBuilder private func displaysSection(_ displays: [CatalogDisplayItem], _ cols: [GridItem]) -> some View {
+        if let overview = arrangementOverview(displays) {
+            arrangementMap(overview, displays)
+        } else {
+            displayGrid(displays, cols)
+        }
+        if !model.windowMode, model.mirroring() {
+            ForEach(displays.filter { model.canAddDisplayFromMirror($0) }) { display in
+                Menu {
+                    Button { onDisplay(display) } label: {
+                        Label("Switch Current Mirror Source", systemImage: "display")
+                    }
+                    if model.canSplitDesktop {
+                        Button { onAddDisplayFromMirror(display, false) } label: {
+                            Label("Add as New Pane", systemImage: "rectangle.split.2x1")
+                        }
+                    }
+                    Button { onAddDisplayFromMirror(display, true) } label: {
+                        Label("Add as Tab", systemImage: "rectangle.on.rectangle")
+                    }
+                } label: {
+                    Label(display.name, systemImage: "ellipsis.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .accessibilityHint("Switch Mirror or keep both displays in Window view.")
+                .accessibilityIdentifier("stagePeekMirrorDisplayActions-\(display.id)")
+            }
+        }
+    }
+
+    /// The arrangement to draw, or nil when the section shows the card grid instead.
+    private func arrangementOverview(_ displays: [CatalogDisplayItem]) -> DisplayOverviewModel? {
+        let overview = DisplayOverviewModel(catalog: displays)
+        return overview.drawnDisplays.count >= 2 && overview.hasArrangement ? overview : nil
+    }
+
+    /// The section title. With the arrangement map it also carries Overview (the full-screen
+    /// overview) and, when the Mac offers display arrangement and this device has control,
+    /// Arrange… (the Mac also asks its owner every time).
+    private func displaysHeader(_ displays: [CatalogDisplayItem]) -> some View {
+        let overview = arrangementOverview(displays)
+        // One row when the actions fit beside the title, else the actions on their own row: on the
+        // Duo's narrow column they wrapped into stacks and broke "Overview" mid-word (9000088).
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                sectionTitle(String(localized: "Displays"))
+                Spacer(minLength: 8)
+                if let overview { displaysHeaderActions(overview) }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle(String(localized: "Displays"))
+                if let overview {
+                    HStack(spacing: 16) { displaysHeaderActions(overview) }
+                }
+            }
+            // Very narrow: one action per line, never past the edges.
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle(String(localized: "Displays"))
+                if let overview {
+                    VStack(alignment: .leading, spacing: 10) { displaysHeaderActions(overview) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func displaysHeaderActions(_ overview: DisplayOverviewModel) -> some View {
+        if inputAllowed, model.canArrangeDisplays {
+            Button { arrangeOverview = overview } label: {
+                Text("Arrange (Beta)…").font(.subheadline.weight(.semibold))
+                    .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(meowAccent)
+            .accessibilityHint(Text("Move the Mac's displays. The Mac asks before anything changes."))
+            .accessibilityIdentifier("displayArrangeButton")
+        }
+        if model.offersOverviewPane {
+            // Every display at once, live, as one pane (one per layout: an Overview pane
+            // already there is selected).
+            Button { onAddTile(model.overviewWindow) } label: {
+                Text("Add as Pane").font(.subheadline.weight(.semibold))
+                    .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(meowAccent)
+            .accessibilityLabel(Text("Add Overview as Pane"))
+            .accessibilityHint(Text("Shows every display in one pane, controlled like a trackpad."))
+            .accessibilityIdentifier("displayOverviewAddAsPane")
+        }
+        Button { showDisplayOverview = true } label: {
+            Label("Overview (Beta)", systemImage: "arrow.up.left.and.arrow.down.right")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                .shadow(color: .black.opacity(0.5), radius: 2)
+                .lineLimit(1).fixedSize()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("displayOverviewButton")
+    }
+
+    private func displayGrid(_ displays: [CatalogDisplayItem], _ cols: [GridItem]) -> some View {
+        LazyVGrid(columns: cols, spacing: 16) {
+            ForEach(displays) { d in
+                let source = model.displayWindow(d)
+                StagePeekDisplayCard(model: model, display: d,
+                                     current: model.windowMode ? model.containsDisplayView(d) : model.desktopDisplay?.id == d.id)
+                    .scaleEffect(held == source.id ? 1.04 : 1)
+                    // The desktop is a pane source too: hold and drag it onto a pane.
+                    .overlay(cardGestures(source, onTap: { onDisplay(d) }, swipe: false))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { onDisplay(d) }
+                    .accessibilityAction(named: model.mirroring() ? Text("Switch Current Mirror Source") : Text("Show in Pane")) { onDisplay(d) }
+            }
+        }
+    }
+
+    /// The arrangement map: a read-only navigation aid. Real displays take the grid card's gestures;
+    /// placeholders (this device's screen, other MeowDisplay screens) take none.
+    private func arrangementMap(_ overview: DisplayOverviewModel, _ displays: [CatalogDisplayItem]) -> some View {
+        // The section's width: the gallery's less its horizontal padding (as the spatial layout does).
+        let mapWidth = max(layoutWidth - 40, 100)
+        let mapHeight = DisplayArrangementLayout.height(forWidth: mapWidth, model: overview)
+        return GeometryReader { g in
+            let tiles = DisplayArrangementLayout.tiles(for: overview, in: g.size)
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(tiles, id: \.id) { tile in arrangementTile(tile, displays) }
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+        }
+        .frame(height: mapHeight)
+    }
+
+    @ViewBuilder private func arrangementTile(_ tile: DisplayArrangementLayout.Tile, _ displays: [CatalogDisplayItem]) -> some View {
+        switch tile.kind {
+        case .display:
+            if let d = displays.first(where: { $0.id == tile.id }) { arrangementDisplayTile(tile, d) }
+        case .thisDevice, .otherMeow:
+            StagePeekArrangementPlaceholderTile(kind: tile.kind, size: tile.rect.size)
+                .frame(width: tile.rect.width, height: tile.rect.height)
+                .offset(x: tile.rect.minX, y: tile.rect.minY)
+        }
+    }
+
+    private func arrangementDisplayTile(_ tile: DisplayArrangementLayout.Tile, _ d: CatalogDisplayItem) -> some View {
+        let source = model.displayWindow(d)
+        let mirrored = tile.mirrorCount > 1
+        let name = d.isMain ? String(localized: "Full Desktop, \(d.name)") : d.name
+        return StagePeekArrangementDisplayTile(
+            thumbnail: model.displayThumbnails[d.id], name: d.name,
+            label: mirrored ? String(localized: "\(name), mirrored") : name,
+            isMain: tile.isMain, isMirrored: mirrored,
+            current: model.windowMode ? model.containsDisplayView(d) : model.desktopDisplay?.id == d.id,
+            showsName: tile.rect.height >= 28)
+            .frame(width: tile.rect.width, height: tile.rect.height)
+            .scaleEffect(held == source.id ? 1.04 : 1)
+            // The desktop is a pane source too: hold and drag it onto a pane.
+            .overlay(cardGestures(source, onTap: { onDisplay(d) }, swipe: false))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onDisplay(d) }
+            .accessibilityAction(named: model.mirroring() ? Text("Switch Current Mirror Source") : Text("Show in Pane")) { onDisplay(d) }
+            .offset(x: tile.rect.minX, y: tile.rect.minY)
     }
 
     /// In Window view, or over the mirrored desktop; never offered in Extend (see `canOpenFloats`).
@@ -560,7 +974,7 @@ struct StagePeekGallery: View {
     /// Spatial Overview: each window at its shape and relative size, packed in rows; pages when
     /// they can't all be comfortably tappable. Same gestures as the grid's cards.
     private func spatial(_ windows: [CatalogWindowItem]) -> some View {
-        let size = CGSize(width: max(width - 40, 200), height: max(height - 110, 220))
+        let size = CGSize(width: max(layoutWidth - 40, 120), height: max(height - 110, 220))
         let placements = SpatialOverviewLayout.layout(windows.map { .init(width: Double($0.width), height: Double($0.height)) }, in: size)
         let pages = (placements.map(\.page).max() ?? 0) + 1
         return TabView(selection: $spatialPage) {
@@ -620,6 +1034,7 @@ struct StagePeekGallery: View {
         .accessibilityAction(named: "Open as Floating Window") { if canFloat(w) { float(w) } }
         .accessibilityAction(named: "Close Window") { if model.canCloseWindows { confirmClose = w } }
         .accessibilityIdentifier("spatialWindowCard")
+        .overlay(alignment: .topTrailing) { StagePeekRestoreButton(model: model, window: w) }
     }
 
     private func grid(_ windows: [CatalogWindowItem], _ cols: [GridItem]) -> some View {
@@ -666,6 +1081,9 @@ struct StagePeekGallery: View {
                     }
                 }
                 .offset(x: dx)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if dx == 0 { StagePeekRestoreButton(model: model, window: w) }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: revealed)
         .onAppear { if !visible.contains(w.id) { visible.append(w.id) } }
@@ -802,6 +1220,18 @@ struct StagePeekGallery: View {
                     .font(.caption).foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
+            // Its windows show below; with none, its empty state offers it (beside Open on Mac).
+            if count > 0, let onFullscreen, model.canOpenFullscreen(app) {
+                Button { onFullscreen(app) } label: {
+                    Label("Open Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                .buttonStyle(.plain).foregroundStyle(.white)
+                .legibleGlass(Capsule())
+                .accessibilityLabel(String(localized: "Open \(app.name) fullscreen on this device"))
+                .accessibilityIdentifier("stagePeekAppOpenFullscreen")
+            }
         }
         .shadow(color: .black.opacity(0.5), radius: 3)
     }
@@ -823,6 +1253,18 @@ struct StagePeekGallery: View {
                 .disabled(!inputAllowed)
                 .opacity(inputAllowed ? 1 : 0.5)
                 .accessibilityIdentifier("stagePeekOpenOnMac")
+                // Opens it the same way, then shows its window alone, fullscreen here (control only,
+                // as Open on Mac: without it the Request Control row below is the way).
+                if let onFullscreen, inputAllowed, model.canOpenFullscreen(app) {
+                    Button { onFullscreen(app) } label: {
+                        Label("Open Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right").font(.body.weight(.semibold))
+                            .padding(.horizontal, 18).padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.white)
+                    .legibleGlass(Capsule())
+                    .accessibilityLabel(String(localized: "Open \(app.name) on the Mac, fullscreen on this device"))
+                    .accessibilityIdentifier("stagePeekOpenFullscreen")
+                }
                 if !inputAllowed {
                     Text("Opening apps needs control of the Mac.")
                         .font(.caption).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center)
@@ -854,6 +1296,8 @@ struct StagePeekLaunchpad: View {
     let inputAllowed: Bool
     let onPick: (MacAppItem) -> Void
     let onClose: () -> Void
+    /// Open Fullscreen: the app's window alone, fullscreen on this device (nil: not offered).
+    var onFullscreen: ((MacAppItem) -> Void)? = nil
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @AppStorage("stagePeek.favorites") private var favoritesRaw = ""
@@ -879,12 +1323,15 @@ struct StagePeekLaunchpad: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close All Apps")
+                .accessibilityIdentifier("stagePeekAllAppsClose")
             }
             .frame(maxWidth: 560)
+            .padding(.horizontal, 16)   // off the screen's edges (owner's screenshot, 2026-11-15)
             if !inputAllowed {
                 // Open on Mac (in each app's menu) needs control and is hidden without it.
                 MoreActionsNeedControl(detail: String(localized: "Request Control for more actions, like opening apps on the Mac."))
                     .frame(maxWidth: 560)
+                    .padding(.horizontal, 16)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -938,6 +1385,14 @@ struct StagePeekLaunchpad: View {
                                 : Label("Add to Favorites", systemImage: "star")
                         }
                         Button { onPick(app) } label: { Label("Show Windows", systemImage: "macwindow.on.rectangle") }
+                        if let onFullscreen, model.canOpenFullscreen(app) {
+                            // A window it has needs no control; opening it does (hidden without).
+                            Button { onFullscreen(app) } label: {
+                                Label("Open Fullscreen", systemImage: "arrow.up.left.and.arrow.down.right")
+                            }
+                            .accessibilityLabel(String(localized: "Open \(app.name) fullscreen on this device"))
+                            .accessibilityIdentifier("stagePeekAllAppsOpenFullscreen")
+                        }
                         if inputAllowed {
                             Button { model.launch(app.bundleID) } label: { Label("Open on Mac", systemImage: "arrow.up.forward.app") }
                         } else if let controlRequest, controlRequest.state != .requestsDisabled {
@@ -950,6 +1405,7 @@ struct StagePeekLaunchpad: View {
                     .accessibilityLabel(app.name)
                     .accessibilityValue((app.running ? String(localized: "Running") : String(localized: "Not running"))
                                         + (favorites.contains(app.bundleID) ? ", " + String(localized: "Favorite") : ""))
+                    .accessibilityIdentifier("stagePeekAllAppsItem")
                 }
             }
         }

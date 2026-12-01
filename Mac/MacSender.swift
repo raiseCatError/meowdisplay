@@ -342,6 +342,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         get { statusSink.onTransportPath }
         set { statusSink.onTransportPath = newValue }
     }
+    // The user-facing wording of that path ("Thunderbolt" for a
+    // Mac-to-Mac Thunderbolt IP link, else the route); fired right after
+    // `onTransportPath`, also when the route itself did not change.
+    @MainActor var onTransportPathDescription: ((ConnectionPathDescription?) -> Void)? {
+        get { statusSink.onTransportPathDescription }
+        set { statusSink.onTransportPathDescription = newValue }
+    }
     // The secure network protocol (TCP/QUIC) the established connection
     // rides; nil while disconnected and on USB (a route, not a protocol).
     @MainActor var onNetworkProtocol: ((NetworkTransportProtocol?) -> Void)? {
@@ -387,15 +394,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// the Mac owner prompt, and the session-grant decision — this instance
     /// never grants itself, and `grantSessionInput(generation:)` ignores a
     /// decision for any connection but the live admitted one. A release is
-    /// applied immediately by `denySessionInput` at the call site in
-    /// `handleControl` and never reaches here.
-    @MainActor var onAllowInputRequest: ((_ generation: UInt64) -> Void)?
+    /// applied immediately in the wire handler. The request revision lets
+    /// the owner’s decision fail closed if the receiver withdraws it.
+    @MainActor var onAllowInputRequest: ((_ generation: UInt64, _ revision: UInt64) -> Void)?
+    @MainActor var onAllowInputCancelled: (() -> Void)?
     /// Remote Finder: this connection asks to browse the approved folders; answer with
     /// `resolveFilesConsent(_:generation:)` after the owner decides.
     @MainActor var onFilesConsentRequest: ((_ generation: UInt64, _ capabilities: Set<FilesCapability>?) -> Void)?
     /// Unified Clipboard (PROTOCOL.md 6.15): a `clip` message from this admitted connection.
     /// The hub checks the Mac's switch and the device's grant.
     @MainActor var onClipboardMessage: ((_ generation: UInt64, _ message: [String: Any]) -> Void)?
+    /// Display arrangement (PROTOCOL.md 6.10): shows the Mac owner's prompt for a request that
+    /// passed every check; `decide` is called once. Nil: nothing can ask, so it is never applied.
+    @MainActor var onDisplayArrangeConfirm: ((DisplayArrangementConfirmationRequest,
+                                              @escaping @Sendable (DisplayArrangementDecision) -> Void) -> Void)?
+    /// Display arrangement: the prompt with this token goes unanswered (timeout, withdrawn, session end).
+    @MainActor var onDisplayArrangeDismiss: ((UInt64) -> Void)?
     /// Fires when the connection changes, so a pending control-request
     /// prompt for the old connection is dismissed — see `connectionAuthorityEnded`.
     @MainActor var onInputAuthorityReset: (() -> Void)? {
@@ -416,7 +430,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     /// Receiver video requests are handed to the controller, which persists
     /// the Mac-authoritative setting and broadcasts it to every session.
-    @MainActor var onVideoEnabledRequest: ((Bool) -> Void)?
+    @MainActor var onVideoEnabledRequest: ((Bool, Bool, Bool) -> Void)?
     /// A receiver asked to change the Mirror capture source. Handed to
     /// `SenderController`, which remembers it as THIS device's own source
     /// (issue #20) and rebuilds this session only. `nil` requests Auto.
@@ -491,6 +505,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// deciding whether a genuinely usable PHYSICAL display exists
     /// (Mirror's authoritative availability gate in `requestMode`).
     var virtualDisplayID: CGDirectDisplayID? { virtualDisplay?.displayID }
+    /// The saved-arrangement key of the current virtual display (`DisplayArrangement`), set with
+    /// it. Read on `queue` when an edited arrangement is put back.
+    private let ownArrangementKeyState = OSAllocatedUnfairLock<String?>(uncheckedState: nil)
     private let queue = DispatchQueue(label: "sender.video")
     /// See `MacSenderSelfBox`'s doc comment. Installed once `self` is fully
     /// constructed (end of `init`).
@@ -522,6 +539,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// keeps them out of the message.
     private let reportedStreamingMode: StreamingMode?
     private let reportedCustomFrameRate: CustomFrameRateSelection?
+    /// Adaptive Automatic (#123, phase 2) and "Use less data" for this
+    /// receiver only. Its plan is nil (today's fixed policy) unless the Beta
+    /// switch is on or the receiver asks to save data, and never in Custom.
+    let adaptive: AdaptiveStreamingCoordinator
+    /// `queue` only: start of the adaptive sender window (ping cadence).
+    private var adaptiveWindowStart = ProcessInfo.processInfo.systemUptime
+    /// Fixed at construction: the encode path times VideoToolbox outputs for
+    /// the controller only while it runs (#123 A1); off, it costs nothing.
+    private let adaptiveMeasuresEncodeLatency: Bool
+    /// `queue` only: adaptive changes held while the lock screen view is
+    /// shown, applied when it ends (#123 A7).
+    private var adaptiveLockScreenDeferral = AdaptiveApplyDeferral()
     /// Streaming Priority (bounded encoder-pipelining depth, see
     /// `StreamingPriorityPolicy`): like `streamingProfile`, applies per-
     /// pipeline at construction — a change rebuilds the session (see
@@ -597,12 +626,34 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// deciding the codec against IT, then applying only the CHOSEN codec's
     /// own ceiling closes that gap.
     private func effectiveFPS(width: Int, height: Int) -> StreamingFPSPolicy.Result {
+        Self.effectiveFPS(today: todayEffectiveFPS(width: width, height: height), adaptive: adaptive)
+    }
+
+    /// The production resolver behind `effectiveFPS` (a test seam, #123 A6):
+    /// today's result, lowered only by this receiver's adaptive plan and,
+    /// with the Beta switch on, the source cadence.
+    static func effectiveFPS(today: StreamingFPSPolicy.Result,
+                             adaptive: AdaptiveStreamingCoordinator) -> StreamingFPSPolicy.Result {
+        adaptive.resolveFPS(today)
+    }
+
+    /// Today's FPS for an already chosen codec: what `todayEffectiveFPS`
+    /// returns once `selectCodec` has run (a test seam, #123 A6).
+    static func todayEffectiveFPS(commonTarget: StreamingFPSPolicy.Result, codec: StreamCodec,
+                                  width: Int, height: Int) -> StreamingFPSPolicy.Result {
+        StreamingFPSPolicy.codecEffectiveFPS(commonTarget: commonTarget, codec: codec,
+                                             encoderSafeFPS: EncoderCapability.codecSafeFPS(width: width, height: height))
+    }
+
+    /// Today's capability-aware FPS without the adaptive plan: what the
+    /// SOURCE runs at (the Extend virtual display's refresh, the Window view
+    /// composition budget), so the controller can later step back up.
+    private func todayEffectiveFPS(width: Int, height: Int) -> StreamingFPSPolicy.Result {
         let commonTarget = StreamingFPSPolicy.commonTargetFPS(
             profile: streamingProfile, requestedFPS: customFPS,
             receiverMaxFPS: lastHello?.maxFPS, userMaxFPS: receiverMaxFPSPreference.userCeilingFPS)
         let codec = selectCodec(width: width, height: height, fps: commonTarget.fps).codec
-        let encoderSafeFPS = EncoderCapability.codecSafeFPS(width: width, height: height)
-        return StreamingFPSPolicy.codecEffectiveFPS(commonTarget: commonTarget, codec: codec, encoderSafeFPS: encoderSafeFPS)
+        return Self.todayEffectiveFPS(commonTarget: commonTarget, codec: codec, width: width, height: height)
     }
     /// The FPS actually applied to the live capture/encoder pipeline, latched
     /// at the last `startCapture`/`setupEncoder` call — for status/telemetry
@@ -679,6 +730,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // shared cross-thread invariant is exactly `MacSenderPipelineState`'s
     // single responsibility; see its header comment.
     private let pipelineState: MacSenderPipelineState
+    /// Opt-in streaming diagnostics for this receiver's session (#123,
+    /// `StreamDiagnosticsRecorder`). Measurement only: nothing reads it back
+    /// to make a pipeline decision. Thread-safe; every hook checks
+    /// `isEnabled` first and does nothing else when diagnostics are off.
+    let diagnostics = StreamDiagnosticsRecorder(side: .sender)
+    /// `queue` only, written only while diagnostics are on: the capture PTS
+    /// (seconds, host clock) of `lastPixelBuffer`, so a replay of those
+    /// pixels can be told apart from a new frame.
+    private var diagnosticsLastCapturePTS: Double?
     // HUD-only per-ping-interval drop counters (~2s, reset in `schedulePing`)
     // — separate from the this-window counters, which are reset on the
     // phone's own independent "stats" cadence for the PHONE-STATS debug log.
@@ -710,6 +770,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// differ until its hello proves support for protocol v9. Older peers are
     /// always kept video-on so they never get a frozen, unexplained surface.
     private var desiredVideoEnabled: Bool
+    private var trackpadLayoutLease: (generation: UInt64, expires: TimeInterval, inWindow: Bool)?
+    private var trackpadDisplayNames: [UInt32: String] = [:]
+    private var trackpadLayoutPolling = false
+    private var lastTrackpadLayout: TrackpadLayoutWire.Sample?
     private var videoEnabled = true
     // Mac system audio (M-audio). Per-receiver, not Mac-wide like
     // `videoEnabled`: only this session's receiver can turn its own audio
@@ -866,6 +930,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// A `promoteInteractiveWake` that arrived before its connection was
     /// admitted; performed on admission of that same connection.
     private var pendingPromoteGeneration: UInt64?
+    /// The invitation intent of the most recently admitted connection,
+    /// recorded at its admission. `StartWakePolicy` reads it for exactly that
+    /// generation, so an earlier connection's manual intent never reaches a
+    /// later one. `queue` only.
+    private var admittedSessionIntent: AdmittedSessionIntent?
     /// A rotation re-hello that arrived while its connection was not yet
     /// admitted: the rebuild runs once that connection is admitted.
     private var deferredRotationRebuild = false
@@ -886,20 +955,33 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let generation: UInt64
     }
     private var helloContinuation: CheckedContinuation<ApplicationReadySession, Error>?
-    private var inputInjector: InputInjector?
+    /// A replaced injector first releases whatever it holds: the new one would ignore the
+    /// matching ups, leaving a button or key down on the Mac.
+    private var inputInjector: InputInjector? {
+        willSet { if newValue !== inputInjector { inputInjector?.cancelActiveInput() } }
+    }
     /// Where every injector this sender creates posts its events: the HID
     /// event tap, except in the DEBUG input test harness.
     private var inputEventSink: SyntheticEventSink = HIDEventTapSink()
     #if DEBUG
     /// Input test harness: every control message this sender writes.
     private var sentControlObserverForTesting: (@Sendable (String) -> Void)?
+    /// Replaces the live display sleep reading in the admission snapshot.
+    private var displaysAsleepForTesting: Bool?
     #endif
     /// Window mode only: this receiver's window workspace (queue-confined reference).
     private var workspaceEngine: WindowWorkspaceEngine?
     /// Window/app/display browsing for this receiver in every display mode (Stage Peek over Mirror/Extend).
     private var windowBrowser: WindowBrowserService?
+    private var trackpadPeekBrowser: WindowBrowserService?
+    private var trackpadPeekToken: UUID?
+    private let trackpadPeekAuthority = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+    private var workspaceExtendedDisplay: VirtualDisplay?
+    private var workspaceExtendedDisplayOperationInFlight = false
     /// Remote Finder for this session (created on its first request; `queue` only).
     private var fileBrowser: RemoteFileBrowser?
+    /// Display arrangement editing for this session (created on its first request; `queue` only).
+    private var displayArrangement: DisplayArrangementService?
     /// Window mode: whose sound the audio stream carries (`queue` only).
     private var windowAudioSources: WindowAudioSources?
     private var windowAudioGeneration: UInt64 = 0
@@ -912,6 +994,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // controller's own migration), so the receiver must ask again on the
     // new connection.
     private let sessionInputGrant = SessionInputGrantBox()
+    private let inputRequestRevision = OSAllocatedUnfairLock(initialState: UInt64(0))
     private var nativeAppGestureState = NativeAppGestureSessionState()
     private var loggedNativeGestureLimitation = false
 
@@ -933,6 +1016,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // `queue`.
     private var captureRecoveryBudget = CaptureRecoveryBudget()
     private var captureRecoveryScheduled = false
+    #if DEBUG
+    private var suppressCaptureRecoveryTimerForTesting = false
+    #endif
     // Display sleep and screen lock make every recovery attempt fail until
     // the user is back, so rounds are deferred instead of spent on them —
     // otherwise any sleep longer than the budget ends the session. Set while
@@ -969,6 +1055,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // and dial generation all live on `transportController` now — see
     // MacSenderTransportController.swift.
     private var lastCursorSent: (x: Double, y: Double, visible: Bool) = (-1, -1, false)
+    /// After a reset: nothing counts as sent, and the receiver may still show a cursor from
+    /// before (a rebuild keeps its connection), so the next poll sends either a position or
+    /// one hidden report.
+    private static let cursorEchoUnsent: (x: Double, y: Double, visible: Bool) = (-1, -1, true)
+    /// Mirror/Extend: hidden reports with the cursor's position on another display.
+    private var offDisplayCursor = OffDisplayCursorReports()
+    /// Window mode: the last hidden report carried an off-pane position (a plain hidden report
+    /// must follow when it no longer applies, so the receiver drops its locator).
+    private var offPaneReported = false
     private var lastCursorPNGHash = 0
     private var cursorSeq: UInt64 = 0
     // Caret-following Zoom While Typing (PROTOCOL.md 6.11): while this
@@ -1027,6 +1122,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // so — like `captureGeneration`/`audioGeneration` — they live on
     // `pipelineState`.
     private var wakeCaptureObserver: NSObjectProtocol?
+    private var displaySleepObserver: NSObjectProtocol?
     // Not itself part of the wake-capture-recovery machinery above — this is
     // the fixed 60s post-authentication display/system-sleep stabilization
     // hold (see WakeStabilizationAssertion), armed for every route.
@@ -1043,6 +1139,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // different generation) by the poll itself.
     private var mirrorUnavailableOfferGeneration: UInt64?
     private var wakeCaptureRecoveryScheduled = false
+    /// `queue` only. A Window-mode start is waiting for a sleeping display
+    /// (`awaitWindowCarrierReadiness`) and will start the carrier stream
+    /// itself: the wake it asked for must not start one too (#255).
+    private var windowStartAwaitingDisplay = false
+    /// `queue` only. A re-admission's capture reconcile was left to a Window start holding the
+    /// carrier; it runs when the hold ends, in case that start ended without building one.
+    private var readmissionReconcileDeferred = false
     private var wakeCaptureRecoveryRunning = false
     // Display-topology generation (distinct from `captureGeneration`/session
     // generation): bumped on every topology-changing notification so an
@@ -1122,6 +1225,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// (or a live `extendShapeRequest`) is known, it takes over for this
     /// peer specifically — see `applyExtendShape`.
     private var extendShapePreference: ExtendDisplayShapePreference
+    /// Desktop Size the live Extend display actually reached (set once a
+    /// mode's capture is running; unchanged by a rolled-back attempt).
+    private var reachedDesktopSize: ExtendDesktopSize?
+    /// Points plan of the most recent Extend setup/resize attempt, so the
+    /// reconfigure loop can tell whether the stored preference moved while
+    /// that attempt was running.
+    private var lastAttemptedExtendPlan: ExtendDisplayPlan?
     /// Receiver-enforced max-FPS preference (PART 2/3). Same seeding
     /// convention as `extendShapePreference`: the Mac-wide/constructor
     /// default until a peer's own stored preference (or a live
@@ -1139,7 +1249,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
          streamingPriority: StreamingPriority = .auto,
          codecPreference: CodecPreference = .auto,
          streamingMode: StreamingMode? = nil,
-         customFrameRateSelection: CustomFrameRateSelection? = nil) {
+         customFrameRateSelection: CustomFrameRateSelection? = nil,
+         adaptiveAutomatic: Bool = false) {
         self.transport = transport
         self.endpointName = name
         self.mode = mode
@@ -1153,6 +1264,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         self.customFPS = customFPS
         self.reportedStreamingMode = streamingMode
         self.reportedCustomFrameRate = customFrameRateSelection
+        self.adaptive = AdaptiveStreamingCoordinator(
+            enabled: adaptiveAutomatic, streamingMode: streamingMode, displayMode: MacSender.adaptiveMode(mode),
+            log: { Log.info($0) })
+        self.adaptiveMeasuresEncodeLatency = adaptive.announcesAdaptive
         self.extendShapePreference = extendShapePreference
         self.receiverMaxFPSPreference = receiverMaxFPSPreference
         self.streamingPriority = streamingPriority
@@ -1166,6 +1281,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.setSpecific(key: queueKey, value: ())
         transportController.delegate = self
         selfBox.install(self)
+        adaptive.applier = self
+        adaptive.recorder = diagnostics
     }
 
     // MARK: - Queue ownership
@@ -1276,9 +1393,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func sendExtendShapeState() {
         guard let info = lastHello,
               info.protocolVersion >= WireProtocol.extendShapeWireVersion else { return }
-        var dict = extendShapePreference.wireFields
+        // Always carries `desktopSize` (PROTOCOL.md 6.7: its presence tells
+        // the receiver this Mac supports it).
+        var dict = reportedExtendShape.wireFields
         dict["type"] = WireMessage.extendShapeState
         sendJSONObject(dict)
+    }
+
+    /// The shape/Desktop Size actually in effect, which can differ from the
+    /// stored request when an in-place resize rolled back to the last usable
+    /// mode — pickers then snap back to what was really reached.
+    private var reportedExtendShape: ExtendDisplayShapePreference {
+        var reported = extendShapePreference
+        if mode == .extend, virtualDisplay != nil, let reached = reachedDesktopSize {
+            reported.desktopSize = reached
+        }
+        return reported
     }
 
     /// The Mac's own per-device Extend Display control (`ReceiverDeviceDetailView`)
@@ -1317,9 +1447,30 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             await self.reconfigure(info)
             self.queue.async {
                 guard let self = selfBox.currentOnQueue() else { return }
+                // Report what was actually reached (a rolled-back resize
+                // keeps the old mode) so the Mac's and the receiver's
+                // pickers both snap back instead of showing a size that
+                // never took effect.
+                let reported = self.reportedExtendShape
+                let sink = self.statusSink
+                Task { @MainActor in sink.publishExtendShapeChanged(reported) }
                 self.sendExtendShapeState()
             }
         }
+    }
+
+    /// The Extend points plan for `info` from the CURRENT stored preference
+    /// (the per-peer store wins over the in-memory copy, exactly as in
+    /// `setupExtend`/`resizeExistingDisplay`).
+    private func currentExtendPlan(for info: PhoneInfo) -> ExtendDisplayPlan {
+        if let peerID = info.id, let stored = ExtendDisplayShapeStore.load(peerID: peerID) {
+            extendShapePreference = stored
+        }
+        let physicalAspect = Double(info.pixelsWide) / Double(info.pixelsHigh)
+        let resolvedAspect = extendShapePreference.resolvedAspect(receiverPhysicalAspect: physicalAspect)
+        return ExtendDisplayPlan.resolve(
+            receiverPixelsWide: info.pixelsWide, receiverPixelsHigh: info.pixelsHigh,
+            aspect: resolvedAspect, desktopSize: extendShapePreference.desktopSize)
     }
 
     /// PART 4/9: unlike `sendExtendShapeState`, max-FPS state is meaningful
@@ -1472,6 +1623,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `WireProtocol.sessionScopedInputConsentWireVersion`); `allowed`
     /// alone remains a correct summary for every older peer.
     private func sendAllowInputState(state: SessionInputWireState? = nil) {
+        if !trackpadPeekAllowed(generation: activeConnectionGeneration) { stopTrackpadPeek() }
+        displayArrangement?.authorizationChanged()
         let allowed = sessionAuthorization.inputAllowed(masterEnabled: InputPolicy.allowsInput())
         let resolvedState = state ?? (allowed ? .allowed : .off)
         sendJSONObject(["type": WireMessage.allowInputState,
@@ -1530,10 +1683,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `resolveInputControlRequest`), never directly from a wire handler.
     /// Inert when that connection is no longer the live admitted one — a
     /// decision made for connection A never grants connection B.
-    func grantSessionInput(generation: UInt64) {
+    func grantSessionInput(generation: UInt64, requestRevision: UInt64? = nil) {
         let selfBox = self.selfBox
         queue.async {
             guard let self = selfBox.currentOnQueue() else { return }
+            if let requestRevision, !self.inputRequestIsCurrent(generation: generation, revision: requestRevision) { return }
             // A decision that raced a Fast User Switch out of this login
             // session grants nothing (`InputControlRequestRoute`).
             guard LoginSessionConsole.shared.isOnConsole else {
@@ -1551,6 +1705,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             let sink = self.statusSink
             Task { @MainActor in sink.publishSessionInputGrantChanged(true) }
         }
+    }
+
+    func inputRequestIsCurrent(generation: UInt64, revision: UInt64) -> Bool {
+        sessionAuthorization.isAdmitted(generation: generation)
+            && inputRequestRevision.withLock { $0 == revision }
     }
 
     /// Which lock state this sender reads (tests set their own; the app keeps `.shared` current).
@@ -1635,7 +1794,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// weren't allowed must not count as sent).
     private func resetCursorEcho() {
         lastCursorPNGHash = 0
-        lastCursorSent = (-1, -1, false)
+        lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
     }
 
@@ -1681,6 +1840,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         lockScreenInputGate.set(view: view)
         lockScreenRefusalLogged = false
         lastPixelBuffer = nil
+        diagnosticsLastCapturePTS = nil
         needsKeyframe = true
         lockScreenFrames.start(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         lockScreenLastInput = ProcessInfo.processInfo.systemUptime
@@ -1692,6 +1852,48 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         Log.info("lockScreen: shown on \(endpointName)")
         sendLockState()
         sendVideoState()
+        ensureLockScreenCapture(view: view)
+    }
+
+    /// `queue` (#255): the view needs a picture of the login window made after it began. Capture
+    /// on Automatic moves to the main display, where macOS draws the login window; a stream that
+    /// sends nothing new (a still login window) is rebuilt; a capture that is down recovers now
+    /// rather than after an unlock. Every frame still passes `LockScreenFrameGate`.
+    private func ensureLockScreenCapture(view: Int) {
+        let main = CGMainDisplayID()
+        let meowIDs = VirtualDisplayRegistry.shared.displayIDs
+        if mode == .mirror, LockScreenCapturePolicy.shouldMoveToMain(
+            selectedUUID: mirrorDisplayUUID, captureDisplayID: captureDisplayID, main: main,
+            mainUsable: DisplayHealth.isUsable(main), meowDisplayIDs: meowIDs) {
+            Log.info("lockScreen: capturing display \(captureDisplayID), login window is on main \(main) — moving")
+            scheduleWakeCaptureRecovery(reason: "lockScreenMainDisplay")
+        }
+        if captureOwnership.liveStream == nil, captureDisplayID != 0 {
+            scheduleCaptureRecovery()
+        }
+        let selfBox = self.selfBox
+        for (index, delay) in LockScreenCapturePolicy.freshFrameChecks.enumerated() {
+            queue.asyncAfter(deadline: .now() + delay) {
+                guard let self = selfBox.currentOnQueue() else { return }
+                let action = LockScreenCapturePolicy.freshFrameAction(
+                    viewStillLive: self.lockScreenLive && self.lockScreenView == view,
+                    keyframeSent: self.lockScreenFrames.keyframeSent,
+                    captureLive: self.captureOwnership.liveStream != nil,
+                    captureEstablished: self.captureDisplayID != 0, mirror: self.mode == .mirror)
+                switch action {
+                case .none:
+                    return
+                case .recoverCapture:
+                    Log.info("lockScreen: no picture after \(delay)s, capture is down — recovering (check \(index + 1))")
+                    self.scheduleCaptureRecovery()
+                case .rebuildCapture:
+                    Log.info("lockScreen: no new picture after \(delay)s — rebuilding capture (check \(index + 1)) "
+                        + "display=\(self.captureDisplayID) main=\(CGMainDisplayID()) "
+                        + "mainAsleep=\(CGDisplayIsAsleep(CGMainDisplayID()) != 0)")
+                    self.scheduleWakeCaptureRecovery(reason: "lockScreenNoFreshFrame")
+                }
+            }
+        }
     }
 
     /// `queue`. Held keys and buttons are released; the picture stops again while locked. The
@@ -1720,6 +1922,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         lockScreenIdleTimer = nil
         inputInjector?.cancelActiveInput()
         nativeAppGestureState.cancelAll()
+        applyAdaptiveChangesDeferredByLockScreen()
         return true
     }
 
@@ -1817,6 +2020,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.nativeAppGestureState.cancelAll()
                 // Nothing from before the lock is kept to be shown again (a replay or keyframe).
                 self.lastPixelBuffer = nil
+                self.diagnosticsLastCapturePTS = nil
             }
             self.syncWorkspaceSuspension()
             guard self.sessionAuthorization.isAdmitted, self.lastHello != nil else { return }
@@ -1891,6 +2095,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // when it commits. Nothing to reconfigure yet.
             audioEnabled = enabled
             sendAudioState()
+            if enabled, !videoEnabled, sessionAuthorization.isAdmitted,
+               !captureOwnership.isStartInFlight, !captureRebuild.isBusy,
+               captureStateSnapshot().phase == .running,
+               updateCaptureState({ $0.unexpectedStop() }) {
+                scheduleCaptureRecovery()
+            } else if !enabled, !videoEnabled, sessionAuthorization.isAdmitted,
+                      captureRecoveryScheduled, !captureOwnership.isStartInFlight,
+                      !captureRebuild.isBusy, captureStateSnapshot().phase == .recovering {
+                // With no requested media the controls-only session is idle,
+                // not waiting for capture. Pause/terminal states stay closed.
+                _ = updateCaptureState { $0.captureStarted() }
+            }
             return
         }
         let update = updateLiveCapture(stream) { $0.capturesAudio = enabled }
@@ -2055,7 +2271,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                         }
                         sender.queue.async {
                             let sender = owner.sender
-                            sender.applyVideoEnabled(false)
+                            if !sender.stopped { sender.applyVideoEnabled(sender.desiredVideoEnabled) }
                             Task { @MainActor in completion() }
                         }
                     }
@@ -2166,6 +2382,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case .mirror:
             if DisplayHealth.hasUsablePhysicalDisplay(excluding: nil) {
                 try await startMirrorCaptureUsingPreference(sessionGeneration: admittedGeneration)
+            } else if try await awaitMirrorDisplayReadiness(sessionGeneration: admittedGeneration) {
+                try await startMirrorOnceDisplayReturned(sessionGeneration: admittedGeneration)
             } else {
                 try await offerExtendOrFailMirror(info: admitted.info, sessionGeneration: admittedGeneration)
             }
@@ -2287,6 +2505,87 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// alone changes nothing here — the receiver's own "Use Extend" tap (if
     /// it still arrives) remains a perfectly valid request regardless of
     /// what the physical topology looks like by then.
+    /// Mirror found no usable physical display at admission (#255). Right
+    /// after a sleep or a network wake that is usually a display still
+    /// asleep or still coming up, not one that is gone: ask macOS once to
+    /// wake its displays (the same public user-activity call Wake & Connect
+    /// makes, for this admitted session) and give the topology a bounded
+    /// `MirrorUnavailableOfferPolicy.readinessGrace` to settle. True once a
+    /// physical display is stably usable; false sends the Extend offer. Not
+    /// reached when a display is already usable, so it adds no wait then.
+    /// Only a session the user asked for may wake the Mac (`StartWakePolicy`):
+    /// any other waits the same way without waking it, and while the displays
+    /// sleep it keeps waiting past the grace, so a Mac that wakes by itself or
+    /// by Wake Mac is mirrored with no tap and no Extend offer.
+    private func awaitMirrorDisplayReadiness(sessionGeneration: UInt64) async throws -> Bool {
+        guard authenticatedSession.isLive(generation: sessionGeneration) else { throw CancellationError() }
+        let grace = MirrorUnavailableOfferPolicy.readinessGrace
+        let mayWake = try await startMayWake(sessionGeneration: sessionGeneration)
+        if mayWake {
+            let promotion = InteractiveWakePromotion.promote(reason: "MEOW Mirror Display")
+            Log.info("displayDebug: mirrorReadiness no usable display yet — waiting up to \(Int(grace))s "
+                + "promoteResult=\(promotion.result)")
+        } else {
+            Log.info("displayDebug: mirrorReadiness no usable display yet and this session was not "
+                + "requested by the user — waiting up to \(Int(grace))s without waking the Mac")
+        }
+        let start = ContinuousClock.now
+        var stability = DisplayStabilityTracker()
+        var graceEnd = start + .seconds(grace)
+        while true {
+            while ContinuousClock.now < graceEnd {
+                try await Task.sleep(for: .milliseconds(500))
+                guard !stopped, authenticatedSession.isLive(generation: sessionGeneration) else { throw CancellationError() }
+                if stability.recordSample(usable: DisplayHealth.hasUsablePhysicalDisplay(excluding: nil)) {
+                    Log.info("displayDebug: mirrorReadiness display ready after \(ContinuousClock.now - start)")
+                    return true
+                }
+            }
+            // A session that may not wake the Mac stays pending while its displays sleep: the
+            // user's Wake Mac, or macOS waking by itself (`screensDidWake`), completes it.
+            let asleep = try await onQueue { sender in sender.currentDisplaysAsleep() }
+            guard StartWakePolicy.keepsWaitingAfterGrace(mayWake: mayWake, displaysAsleep: asleep) else { break }
+            graceEnd = ContinuousClock.now + .seconds(grace)
+        }
+        Log.info("displayDebug: mirrorReadiness no usable display after \(Int(grace))s — offering Extend")
+        return false
+    }
+
+    /// Whether this admitted session was explicitly requested, so its start may wake the Mac
+    /// (`StartWakePolicy`). Decided from the intent recorded at this generation's admission.
+    private func startMayWake(sessionGeneration: UInt64) async throws -> Bool {
+        try await onQueue { sender in
+            StartWakePolicy.mayWake(
+                admittedGeneration: sessionGeneration,
+                sessionIsAdmitted: sender.sessionAuthorization.isAdmitted(generation: sessionGeneration),
+                recorded: sender.admittedSessionIntent)
+        }
+    }
+
+    /// Starts Mirror once a waiting display is back (the readiness wait, or
+    /// the offer's poll). The wake that brought it back usually also fires
+    /// `screensDidWake`, whose wake recovery starts Mirror for this session on
+    /// its own: a second start would fail ("capture stream is already active")
+    /// or supersede that one. Waits, bounded, for a wake recovery in progress,
+    /// then starts only if nothing is capturing yet.
+    private func startMirrorOnceDisplayReturned(sessionGeneration: UInt64) async throws {
+        let pollsLeft = Int(MirrorUnavailableOfferPolicy.wakeRecoverySettle / 0.25)
+        for poll in 0...pollsLeft {
+            let (recovering, capturing) = try await onQueue { sender in
+                (sender.wakeCaptureRecoveryScheduled || sender.wakeCaptureRecoveryRunning,
+                 sender.captureOwnership.liveStream != nil)
+            }
+            if capturing {
+                Log.info("displayDebug: mirrorReadiness wake recovery already started Mirror")
+                return
+            }
+            if !recovering || poll == pollsLeft { break }
+            try await Task.sleep(for: .milliseconds(250))
+            guard !stopped, authenticatedSession.isLive(generation: sessionGeneration) else { throw CancellationError() }
+        }
+        try await startMirrorCaptureUsingPreference(sessionGeneration: sessionGeneration)
+    }
+
     private func offerExtendOrFailMirror(info: PhoneInfo, sessionGeneration: UInt64) async throws {
         guard MirrorUnavailableOfferPolicy.shouldOffer(
             hasUsablePhysicalDisplay: false, receiverProtocolVersion: info.protocolVersion
@@ -2330,7 +2629,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 mirrorUnavailableOfferGeneration = nil
                 Log.info("displayDebug: mirrorUnavailable offer cleared generation=\(sessionGeneration) "
                     + "— a physical display returned and stayed stable, resuming Mirror")
-                try await startMirrorCaptureUsingPreference(sessionGeneration: sessionGeneration)
+                try await startMirrorOnceDisplayReturned(sessionGeneration: sessionGeneration)
                 return
             }
         }
@@ -2419,7 +2718,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func makeVirtualDisplayIfNotStale(
         ownerGeneration: UInt64?, name: String, pointsWide: Int, pointsHigh: Int,
         sizeInMillimeters: CGSize, serialNum: UInt32, productID: UInt32, refreshRate: Int,
-        arrangementKey: String, sizeInPoints: CGSize
+        arrangementKey: String, sizeInPoints: CGSize, reservedPointsPerAxis: Int
     ) throws -> CGDirectDisplayID? {
         guard !isExtendSetupStale(ownerGeneration: ownerGeneration) else { throw CancellationError() }
         // Headless (no usable physical display exists): place the VD at
@@ -2439,6 +2738,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                               productID: productID,
                               refreshRate: refreshRate,
                               restoreOrigin: restoreOrigin,
+                              reservedPointsPerAxis: reservedPointsPerAxis,
                               owner: ObjectIdentifier(self),
                               onOriginChange: { origin, currentSize in
                                   DisplayArrangement.save(origin: origin, size: currentSize,
@@ -2446,6 +2746,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                               }) else { return nil }
         guard !isExtendSetupStale(ownerGeneration: ownerGeneration) else { throw CancellationError() }
         virtualDisplay = vd
+        ownArrangementKeyState.withLockUnchecked { $0 = arrangementKey }
         return vd.displayID
     }
 
@@ -2472,17 +2773,24 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // = native pixels / 2 (rounded down to even for the encoder) when
         // the shape matches the phone's own aspect; otherwise the shape's
         // own ratio governs — see `ExtendDisplaySizing`.
-        let (pointsWide, pointsHigh) = ExtendDisplaySizing.pointSize(
-            receiverPixelsWide: info.pixelsWide, receiverPixelsHigh: info.pixelsHigh, aspect: resolvedAspect)
+        // Desktop Size scales the published points (smaller desktop = bigger
+        // text); the declared physical size and the descriptor's resize
+        // reservation below stay based on the UNSCALED points.
+        let plan = ExtendDisplayPlan.resolve(
+            receiverPixelsWide: info.pixelsWide, receiverPixelsHigh: info.pixelsHigh,
+            aspect: resolvedAspect, desktopSize: extendShapePreference.desktopSize)
+        lastAttemptedExtendPlan = plan
+        let pointsWide = plan.wide
+        let pointsHigh = plan.high
         #if DEBUG
         Log.info("extendDebug: setupExtend shape=\(extendShapePreference.shape.rawValue) "
-            + "useFullDisplay=\(extendShapePreference.useFullDisplay) physicalAspect=\(physicalAspect) "
+            + "useFullDisplay=\(extendShapePreference.useFullDisplay) "
+            + "desktopSize=\(extendShapePreference.desktopSize.rawValue) physicalAspect=\(physicalAspect) "
             + "resolvedAspect=\(resolvedAspect) virtualDisplayPoints=\(pointsWide)x\(pointsHigh)")
         #endif
-        // Rough physical size so macOS picks a sane default UI scale.
-        let mm = pointsWide >= pointsHigh
-            ? CGSize(width: 147, height: 68)
-            : CGSize(width: 68, height: 147)
+        // Desktop Size changes logical points, not the declared physical
+        // display. Preserve the physical-sizing policy on UNSCALED points.
+        let mm = ExtendPhysicalSize.millimetres(pointsWide: plan.unscaledWide, pointsHigh: plan.unscaledHigh)
         // Encoder-safe FPS (PART 1/7) depends on the actual encode pixel
         // size, not the shape/points alone — compute it from the same
         // `clampedCaptureSize` the capture start path below uses, so the
@@ -2490,7 +2798,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // encoder can't actually sustain at this size.
         let (virtualDisplayCaptureW, virtualDisplayCaptureH) = clampedCaptureSize(
             pointsWide: pointsWide, pointsHigh: pointsHigh, info: info)
-        let virtualDisplayFPS = effectiveFPS(width: virtualDisplayCaptureW, height: virtualDisplayCaptureH).fps
+        let virtualDisplayFPS = todayEffectiveFPS(width: virtualDisplayCaptureW, height: virtualDisplayCaptureH).fps
+        adaptive.setSourceRefresh(virtualDisplayFPS)
 
         // USB sessions can start before lockdown resolves the device name —
         // fall back to the kind from the hello rather than the generic label.
@@ -2508,6 +2817,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // session serial, which is at least orientation-stable.
         let arrangementKey = info.id ?? String(format: "serial-%08x", displaySerial)
         let sizeInPoints = CGSize(width: pointsWide, height: pointsHigh)
+        // Reserve the UNSCALED long edge so a later Desktop Size change (or
+        // rotation) always fits through an in-place resize.
+        let reservedPointsPerAxis = plan.reservedPointsPerAxis
         // Creating a display whose serial is still registered fails — e.g. a
         // just-quit instance's display lingers in WindowServer for a moment
         // after the process dies. Retry through that window instead of
@@ -2597,7 +2909,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                         productID: VirtualDisplayIdentityPlanner.identity(serial: serial, offset: totalOffset).productID,
                         refreshRate: virtualDisplayFPS,
                         arrangementKey: arrangementKey,
-                        sizeInPoints: sizeInPoints)
+                        sizeInPoints: sizeInPoints,
+                        reservedPointsPerAxis: reservedPointsPerAxis)
                 }
                 if createdID != nil { break }
                 Log.info("virtual display creation failed (identity +\(totalOffset), attempt \(attempt + 1)) — retrying")
@@ -2670,6 +2983,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         #endif
         try await startCapture(display: display, pixelsWide: captureW, pixelsHigh: captureH,
                                sessionGeneration: sessionGeneration)
+        reachedDesktopSize = extendShapePreference.desktopSize   // the plan's value (local copy)
         await logDisplayTopologyDiagnostics(reason: "setupExtend", vdID: vdID)
 
         // Debug aid (`defaults write com.raisecaterror.meowdisplay.mac testPattern -bool true`):
@@ -2685,17 +2999,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// until the built display matches the latest hello, so rotations that
     /// arrive mid-rebuild aren't lost (and rapid flip-flops settle once).
     /// `queue` only, like the capture lifecycle it guards: one rebuild at a
-    /// time.
-    private var reconfiguring = false
+    /// time. A request that arrives while an adaptive raster restart holds
+    /// the pipeline is queued and runs right after it (#123 F3): user-driven
+    /// geometry always wins over adaptive tuning.
+    private var captureRebuild = CaptureRebuildArbiter()
     private func reconfigure(_ info: PhoneInfo) async {
         let began = (try? await onQueue { sender -> Bool in
-            guard !sender.reconfiguring, !sender.stopped else { return false }
-            sender.reconfiguring = true
-            return true
+            guard !sender.stopped else { return false }
+            return sender.captureRebuild.requestGeometry()
         }) ?? false
         guard began else { return }
         let selfBox = self.selfBox
-        defer { queue.async { selfBox.currentOnQueue()?.reconfiguring = false } }
+        defer { queue.async { selfBox.currentOnQueue()?.finishCaptureRebuild() } }
         var target = info
         while !stopped {
             Log.info("reconfiguring for \(target.pixelsWide)x\(target.pixelsHigh)")
@@ -2757,6 +3072,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 target = latest   // rotated again while we were rebuilding
                 continue
             }
+            // A shape/Desktop Size saved while this pass was running is
+            // dropped by the `reconfiguring` guard above, so re-resolve the
+            // points from the CURRENT stored preference and go again if they
+            // moved. A rolled-back attempt resolves to the same points as it
+            // attempted, so this cannot loop on a mode macOS refuses.
+            if let attempted = lastAttemptedExtendPlan,
+               ExtendDisplayPlan.needsAnotherPass(applied: attempted, current: currentExtendPlan(for: target)) {
+                Log.info("extend preference changed during reconfigure — running again")
+                continue
+            }
             return
         }
     }
@@ -2793,22 +3118,21 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard !isStale() else { throw CancellationError() }
 
-        if let peerID = info.id, let stored = ExtendDisplayShapeStore.load(peerID: peerID) {
-            extendShapePreference = stored
-        }
-        let physicalAspect = Double(info.pixelsWide) / Double(info.pixelsHigh)
-        let resolvedAspect = extendShapePreference.resolvedAspect(receiverPhysicalAspect: physicalAspect)
-        let (pointsWide, pointsHigh) = ExtendDisplaySizing.pointSize(
-            receiverPixelsWide: info.pixelsWide, receiverPixelsHigh: info.pixelsHigh, aspect: resolvedAspect)
+        let plan = currentExtendPlan(for: info)
+        lastAttemptedExtendPlan = plan
+        let attemptedDesktopSize = extendShapePreference.desktopSize
+        let pointsWide = plan.wide
+        let pointsHigh = plan.high
         let arrangementKey = info.id ?? String(format: "serial-%08x", displaySerial)
         let size = CGSize(width: pointsWide, height: pointsHigh)
         let (resizeCaptureW, resizeCaptureH) = clampedCaptureSize(
             pointsWide: pointsWide, pointsHigh: pointsHigh, info: info)
-        let targetFPS = effectiveFPS(width: resizeCaptureW, height: resizeCaptureH).fps
+        let targetFPS = todayEffectiveFPS(width: resizeCaptureW, height: resizeCaptureH).fps
+        adaptive.setSourceRefresh(targetFPS)
         #if DEBUG
         Log.info("extendDebug: resizeExistingDisplay id=\(vd.displayID) "
-            + "shape=\(extendShapePreference.shape.rawValue) resolvedAspect=\(resolvedAspect) "
-            + "targetPoints=\(pointsWide)x\(pointsHigh)")
+            + "shape=\(extendShapePreference.shape.rawValue) desktopSize=\(attemptedDesktopSize.rawValue) "
+            + "targetPoints=\(pointsWide)x\(pointsHigh) unscaled=\(plan.unscaledWide)x\(plan.unscaledHigh)")
         #endif
 
         // Brings the CURRENT vd mode online end-to-end: fresh SCK match +
@@ -2862,6 +3186,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
         do {
             try await attachCurrentMode(pointsWide: pointsWide, pointsHigh: pointsHigh, size: size)
+            reachedDesktopSize = attemptedDesktopSize
             return true
         } catch is CancellationError {
             throw CancellationError()
@@ -2898,6 +3223,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// The capture scale: the quality's, times the adaptive plan's raster.
+    private var captureScale: Double { adaptive.captureScale(today: quality.scale) }
+
     /// hello.maxEncodeWide/High (PROTOCOL.md 6.5): a big panel does not imply
     /// a big decoder. Caps the stream at the receiver's advertised decode
     /// ceiling — SCK scales the capture — while the desktop keeps its full
@@ -2917,13 +3245,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `setupEncoder` goes on to pick — never a larger, unverified HEVC
     /// number invented ahead of hardware testing.
     private func clampedCaptureSize(pointsWide: Int, pointsHigh: Int, info: PhoneInfo) -> (Int, Int) {
-        let nativeW = (Int(Double(pointsWide * 2) * quality.scale)) & ~1
-        let nativeH = (Int(Double(pointsHigh * 2) * quality.scale)) & ~1
         let (maxWide, maxHigh) = CodecDecodeCeiling.applicable(
             codec: .h264, legacyMaxEncodeWide: info.maxEncodeWide, legacyMaxEncodeHigh: info.maxEncodeHigh)
-        let (captureW, captureH) = DecodeCeiling.clamp(
-            width: nativeW, height: nativeH, maxWide: maxWide, maxHigh: maxHigh)
-        if captureW != nativeW || captureH != nativeH {
+        // Total sizing math (`PeerDisplayBounds`): the same sizes as before for
+        // every real display, and no trap for any other.
+        let size = PeerDisplayBounds.extendCapture(
+            pointsWide: pointsWide, pointsHigh: pointsHigh, scale: captureScale, maxWide: maxWide, maxHigh: maxHigh)
+        let (captureW, captureH) = size.capture
+        if captureW != size.native.width || captureH != size.native.height {
             Log.info("stream capped at \(captureW)x\(captureH) by the receiver's decode ceiling "
                 + "\(maxWide ?? 0)x\(maxHigh ?? 0)")
         }
@@ -2944,6 +3273,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// flight for the whole app), checks for cancellation every second while macOS's capture
     /// service is slow, and stops after `displayListingBudget` instead of waiting without end.
     private func findSCDisplay(id: CGDirectDisplayID, expectedSize: CGSize? = nil,
+                               budget: Duration = MacSender.displayListingBudget,
                                isCancelled: () -> Bool = { false }) async throws -> SCDisplay {
         var lastDisplayCount = 0
         var answers = 0
@@ -2956,14 +3286,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         while answers < 20 {
             guard !stopped, !isCancelled() else { throw CancellationError() }
             let waited = ContinuousClock.now - began
-            guard waited < Self.displayListingBudget else {
+            guard waited < budget else {
                 Log.info("captureService: display \(id) not listed after \(ShareableContent.milliseconds(waited)) ms "
                     + "(\(answers) answers) — giving up")
                 throw NSError(domain: "MacSender", code: 13, userInfo: [NSLocalizedDescriptionKey:
                     "macOS's screen capture service didn't answer in time. Another app may be sending it many "
                     + "requests (for example AltTab's window previews). Try again in a moment."])
             }
-            if waited >= .seconds(3), !reportedSlow {
+            if budget == Self.displayListingBudget, waited >= .seconds(3), !reportedSlow {
                 reportedSlow = true
                 Log.info("captureService: still waiting for macOS to list display \(id) after "
                     + "\(ShareableContent.milliseconds(waited)) ms")
@@ -3221,6 +3551,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         captureDisplayID = displayID
         capturePixelsWide = pixelsWide
         capturePixelsHigh = pixelsHigh
+        noteAdaptiveCaptureStart(displayID: displayID, displayWidth: displayWidth, displayHeight: displayHeight,
+                                 pixelsWide: pixelsWide, pixelsHigh: pixelsHigh)
         guard videoEnabled || desiredAudioEnabled else {
             // Nothing wants ScreenCaptureKit right now — stay a no-op
             // logical session exactly as before audio existed, rather than
@@ -3230,7 +3562,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             invalidateCapturePipeline(discardingLastFrame: true)
             _ = updateCaptureState { $0.captureStarted() }
             lastCursorPNGHash = 0
-            lastCursorSent = (-1, -1, false)
+            lastCursorSent = Self.cursorEchoUnsent
             lastCursorPane = nil
             startCursorEcho()
             sendDisplayState(captureStateSnapshot().receiverDisplayState)
@@ -3340,7 +3672,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         audioEnabled = plan.capture.capturesAudio
         liveCapture = LiveCaptureConfiguration(stream: stream, settings: plan.capture)
         lastCursorPNGHash = 0      // rotation rebuilds: re-send the sprite
-        lastCursorSent = (-1, -1, false)
+        lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
         startCursorEcho()
         // A capture that came back through any path (recovery, rotation,
@@ -3364,6 +3696,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         sendExtendShapeState()
         applyEffectiveFPSChange()   // a max-FPS change while it was starting
+        // An adaptive raster change that arrived while this capture was being
+        // set up (or a restart skipped because no stream was live) runs now.
+        recheckAdaptiveRasterAfterCaptureStart()
         Log.info("capture started: \(plan.capture.pixelsWide)x\(plan.capture.pixelsHigh) display \(displayID) "
             + "generation \(plan.captureGeneration) mode \(mode.rawValue) localCursor=\(localCursor) "
             + "video=\(videoEnabled) audio=\(audioEnabled)")
@@ -3417,20 +3752,32 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeCaptureObserver)
         }
         wakeCaptureObserver = nil
+        if let displaySleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displaySleepObserver)
+        }
+        displaySleepObserver = nil
         if let mirrorDisplayTopologyObserver {
             NotificationCenter.default.removeObserver(mirrorDisplayTopologyObserver)
         }
         mirrorDisplayTopologyObserver = nil
         virtualDisplay = nil   // releasing it removes the display
+        workspaceExtendedDisplay = nil
     }
 
     private func stopOnQueue() {
+        // Adaptive changes held for the lock screen view die with the
+        // session: ending the view below must not apply them (#123 F7).
+        _ = adaptiveLockScreenDeferral.take()
         endLockScreen()
         stopWorkspaceEngine()
         windowBrowser?.stop()
         windowBrowser = nil
+        stopTrackpadPeek()
         fileBrowser?.stop()
         fileBrowser = nil
+        // Display arrangement: a pending prompt goes, an unkept arrangement is put back.
+        displayArrangement?.sessionEnded()
+        displayArrangement = nil
         textCaretFollower.stop()
         let released = haltCaptureLifecycle()
         authenticatedSession.invalidate()
@@ -3589,6 +3936,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// grant an earlier connection held. A receiver that never requested/was
     /// never granted control stays gated out here even while the Mac master
     /// is fully on.
+    /// The same gates as `receiverInputIsAllowed()`, without its side effect (it cancels held
+    /// input when a gate is closed). For presentation decisions polled at the cursor rate.
+    private func receiverMayMovePointer() -> Bool {
+        sessionAuthorization.inputAllowed(masterEnabled: InputPolicy.allowsInput())
+            && captureStateSnapshot().allowsInput && privacyGate.allowsInput
+    }
+
     private func receiverInputIsAllowed() -> Bool {
         guard sessionAuthorization.inputAllowed(masterEnabled: InputPolicy.allowsInput()),
               captureStateSnapshot().allowsInput else {
@@ -3604,16 +3958,28 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return true
     }
 
-    /// Side-effect free and safe on any thread (every part is lock-protected or a defaults read):
-    /// whether the receiver on connection `generation` may still change this Mac right now. The
-    /// conditions of `receiverInputIsAllowed()` (Allow Input on, that same connection admitted and
-    /// granted, capture state allows input) without cancelling anything, plus this login session on
-    /// the console and no Privacy Shield unlock in progress. Fill/Restore on Mac asks it right before
-    /// its first Accessibility write, after the message itself passed `receiverInputIsAllowed()`.
+    private func usesTrackpadPoints(_ message: [String: Any]) -> Bool {
+        (lastHello?.protocolVersion ?? 0) >= WireProtocol.trackpadPointsWireVersion
+            && (message["trackpadPoints"] as? Bool) == true
+    }
+
+    private func allowsDesktopTrackpad(_ message: [String: Any]) -> Bool {
+        guard privacyGate.allowsInput else { return false }
+        if message[WorkspaceTrackpadWire.inputKey] as? Bool == true {
+            guard usesTrackpadPoints(message) || message[WireMessage.scrollAtCursor] as? Bool == true else { return false }
+            return mode == .window && videoEnabled && lastHello?.supportsWindowWorkspace == true
+                && controlStillAllowed(generation: activeConnectionGeneration)
+        }
+        return usesTrackpadPoints(message) && (!videoEnabled || (mode != .window && (message["confined"] as? Bool) != true))
+    }
+
+    /// Side-effect-free recheck immediately before a deferred Window or Overview action.
+    /// These controls require the original connection's grant, an unlocked desktop and the
+    /// Mac's Window streaming permission even if all three were present at request time.
     func controlStillAllowed(generation: UInt64) -> Bool {
         sessionAuthorization.isAdmitted(generation: generation)
-            && sessionAuthorization.inputAllowed(masterEnabled: InputPolicy.allowsInput())
-            && captureStateSnapshot().allowsInput
+            && receiverMayMovePointer()
+            && WindowStreamingPolicy.isAllowed()
             && LoginSessionConsole.shared.isOnConsole
             && !PrivacyShieldWindows.isUnlocking
     }
@@ -3645,9 +4011,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                   self.updateCaptureState({ $0.requestPause() }) else { return }
             self.sendDisplayState(.paused)
             self.inputInjector?.cancelActiveInput()
-            self.workspaceEngine?.setSuspended(true)
-            self.windowBrowser?.setActive(false)
-            self.streamingDisplayAwake.set(watching: false)
+            self.syncWorkspaceSuspension()
             self.invalidateCapturePipeline()
             self.captureDisplayID = 0   // paused — no active capture until resumeDisplay()
             let activeStream = self.stream
@@ -3791,8 +4155,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 if width <= 0 || height <= 0 {
                     (width, height) = lastHello.map {
                         clampedCaptureSize(pointsWide: vd.pointsWide, pointsHigh: vd.pointsHigh, info: $0)
-                    } ?? ((Int(Double(vd.pointsWide * 2) * quality.scale)) & ~1,
-                          (Int(Double(vd.pointsHigh * 2) * quality.scale)) & ~1)
+                    } ?? ((Int(Double(vd.pointsWide * 2) * captureScale)) & ~1,
+                          (Int(Double(vd.pointsHigh * 2) * captureScale)) & ~1)
                 }
                 try await startCapture(display: display, pixelsWide: width, pixelsHigh: height)
             }
@@ -3847,8 +4211,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 let display = try await findSCDisplay(id: vd.displayID, expectedSize: size)
                 let (width, height) = lastHello.map {
                     clampedCaptureSize(pointsWide: vd.pointsWide, pointsHigh: vd.pointsHigh, info: $0)
-                } ?? ((Int(Double(vd.pointsWide * 2) * quality.scale)) & ~1,
-                      (Int(Double(vd.pointsHigh * 2) * quality.scale)) & ~1)
+                } ?? ((Int(Double(vd.pointsWide * 2) * captureScale)) & ~1,
+                      (Int(Double(vd.pointsHigh * 2) * captureScale)) & ~1)
                 try await startCapture(display: display, pixelsWide: width, pixelsHigh: height)
             }
         } catch is CancellationError {
@@ -4163,6 +4527,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard videoEnabled || desiredAudioEnabled, !captureRecoveryScheduled,
               captureStateSnapshot().shouldRetryCapture else { return }
         captureRecoveryScheduled = true
+        #if DEBUG
+        if suppressCaptureRecoveryTimerForTesting { return }
+        #endif
         let attempt = captureRecoveryBudget.failedAttempts + 1
         if !waitingForConsole {
             Log.info("capture recovery starting mode=\(mode.rawValue) "
@@ -4174,7 +4541,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.captureRecoveryScheduled = false
             guard self.videoEnabled || self.desiredAudioEnabled, !self.stopped,
                   self.captureOwnership.liveStream == nil,
-                  self.captureStateSnapshot().shouldRetryCapture else { return }
+                  self.captureStateSnapshot().shouldRetryCapture,
+                  DisplayReadinessWait.wakeMayRebuildCarrier(startAwaitingDisplay: self.windowStartAwaitingDisplay)
+            else { return }
             // A doomed attempt must not count against the budget: re-arm
             // without running a round until the console can capture again.
             guard self.consoleCanCapture else {
@@ -4280,10 +4649,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
 
         let displayMode = CGDisplayCopyDisplayMode(display.displayID)
+        adaptive.setSourceRefresh(Self.physicalRefreshHz(display.displayID, mode: displayMode))
         let pixelsW = displayMode?.pixelWidth ?? display.width
         let pixelsH = displayMode?.pixelHeight ?? display.height
-        let nativeCaptureW = (Int(Double(pixelsW) * quality.scale)) & ~1
-        let nativeCaptureH = (Int(Double(pixelsH) * quality.scale)) & ~1
+        let nativeCaptureW = (Int(Double(pixelsW) * captureScale)) & ~1
+        let nativeCaptureH = (Int(Double(pixelsH) * captureScale)) & ~1
         // Clamp to the receiver's advertised decode ceiling (PROTOCOL.md
         // 6.5) exactly like Extend does via `clampedCaptureSize` — Mirror
         // used to skip this because capture started before any hello was
@@ -4353,8 +4723,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !isStale() else { throw CancellationError() }
         let (captureW, captureH) = lastHello.map {
             clampedCaptureSize(pointsWide: vd.pointsWide, pointsHigh: vd.pointsHigh, info: $0)
-        } ?? ((Int(Double(vd.pointsWide * 2) * quality.scale)) & ~1,
-              (Int(Double(vd.pointsHigh * 2) * quality.scale)) & ~1)
+        } ?? ((Int(Double(vd.pointsWide * 2) * captureScale)) & ~1,
+              (Int(Double(vd.pointsHigh * 2) * captureScale)) & ~1)
         try await startCapture(display: display, pixelsWide: captureW, pixelsHigh: captureH)
     }
 
@@ -4375,8 +4745,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// capturable displays while the main display sleeps or the screen is
     /// locked (display sleep drops capture seconds before the lock engages),
     /// so attempts then are doomed and must not count against the budget.
+    /// The exception is a receiver showing the lock screen (#255): the view
+    /// is the one case the lock screen may leave this Mac, and recovery used
+    /// to wait for the unlock the view itself was needed for. `queue`.
+    /// `queue`: capture may be recovered for the lock screen view: the view is
+    /// live on this connection, and capture was established for this session
+    /// (`captureDisplayID`). Before the first capture start (Mirror waiting for
+    /// a display, or its Extend offer), startup owns that start and the view
+    /// never races it. False the moment the view ends (hidden, idle, unlock,
+    /// revocation, another user, a new connection).
+    private var lockScreenViewNeedsCapture: Bool { lockScreenLive && captureDisplayID != 0 }
+
     private var consoleCanCapture: Bool {
-        consoleIsInteractive && CGDisplayIsAsleep(CGMainDisplayID()) == 0
+        LockScreenCapturePolicy.consoleCanCapture(
+            interactive: consoleIsInteractive, lockScreenViewLive: lockScreenViewNeedsCapture,
+            mainDisplayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+            captureDisplayAwake: captureDisplayID != 0 && CGDisplayIsAsleep(captureDisplayID) == 0)
     }
 
     /// On `queue`: after a recovery round, re-arm the loop while capture is
@@ -4384,10 +4768,19 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// dead this many rounds is not coming back by itself, and ending the
     /// session (display torn down, reconnect is the user's call) beats
     /// hammering WindowServer with create/destroy cycles forever.
-    private func recoveryRoundEnded() {
-        guard videoEnabled, captureStateSnapshot().shouldRetryCapture else { return }
+    private func recoveryRoundEnded(interactive: Bool? = nil) {
+        // The audio-only carrier needs the same bounded retries as video.
+        guard videoEnabled || desiredAudioEnabled,
+              captureStateSnapshot().shouldRetryCapture else { return }
         guard stream == nil else {
             captureRecoveryBudget.reset()
+            return
+        }
+        // A round run only for the lock screen view (#255) doesn't count: if
+        // ScreenCaptureKit can't capture this locked console, the session must
+        // not end for it. The view itself is bounded (idle timeout, unlock).
+        if !LockScreenCapturePolicy.failedRoundCounts(interactive: interactive ?? consoleIsInteractive) {
+            scheduleCaptureRecovery()
             return
         }
         let shouldRetry = captureRecoveryBudget.recordFailure()
@@ -4430,8 +4823,45 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             queue.async {
                 guard let self = selfBox.currentOnQueue() else { return }
                 self.topologyChanged(reason: "screensDidWake")
+                self.sendDisplaySleepState(asleep: false)
             }
         }
+        displaySleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+        ) { _ in
+            queue.async { selfBox.currentOnQueue()?.sendDisplaySleepState(asleep: true) }
+        }
+    }
+
+    /// `queue` (#255): tells the admitted receiver that this Mac's displays went to sleep or woke
+    /// (`MacDisplaySleepWire`). The session can stay up through display sleep with nothing to
+    /// capture; the receiver shows that, and offers its own explicit wake request. Nothing here
+    /// wakes the Mac.
+    private func sendDisplaySleepState(asleep: Bool) {
+        guard !stopped, sessionAuthorization.isAdmitted, lastHello != nil else { return }
+        Log.info("macPower: receiver told displayAsleep=\(asleep)")
+        sendJSONObject(MacDisplaySleepWire.message(asleep: asleep))
+    }
+
+    /// `queue`: where the displays stand now, for a connection that has just been admitted. Only
+    /// a report: nothing here wakes the Mac.
+    private func sendDisplaySleepSnapshot() {
+        sendDisplaySleepState(asleep: currentDisplaysAsleep())
+    }
+
+    private func currentDisplaysAsleep() -> Bool {
+        #if DEBUG
+        if let displaysAsleepForTesting { return displaysAsleepForTesting }
+        #endif
+        var count: UInt32 = 0
+        CGGetOnlineDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        if count > 0 { CGGetOnlineDisplayList(count, &ids, &count) }
+        // Public API only: the virtual display is told apart by this sender's own id; another
+        // app's virtual display would still count as physical here.
+        return MacDisplaySleepWire.snapshotAsleep(
+            displays: ids.map { (id: $0, asleep: CGDisplayIsAsleep($0) != 0) },
+            excluding: virtualDisplayID, mainAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0)
     }
 
     /// Called on `queue` for every topology-changing notification, for both
@@ -4464,6 +4894,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // Windows keep their own streams across display changes; only a
             // wake needs the carrier rebuilt (same as Mirror).
             guard reason == "screensDidWake" else { return }
+            // A start that is waiting for this very wake starts the carrier
+            // itself. Rebuilding it here as well made the two starts collide
+            // ("capture stream is already active") and ended the session.
+            guard DisplayReadinessWait.wakeMayRebuildCarrier(startAwaitingDisplay: windowStartAwaitingDisplay) else {
+                Log.info("displayDebug: windowReadiness wake rebuild left to the waiting start")
+                return
+            }
             let carrierSelfBox = self.selfBox
             Task { try? await carrierSelfBox.resolve()?.reattachWindowCarrier() }
         }
@@ -4629,10 +5066,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         } else {
             // Auto mode: the first display, skipping other devices'
             // MeowDisplay virtual displays (issue #20).
-            Log.info("wakeCapture: selectedUUID=none(Auto)")
-            let automaticID = MirrorSourceResolver.automatic(
-                in: Self.mirrorSourceCandidates(content.displays),
-                excluding: VirtualDisplayRegistry.shared.displayIDs)
+            // While a receiver shows the lock screen: the main display, where
+            // macOS draws the login window (#255).
+            let showingLockScreen = (try? await onQueue { sender in sender.lockScreenLive }) ?? false
+            Log.info("wakeCapture: selectedUUID=none(Auto) lockScreenView=\(showingLockScreen)")
+            let candidates = Self.mirrorSourceCandidates(content.displays)
+            let meowIDs = VirtualDisplayRegistry.shared.displayIDs
+            let automaticID = showingLockScreen
+                ? LockScreenCapturePolicy.automaticDisplay(in: candidates, excluding: meowIDs, main: mainID)
+                : MirrorSourceResolver.automatic(in: candidates, excluding: meowIDs)
             resolvedDisplay = automaticID.flatMap { id in content.displays.first(where: { $0.displayID == id }) }
         }
         guard let display = resolvedDisplay else {
@@ -4658,6 +5100,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         do {
             try await startMirrorCapture(display: display, sessionGeneration: sessionGeneration)
             Log.info("wakeCapture: startCaptureSucceeded")
+        } catch is CancellationError {
+            // Superseded by a newer start (Mirror startup, another recovery), a
+            // stop, a pause or the session ending: whoever won owns capture now.
+            // Marking an unexpected stop here would put a healthy new capture
+            // back into recovery, where keyboard input is refused.
+            Log.info("wakeCapture: startCaptureSuperseded")
+            wakeCaptureAwaitingFirstFrameGeneration = nil
+            wakeCaptureAwaitingEncodedFrameGeneration = nil
         } catch {
             Log.info("wakeCapture: startCaptureFailed error=\(error)")
             wakeCaptureAwaitingFirstFrameGeneration = nil
@@ -4917,6 +5367,47 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return false
     }
 
+    /// `queue` only: whether the hello handler may act on this hello.
+    ///
+    /// A hello that doesn't decode as `PhoneInfo` (a field of the wrong JSON
+    /// type, a fractional or out-of-range integer) changes nothing, exactly as
+    /// before; it is only reported like any other unparseable message (a byte
+    /// count, never its content). A hello that decodes but describes a display
+    /// no device has (`PeerDisplayBounds`) is a malformed peer: the session
+    /// ends before identity, readiness or any size is touched.
+    private func helloIsUsable(_ info: PhoneInfo?, payloadBytes: Int) -> Bool {
+        guard let info else {
+            handleUnparseableControlLogAction(
+                unparseableControlLogPolicy.record(payloadBytes, at: ProcessInfo.processInfo.systemUptime))
+            return false
+        }
+        if let field = PeerDisplayBounds.violation(
+            pixelsWide: info.pixelsWide, pixelsHigh: info.pixelsHigh, scale: info.scale) {
+            reportMalformedHello(field)
+            return false
+        }
+        return true
+    }
+
+    /// A paired receiver sent a hello whose display no device has: like a
+    /// QUIC protocol violation, the session stops (no redial for a peer that
+    /// authenticated and then misbehaved). The log names the field only
+    /// (this file's constant), never the value.
+    private func reportMalformedHello(_ field: PeerDisplayBounds.Field) {
+        guard !stopped else { return }
+        Log.info("SECURITY: hello refused — \(field.rawValue) out of range; ending session")
+        invalidateApplicationSession(reason: "malformedHello")
+        haltCaptureLifecycle()?.stopCapture { _ in }
+        transportController.cancelConnectionWithoutClearing()
+        helloContinuation?.resume(throwing: CancellationError())
+        helloContinuation = nil
+        let selfBox = self.selfBox
+        Task { @MainActor in
+            guard let self = selfBox.resolve() else { return }
+            self.onTrustFailure?("MeowDisplay stopped the session: the device described a display size it can't have. Update MeowDisplay on the device, then connect again.")
+        }
+    }
+
     private func reportTrustFailure() {
         guard !stopped else { return }
         invalidateApplicationSession(reason: "certificateRejected")
@@ -5104,33 +5595,86 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.asyncAfter(deadline: .now() + 2.0) {
             guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
             if self.transportController.isReady {
-                // Liveness + send-side health for the phone's overlay.
-                let elapsed = Date().timeIntervalSince(self.capWindowStart)
-                let capFps = elapsed > 0 ? Int(Double(self.capFrames) / elapsed) : 0
-                self.capFrames = 0
-                self.capWindowStart = Date()
-                let sorted = self.inputLatencies.sorted()
-                let inp50 = sorted.isEmpty ? 0 : sorted[sorted.count / 2].rounded()
-                let inp95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))].rounded()
-                #if DEBUG
-                let audioBitrateKbps = self.audioBytesThisWindow * 8 / 1000 / 2   // ~2s window
-                let audioSuffix = ",\"audioPkts\":\(self.audioPacketsThisWindow),\"audioKbps\":\(audioBitrateKbps)"
-                self.audioPacketsThisWindow = 0
-                self.audioBytesThisWindow = 0
-                #else
-                let audioSuffix = ""
-                #endif
-                // `encDrops`/`netDrops` are this ~2s window's drops (reset
-                // right after being sent), matching the `capFps` shape above
-                // — the HUD's `enc↓`/`net↓` want "recent", not a lifetime
-                // total that only ever climbs. `drops` (the sum) stays the
-                // session-lifetime total for anything relying on that legacy
-                // meaning.
-                let pingWindowDrops = self.pipelineState.drainPingWindowDrops()
-                self.sendJSONFrame("{\"type\":\"ping\",\"drops\":\(self.dropsTotal),\"encDrops\":\(pingWindowDrops.enc),\"netDrops\":\(pingWindowDrops.net),\"pending\":\(self.pipelineState.pendingSendsNow),\"inp50\":\(inp50),\"inp95\":\(inp95),\"capFps\":\(capFps)\(audioSuffix)}")
+                self.sendJSONFrame(self.buildPingJSON())
             }
             self.schedulePing()
         }
+    }
+
+    /// `queue` only, from `schedulePing` once the transport is ready: ends
+    /// this ~2 s window (resets its counters, runs the adaptive tick) and
+    /// returns the `ping` JSON to send.
+    private func buildPingJSON() -> String {
+        // Liveness + send-side health for the phone's overlay.
+        let elapsed = Date().timeIntervalSince(self.capWindowStart)
+        let capFps = elapsed > 0 ? Int(Double(self.capFrames) / elapsed) : 0
+        let adaptiveCapturedFrames = self.capFrames
+        self.capFrames = 0
+        self.capWindowStart = Date()
+        let sorted = self.inputLatencies.sorted()
+        let inp50 = sorted.isEmpty ? 0 : sorted[sorted.count / 2].rounded()
+        let inp95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))].rounded()
+        #if DEBUG
+        let audioBitrateKbps = self.audioBytesThisWindow * 8 / 1000 / 2   // ~2s window
+        let audioSuffix = ",\"audioPkts\":\(self.audioPacketsThisWindow),\"audioKbps\":\(audioBitrateKbps)"
+        self.audioPacketsThisWindow = 0
+        self.audioBytesThisWindow = 0
+        #else
+        let audioSuffix = ""
+        #endif
+        // `encDrops`/`netDrops` are this ~2s window's drops (reset
+        // right after being sent), matching the `capFps` shape above
+        // — the HUD's `enc↓`/`net↓` want "recent", not a lifetime
+        // total that only ever climbs. `drops` (the sum) stays the
+        // session-lifetime total for anything relying on that legacy
+        // meaning.
+        let pingWindowDrops = self.pipelineState.drainPingWindowDrops()
+        // Diagnostics (#123): optional `diag` summary, only while on.
+        let diagnosticsSuffix = self.diagnosticsPingSuffix()
+        // Adaptive Automatic (#123): one controller window per ping.
+        self.adaptiveTick(capturedFrames: adaptiveCapturedFrames, drops: pingWindowDrops)
+        let adaptiveSuffix = AdaptiveStreamingWire.pingSuffix(announcing: self.adaptive.announcesAdaptive)
+        return "{\"type\":\"ping\",\"drops\":\(self.dropsTotal),\"encDrops\":\(pingWindowDrops.enc),\"netDrops\":\(pingWindowDrops.net),\"pending\":\(self.pipelineState.pendingSendsNow),\"inp50\":\(inp50),\"inp95\":\(inp95),\"capFps\":\(capFps)\(audioSuffix)\(diagnosticsSuffix)\(adaptiveSuffix)}"
+    }
+
+    /// `queue` only. Refreshes the diagnostics context and returns the
+    /// optional `,"diag":{...}` ping suffix (PROTOCOL.md 6.2); empty when off.
+    private func diagnosticsPingSuffix() -> String {
+        guard diagnostics.isEnabled else { return "" }
+        let route = transportController.route
+        let cost = transportController.pathCostFlags
+        let networkProtocol: DiagnosticsNetworkProtocol
+        switch transportController.activeNetworkProtocol {
+        case .tcp: networkProtocol = .tcp
+        case .quic: networkProtocol = .quic
+        case nil: networkProtocol = .unknown
+        }
+        let displayMode: DiagnosticsDisplayMode
+        switch mode {
+        case .mirror: displayMode = .mirror
+        case .extend: displayMode = .extend
+        case .window: displayMode = .window
+        }
+        let codec: DiagnosticsCodec = activeCodec == .hevc ? .hevc : .h264
+        let width = capturePixelsWide, height = capturePixelsHigh, fps = captureTargetFPS
+        let inFlight = StreamingPriorityPolicy.maxPendingEncodes(for: streamingPriority)
+        let sourceHz = adaptive.sourceRefreshHz
+        diagnostics.updateContext { context in
+            context.sourceRefreshHz = sourceHz.map(Double.init)
+            context.displayMode = displayMode
+            context.codec = codec
+            context.rasterWidth = width
+            context.rasterHeight = height
+            context.targetFPS = fps
+            context.encoderInFlightLimit = inFlight
+            context.route = DiagnosticsRouteClass(route)
+            context.networkProtocol = networkProtocol
+            context.pathExpensive = cost?.expensive
+            context.pathConstrained = cost?.constrained
+        }
+        let summary = StreamDiagnosticsPeerSummary.from(diagnostics.snapshot())
+        guard let json = summary.wireJSON else { return "" }
+        return ",\"\(StreamDiagnosticsPeerSummary.wireKey)\":\(json)"
     }
 
     private func scheduleWatchdog() {
@@ -5204,7 +5748,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 let pixelBuffer = self.lastPixelBuffer {
                 Log.info("static screen after reconnect to \(self.endpointName) — replaying last frame as keyframe")
                 self.encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()),
-                            generation: self.captureGenerationNow, connectionGeneration: self.activeConnectionGeneration)
+                            generation: self.captureGenerationNow, connectionGeneration: self.activeConnectionGeneration,
+                            origin: .reconnectReplay)
             }
             self.scheduleWatchdog()
         }
@@ -5231,6 +5776,82 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func sendTextCaret(_ rect: CGRect?) {
         textCaretSeq &+= 1
         sendJSONObject(TextCaretWire.message(rect: rect, sequence: textCaretSeq))
+    }
+
+    // MARK: - Video Off layout
+
+    private func trackpadLayoutAllowed(generation: UInt64, inWindow: Bool) -> Bool {
+        let usableSurface = !videoEnabled || (inWindow && mode == .window && lastHello?.supportsWindowWorkspace == true
+                                              && WindowStreamingPolicy.isAllowed())
+        return !stopped && usableSurface && transportController.isReady
+            && sessionAuthorization.isAdmitted(generation: generation)
+            && receiverMayMovePointer() && privacyGate.allowsContent
+            && LoginSessionConsole.shared.isOnConsole && !PrivacyShieldWindows.isUnlocking
+    }
+
+    private func watchTrackpadLayout(on: Bool, inWindow: Bool) {
+        let generation = activeConnectionGeneration
+        guard on else {
+            trackpadLayoutLease = nil
+            lastTrackpadLayout = nil
+            trackpadDisplayNames = [:]
+            return
+        }
+        guard trackpadLayoutAllowed(generation: generation, inWindow: inWindow) else { return }
+        if trackpadLayoutLease?.generation != generation || trackpadLayoutLease?.inWindow != inWindow { lastTrackpadLayout = nil }
+        trackpadLayoutLease = (generation, ProcessInfo.processInfo.systemUptime + 5, inWindow)
+        let queue = self.queue
+        let selfBox = self.selfBox
+        DispatchQueue.main.async {
+            var names: [UInt32: String] = [:]
+            for screen in NSScreen.screens {
+                if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID {
+                    names[id] = screen.localizedName
+                }
+            }
+            let namesByID = names
+            queue.async {
+                guard let sender = selfBox.currentOnQueue(), sender.trackpadLayoutLease?.generation == generation,
+                      sender.trackpadLayoutLease?.inWindow == inWindow,
+                      sender.trackpadLayoutAllowed(generation: generation, inWindow: inWindow) else { return }
+                sender.trackpadDisplayNames = namesByID
+            }
+        }
+        if !trackpadLayoutPolling { pollTrackpadLayout() }
+    }
+
+    private func pollTrackpadLayout() {
+        guard let lease = trackpadLayoutLease, lease.expires > ProcessInfo.processInfo.systemUptime,
+              lease.generation == activeConnectionGeneration,
+              trackpadLayoutAllowed(generation: lease.generation, inWindow: lease.inWindow) else {
+            trackpadLayoutLease = nil
+            trackpadLayoutPolling = false
+            lastTrackpadLayout = nil
+            trackpadDisplayNames = [:]
+            return
+        }
+        trackpadLayoutPolling = true
+        let limit = TrackpadLayoutWire.displayLimit
+        var ids = [CGDirectDisplayID](repeating: 0, count: limit)
+        var count: UInt32 = 0
+        let ok = CGGetActiveDisplayList(UInt32(limit), &ids, &count) == .success
+        let displays: [TrackpadDisplayGeometry] = ok ? ids.prefix(Int(count)).sorted().compactMap { id in
+            // The relative desktop can also reach a retained Extend display.
+            guard id != 0, CGDisplayMirrorsDisplay(id) == 0 else { return nil }
+            let bounds = CGDisplayBounds(id)
+            return bounds.isEmpty ? nil : .init(id: id, bounds: bounds, name: trackpadDisplayNames[id])
+        } : []
+        let cursor = (CGEvent(source: nil)?.location).flatMap { location in
+            displays.contains(where: { $0.bounds.contains(location) }) ? location : nil
+        }
+        let sample = TrackpadLayoutWire.Sample(displays: displays, cursor: cursor, inWindow: lease.inWindow)
+        if sample != lastTrackpadLayout, trackpadLayoutAllowed(generation: lease.generation, inWindow: lease.inWindow) {
+            lastTrackpadLayout = sample
+            sendJSONObject(sample.message)
+        }
+        queue.asyncAfter(deadline: .now() + TrackpadLayoutWire.sampleInterval) { [weak self] in
+            self?.pollTrackpadLayout()
+        }
     }
 
     // MARK: - Local cursor echo (Mac -> phone)
@@ -5272,7 +5893,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // (The sprite's hash is left alone here: resetting it on every poll would re-encode the
         // sprite 30 times a second while locked. Begin, end and unlock reset it.)
         guard cursorEchoAllowed else {
-            lastCursorSent = (-1, -1, false)
+            lastCursorSent = Self.cursorEchoUnsent
             lastCursorPane = nil
             return
         }
@@ -5287,7 +5908,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if mode == .window {
             // One workspace pointer: the Mac cursor in canvas coordinates
             // while it is over a tile's window, hidden elsewhere.
-            if let p = workspaceEngine?.cursorPlacement(forGlobal: loc) {
+            if let p = workspaceEngine?.cursorPlacement(forGlobal: loc,
+                                                        receiverMayMovePointer: receiverMayMovePointer()) {
                 // With the pane's scale and rotation: the canvas isn't the Mac display's shape, so
                 // the sprite's display-normalized size would stretch it (PROTOCOL.md 6.10).
                 let scaleChanged = lastCursorPane.map { abs($0.kx - p.kx) > $0.kx * 0.01 || $0.rotation != p.rotation } ?? true
@@ -5298,8 +5920,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     sendCursor(wire.fields + String(format: ",\"v\":1,\"kx\":%.6g,\"ky\":%.6g,\"r\":%d",
                                                     p.kx, p.ky, p.rotation))
                 }
-            } else if lastCursorSent.visible {
+                offDisplayCursor.reset()
+                offPaneReported = false
+            } else if let off = workspaceEngine?.offPaneCursor(forGlobal: loc,
+                                                                receiverMayMovePointer: receiverMayMovePointer()) {
+                // Over no pane: hidden, with where it is relative to the active pane (a locator).
+                let wire = CursorWirePosition(x: off.x, y: off.y)
+                let leaving = lastCursorSent.visible || !offPaneReported
+                if offDisplayCursor.shouldSend(wire, at: ProcessInfo.processInfo.systemUptime, leaving: leaving) {
+                    lastCursorSent.visible = false
+                    offPaneReported = true
+                    sendCursor("\"v\":0," + OffDisplayCursorReports.paneFields(wire, pane: off.pane))
+                }
+            } else if lastCursorSent.visible || offPaneReported {
                 lastCursorSent.visible = false
+                offPaneReported = false
+                offDisplayCursor.reset()
                 sendCursor("\"v\":0")
             }
             return
@@ -5319,10 +5955,24 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             if !lastCursorSent.visible || wire != CursorWirePosition(x: lastCursorSent.x, y: lastCursorSent.y) {
                 lastCursorSent = (wire.x, wire.y, true)
                 sendCursor(wire.fields + ",\"v\":1")
+                // This session's re-entry point for receiver input (`DisplayReentryPoint`).
+                inputInjector?.noteCursor(loc)
             }
-        } else if lastCursorSent.visible {
-            lastCursorSent.visible = false
-            sendCursor("\"v\":0")
+            offDisplayCursor.reset()
+        } else {
+            // On another display (or none): hidden here, with where it is for a locator.
+            let wire = CursorWirePosition(x: (loc.x - bounds.minX) / bounds.width,
+                                          y: (loc.y - bounds.minY) / bounds.height)
+            let leaving = lastCursorSent.visible
+            if offDisplayCursor.shouldSend(wire, at: ProcessInfo.processInfo.systemUptime, leaving: leaving) {
+                lastCursorSent.visible = false
+                // With where the receiver's own input would resume (the marker's place).
+                let resume = inputInjector.map { injector -> CursorWirePosition in
+                    let p = injector.reentryNormalizedPoint()
+                    return CursorWirePosition(x: Double(p.x), y: Double(p.y))
+                }
+                sendCursor("\"v\":0," + OffDisplayCursorReports.fields(wire, resume: resume))
+            }
         }
         #if DEBUG
         logCursorTraceIfDue(reason: "polling: loc=\(loc) bounds=\(bounds) visible=\(lastCursorSent.visible) "
@@ -5578,15 +6228,25 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 sendJSONFrame("{\"type\":\"pong\",\"t\":\(t),\"mt\":\(mt)}")
             }
         case "stats":
+            // Adaptive Automatic (#123): the optional windowed telemetry keys.
+            // Parsed only while the controller runs (off: nothing to do).
+            adaptive.receiverStats(json: obj)
             // Aggregated pipeline health measured on the phone — logged here
             // so one file holds both ends of the story.
             if let json = try? JSONSerialization.data(withJSONObject: obj),
                let line = String(data: json, encoding: .utf8) {
                 let thisWindowDrops = pipelineState.drainThisWindowDrops()
+                if let peer = StreamDiagnosticsPeerSummary.fromWire(obj[StreamDiagnosticsPeerSummary.wireKey], side: .receiver) {
+                    diagnostics.updatePeer(peer)
+                }
                 Log.info("PHONE-STATS \(line) | mac enc↓=\(thisWindowDrops.enc) net↓=\(thisWindowDrops.net) pending=\(pipelineState.pendingSendsNow)")
             }
         case "hello":
-            if let info = try? JSONDecoder().decode(PhoneInfo.self, from: payload) {
+            // The hello's numbers are checked here, once, before anything below
+            // (identity, readiness, sizing) sees them (`helloIsUsable`).
+            let decodedHello = try? JSONDecoder().decode(PhoneInfo.self, from: payload)
+            guard helloIsUsable(decodedHello, payloadBytes: payload.count) else { return }
+            if let info = decodedHello {
                 // The pinned peer key this connection authenticated with —
                 // TLS metadata over TCP, QUIC metadata over a QUIC Control
                 // stream; the same SPKI encoding either way.
@@ -5658,6 +6318,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 Task { @MainActor in sink.publishStatus("Connected") }
                 let previous = lastHello
                 lastHello = info
+                // Optional adaptive keys (#123); absent = today's behaviour.
+                // The Mac's own path first, so a first capture already runs
+                // the right data policy (no restart ~2 s later).
+                adaptiveHelloAccepted(obj)
                 // Receiver-enforced max FPS (PART 3): load this peer's own
                 // stored preference the first time it's known, same
                 // convention as Extend shape — a live `maxFPSRequest` (or
@@ -5673,6 +6337,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let conn = transportController.currentConnection {
                     transportController.refreshDirectLinkClassification(
                         for: conn, transport: transport, peerDevice: lastHello?.device)
+                    // The path's wording also depends on the peer kind.
+                    transportController.republishPathDescription(for: conn)
                 }
                 let helloSelfBox = self.selfBox
                 Task { @MainActor in
@@ -5806,8 +6472,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         case "scroll":
             guard receiverInputIsAllowed() else { return }
+            let desktopTrackpad = allowsDesktopTrackpad(obj)
+            guard obj[WorkspaceTrackpadWire.inputKey] as? Bool != true || desktopTrackpad else { return }
             if let dx = obj["dx"] as? Double, let dy = obj["dy"] as? Double {
-                inputInjector?.handleScroll(dx: dx, dy: dy)
+                let atCursor = obj[WireMessage.scrollAtCursor] as? Bool == true
+                inputInjector?.handleScroll(dx: dx, dy: dy, desktopTrackpad: desktopTrackpad,
+                                            atCurrentCursor: atCursor)
             }
         case "pointer":
             // M7: absolute/relative cursor movement decoupled from button
@@ -5820,6 +6490,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             default: .other
             }
             guard lockScreenPointerAdmits(type: "pointer", obj), receiverInputIsAllowed(pointerEvent) else { return }
+            let desktopTrackpad = allowsDesktopTrackpad(obj)
+            if obj[WorkspaceTrackpadWire.inputKey] as? Bool == true {
+                guard desktopTrackpad, usesTrackpadPoints(obj), action == "moveRelative" || action == "down" else { return }
+            }
+            // A Trackpad pane moves the real cursor: the panes' marks follow it while it's in use.
+            if desktopTrackpad, action == "moveRelative", mode == .window, obj[WorkspaceTrackpadWire.inputKey] as? Bool == true {
+                workspaceEngine?.noteDesktopTrackpadInput()
+            }
             inputInjector?.perform(for: InputEpisode(tag: LockScreenInputTag(message: obj))) {
                 switch action {
                 case "move":
@@ -5828,11 +6506,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                 case "moveRelative":
                     if let dx = obj["dx"] as? Double, let dy = obj["dy"] as? Double {
-                        inputInjector?.handlePointerMoveRelative(dx: dx, dy: dy)
+                        let trackpadPoints = usesTrackpadPoints(obj)
+                        inputInjector?.handlePointerMoveRelative(dx: dx, dy: dy,
+                                                                 trackpadPoints: trackpadPoints,
+                                                                 desktopTrackpad: desktopTrackpad,
+                                                                 followsView: WorkspaceAutoPanWire.followsView(
+                                                                     obj, trackpadPoints: trackpadPoints))
                     }
                 case "down":
                     if let button = PointerButton.parse(obj["button"]) {
-                        inputInjector?.handlePointerDown(button: button, clickCount: obj["clickCount"] as? Int ?? 1)
+                        var workspacePoint: CGPoint?
+                        if mode == .window, videoEnabled, !usesTrackpadPoints(obj),
+                           let x = obj["x"] as? Double, let y = obj["y"] as? Double,
+                           (0...1).contains(x), (0...1).contains(y) {
+                            workspacePoint = CGPoint(x: x, y: y)
+                        }
+                        inputInjector?.handlePointerDown(button: button, clickCount: obj["clickCount"] as? Int ?? 1,
+                                                         desktopTrackpad: desktopTrackpad, workspacePoint: workspacePoint)
                     }
                 case "up":
                     if let button = PointerButton.parse(obj["button"]) {
@@ -5976,11 +6666,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let open = TextCaretWire.parseKeyboardState(obj) else { return }
             textCaretFollower.setKeyboardOpen(open)
         case WireMessage.windowCatalogRequest, WireMessage.windowThumbnailRequest, WireMessage.appCatalogRequest,
-             WireMessage.appLaunch, WireMessage.windowClose:
+             WireMessage.appLaunch, WireMessage.windowClose, DisplayActionsWire.identify, DisplayActionsWire.moveCursor,
+             DisplayActionsWire.overviewCursorWatch,
+             WireMessage.windowAction where obj["action"] as? String == "activate" && obj["ifOffscreen"] as? Bool == true:
             // Admitted sessions only (gate above). Browsing works in EVERY display mode, so Stage
-            // Peek, search and Launchpad open over Mirror/Extend without switching the mode.
-            // Launching still needs control (checked by the service).
+            // Peek can restore a listed window without changing the display mode.
+            // Launching and restoring still need control (checked by the service).
             guard lastHello?.supportsWindowWorkspace == true, WindowStreamingPolicy.isAllowed() else { return }
+            if obj[TrackpadStagePeekWire.tokenKey] != nil {
+                handleTrackpadPeek(type: type, message: obj)
+                return
+            }
             // Same gates as the picture itself: no titles or stills while paused, Video Off or not admitted.
             let phase = captureStateSnapshot().phase
             guard videoEnabled, sessionAuthorization.isAdmitted, privacyGate.allowsContent,
@@ -6007,6 +6703,34 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard receiverInputIsAllowed() else { reply(.control); return }
             Log.info("lock mac: requested by the device")
             DispatchQueue.main.async { MacScreenLock.lock(done: reply) }
+        case WireMessage.displayArrangeRequest, WireMessage.displayArrangeKeep, WireMessage.displayArrangeRevert:
+            // Display arrangement (PROTOCOL.md 6.10). Admitted sessions only (gate above). A request
+            // needs the advertised feature and control (`receiverInputIsAllowed()`, asked again
+            // right before anything is applied); the service then asks the Mac's owner. Keep and
+            // Revert only ever reach a request this service already holds; Keep needs control too.
+            guard sessionAuthorization.isAdmitted else { return }
+            let generation = activeConnectionGeneration
+            let selfBox = self.selfBox
+            let tls = transport.tls
+            let preapproved = type == WireMessage.displayArrangeRequest
+                && TrustStore.shared.pin(peerID: tls.peerID) == tls.pinnedPeerSPKI
+                && DisplayArrangementAuthorization.allows(peerID: tls.peerID, pin: tls.pinnedPeerSPKI)
+            let stillAllowed: () -> Bool = {
+                guard selfBox.resolve()?.controlStillAllowed(generation: generation) == true,
+                      TrustStore.shared.pin(peerID: tls.peerID) == tls.pinnedPeerSPKI else { return false }
+                return !preapproved || DisplayArrangementAuthorization.allows(peerID: tls.peerID, pin: tls.pinnedPeerSPKI)
+            }
+            if type == WireMessage.displayArrangeRequest {
+                guard lastHello?.supportsWindowWorkspace == true, WindowStreamingPolicy.isAllowed() else { return }
+                ensureDisplayArrangement().handle(type: type, message: obj, inputGranted: receiverInputIsAllowed(),
+                                                  preapproved: preapproved,
+                                                  controlStillAllowed: stillAllowed)
+            } else {
+                displayArrangement?.handle(type: type, message: obj, inputGranted: receiverInputIsAllowed(),
+                                           controlStillAllowed: stillAllowed)
+            }
+        case WorkspaceExtendedDisplayWire.request:
+            handleWorkspaceExtendedDisplay(obj)
         case WireMessage.filesRequest:
             // Admitted sessions only. Read-only, owner-approved folders; the service checks
             // the Mac's switch, the owner's per-session approval and every path.
@@ -6046,7 +6770,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 Log.info("workspace: \(type) before Window mode started — ignored")
                 return
             }
-            engine.handle(type: type, message: obj, inputGranted: receiverInputIsAllowed())
+            let generation = activeConnectionGeneration
+            let selfBox = self.selfBox
+            engine.handle(type: type, message: obj, inputGranted: receiverInputIsAllowed()) {
+                selfBox.resolve()?.controlStillAllowed(generation: generation) ?? false
+            }
         case WireMessage.displayModeRequest
             where (obj["mode"] as? String) == WindowWorkspaceWire.mode:
             guard let info = lastHello, info.supportsWindowWorkspace, WindowStreamingPolicy.isAllowed(),
@@ -6115,27 +6843,47 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     // The decision is bound to THIS connection's generation.
                     let allowInputSelfBox = self.selfBox
                     let requestGeneration = activeConnectionGeneration
+                    let revision = inputRequestRevision.withLock { $0 }
                     Task { @MainActor in
-                        guard let self = allowInputSelfBox.resolve() else { return }
-                        self.onAllowInputRequest?(requestGeneration)
+                        guard let self = allowInputSelfBox.resolve(),
+                              self.inputRequestIsCurrent(generation: requestGeneration, revision: revision) else { return }
+                        self.onAllowInputRequest?(requestGeneration, revision)
                     }
                 }
             } else {
-                // Releasing this session's own grant is always safe/
-                // immediate — narrowing never needs a decision.
+                // An answer to a withdrawn prompt must never grant control.
+                let revision = inputRequestRevision.withLock { current in
+                    current &+= 1
+                    return current
+                }
+                let generation = activeConnectionGeneration
+                let selfBox = self.selfBox
+                Task { @MainActor in
+                    guard let self = selfBox.resolve(),
+                          self.inputRequestIsCurrent(generation: generation, revision: revision) else { return }
+                    self.onAllowInputCancelled?()
+                }
                 denySessionInput(state: .off)
             }
+        case TrackpadLayoutWire.watch:
+            guard let on = obj["on"] as? Bool else { return }
+            watchTrackpadLayout(on: on, inWindow: obj[WorkspaceTrackpadWire.inputKey] as? Bool == true)
         case WireMessage.videoRequest:
             guard let info = lastHello,
                   info.protocolVersion >= WireProtocol.videoControlWireVersion,
                   let requested = obj["enabled"] as? Bool else { return }
-            if requested == desiredVideoEnabled {
+            let resumeWindow = requested && info.supportsWindowWorkspace && WindowStreamingPolicy.isAllowed()
+                && obj[WorkspaceTrackpadWire.resumeWindowKey] as? Bool == true
+            if requested == desiredVideoEnabled && !resumeWindow {
                 applyVideoEnabled(requested)
             } else {
+                let preserveMode = !requested && obj[WireMessage.preserveCaptureMode] as? Bool == true
                 let videoEnabledSelfBox = self.selfBox
+                let generation = activeConnectionGeneration
                 Task { @MainActor in
-                    guard let self = videoEnabledSelfBox.resolve() else { return }
-                    self.onVideoEnabledRequest?(requested)
+                    guard let self = videoEnabledSelfBox.resolve(),
+                          self.sessionAuthorization.isAdmitted(generation: generation) else { return }
+                    self.onVideoEnabledRequest?(requested, preserveMode, resumeWindow)
                 }
             }
         case WireMessage.streamingProfileRequest:
@@ -6174,7 +6922,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // Same gate as `mirrorDisplayRequest` above: admitted only.
             guard let info = lastHello,
                   info.protocolVersion >= WireProtocol.extendShapeWireVersion,
-                  let preference = ExtendDisplayShapePreference(message: obj) else { return }
+                  var preference = ExtendDisplayShapePreference(message: obj) else { return }
+            // A receiver that predates Desktop Size omits the field; its
+            // shape request must not reset the size chosen on the Mac.
+            if ExtendDisplayShapePreference.desktopSize(inMessage: obj) == nil {
+                preference.desktopSize = extendShapePreference.desktopSize
+            }
             applyExtendShape(preference, info: info)
         case WireMessage.maxFPSRequest:
             // Same gate as `extendShapeRequest` above: admitted only.
@@ -6358,10 +7111,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// gap held back, on this connection only.
     private func connectionAdmitted(generation: UInt64, first: Bool) {
         Log.info("sessionInvite: admitted generation=\(generation) first=\(first)")
+        // Only what this admission's own invitation declared: an invitation re-sent after the
+        // first admission is always automatic (`sendSessionInviteIfSupported`).
+        admittedSessionIntent = AdmittedSessionIntent(
+            generation: generation, intent: StartWakePolicy.recordedIntent(invitation: sessionInvitation.intent, first: first))
         syncWorkspaceSuspension()
         if let info = lastHello, info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion {
             sendMirrorDisplayState()
         }
+        // Every admission, once: a new session to a Mac whose displays already sleep (Extend has
+        // no readiness wait) would otherwise never hear it, and a re-admission usually follows a
+        // transport the sleep dropped.
+        sendDisplaySleepSnapshot()
         if !first {
             // Nothing reached this connection while it waited: start it on
             // a fresh keyframe and a fresh audio timeline, and tell it where
@@ -6369,7 +7130,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             needsKeyframe = true
             if audioEnabled { beginAudioGeneration() }
             lastCursorPNGHash = 0
-            lastCursorSent = (-1, -1, false)
+            lastCursorSent = Self.cursorEchoUnsent
             lastCursorPane = nil
             sendAllowInputState()
             if deferredRotationRebuild, let info = lastHello {
@@ -6384,6 +7145,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         pendingPromoteGeneration = nil
         if promote { performInteractiveWakePromotion() }
         sendRemoteEndpointsIfSupported(generation: generation)
+        // Locked: say so now (#255). The lock state goes only to an admitted
+        // connection, and the two earlier chances on a new connection, the
+        // welcome and this device's permit (`onHello`), usually come just
+        // before the receiver accepts the invitation. Both were dropped then,
+        // so the receiver never learned the Mac was locked: it showed the
+        // video-off trackpad, or waited on "Switching to Full Desktop…".
+        if !privacyGate.allowsContent { sendLockState() }
     }
 
     /// On `queue`, admitted connections only: this Mac's Tailscale addresses (PROTOCOL.md 6.17),
@@ -6414,6 +7182,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // A start still in flight was prepared for an earlier admission and
         // cannot commit for this one; the start below supersedes it.
         guard !stopped, captureOwnership.liveStream == nil else { return }
+        // A Window start waiting for a display (it follows this re-admission)
+        // builds the carrier itself; a second start here collides with it.
+        guard DisplayReadinessWait.wakeMayRebuildCarrier(startAwaitingDisplay: windowStartAwaitingDisplay) else {
+            Log.info("displayDebug: windowReadiness readmission recovery left to the waiting start")
+            readmissionReconcileDeferred = true
+            return
+        }
         let selfBox = self.selfBox
         switch captureStateSnapshot().phase {
         case .resuming:
@@ -6433,8 +7208,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// on the Mac owner — belonged to that connection and is gone.
     private func connectionAuthorityEnded(dropped: Bool) {
         textCaretFollower.stop()
+        stopTrackpadPeek()
+        workspaceExtendedDisplay = nil
+        // Display arrangement belongs to the connection that asked: its prompt goes and an
+        // arrangement it hasn't kept is put back (a new connection must ask again).
+        displayArrangement?.sessionEnded()
         // The lock screen view belongs to the connection that asked: a new one starts without it
         // and must ask again (F2). Nothing is sent here; the new connection hears the lock state.
+        // Adaptive changes it held are dropped, not applied on the way out
+        // (#123 F7); the next capture start re-checks the raster.
+        _ = adaptiveLockScreenDeferral.take()
         if stopLockScreenView() { Log.info("lockScreen: ended (connection ended)") }
         lockScreenShowLimit.reset()
         // No admitted receiver: window streams stop until one is admitted again.
@@ -6561,7 +7344,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                                           lowLatency: Bool, codec: StreamCodec) -> OSStatus {
         videoEncoder.create(MacSenderVideoEncoder.Configuration(
             width: width, height: height, fps: fps,
-            bitrate: quality.bitrate, codec: codec, lowLatency: lowLatency))
+            bitrate: adaptive.encoderBitrate(today: quality.bitrate), codec: codec, lowLatency: lowLatency))
     }
 
     /// Decides the codec for the NEXT `setupEncoder` call, per
@@ -6667,7 +7450,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         frameAdmission.reconfigure(fps: fps)
         Log.info("receiver codecs: \(lastHello?.codecs?.joined(separator: ", ") ?? "h264") "
             + "codec preference: \(codecPreference.rawValue) effective codec: \(codec.wireValue) reason: \(reason)")
-        Log.info("encoder ready: \(width)x\(height)@\(fps) \(codec == .hevc ? "HEVC" : "H.264") \(quality.bitrate / 1_000_000)Mbps quality=\(quality.rawValue) profile=\(streamingProfile.rawValue) lowLatencyRC=\(lowLatency && !usedFallback)\(usedFallback ? " (fallback)" : "")")
+        Log.info("encoder ready: \(width)x\(height)@\(fps) \(codec == .hevc ? "HEVC" : "H.264") \(adaptive.encoderBitrate(today: quality.bitrate) / 1_000_000)Mbps quality=\(quality.rawValue) profile=\(streamingProfile.rawValue) lowLatencyRC=\(lowLatency && !usedFallback)\(usedFallback ? " (fallback)" : "")")
         sendStreamCodecState()
     }
 
@@ -6694,6 +7477,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
         switch type {
         case .screen:
+            if mode != .window, diagnostics.isEnabled { recordCaptureDiagnostics(sampleBuffer) }
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
                 if wakeCaptureAwaitingFirstFrameGeneration != nil {
                     Log.info("wakeCapture: frameMissingSurface")
@@ -6720,6 +7504,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             lastPixelBuffer = pixelBuffer
             lastCaptureAt = Date()
             capFrames += 1
+            // Always paired with `lastPixelBuffer`: a frame taken while
+            // diagnostics were off has no known PTS (never an older one).
+            diagnosticsLastCapturePTS = diagnostics.isEnabled
+                ? CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds : nil
             #if DEBUG
             debugSCKWindow += 1
             #endif
@@ -6827,17 +7615,21 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// enc↓/net↓ backpressure drop (that mislabels normal rate limiting as a
     /// stalled pipeline) or arm the drop-replay timer. It is held instead,
     /// and goes out if nothing newer does (see `FrameAdmission`).
-    private func offerLatestFrame(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation: UInt64, source: FrameSource) {
+    private func offerLatestFrame(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation: UInt64, source: FrameSource,
+                                  origin: DiagnosticsSubmitOrigin = .live) {
         let now = ProcessInfo.processInfo.systemUptime
         let held = HeldFrame(pts: pts, generation: generation, source: source)
         if case .hold(let retryAt) = frameAdmission.offer(now: now) {
+            noteAdmissionDiagnostics(.heldByRateLimit)
             return holdLatestFrame(held, retryAt: retryAt, now: now)
         }
+        noteAdmissionDiagnostics(.admittedLive)
         cancelHeldFrame()
         #if DEBUG
         debugAdmittedWindow += 1
         #endif
         if shouldDropFrame(reason: "pending_encode") {  // encoder busy
+            noteAdmissionDiagnostics(.heldEncoderBusy)
             // The next captured frame would take its place, but there may be
             // none: this one may be the last change on screen.
             if case .hold(let retryAt) = frameAdmission.encoderBusy(now: now) {
@@ -6845,8 +7637,63 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             return
         }
-        if shouldDropFrame(reason: "pending_sends") { return }  // TCP send queue full; the drop replay retries
-        encode(pixelBuffer, pts: pts, generation: generation, connectionGeneration: activeConnectionGeneration)
+        if shouldDropFrame(reason: "pending_sends") {  // TCP send queue full; the drop replay retries
+            noteAdmissionDiagnostics(.droppedPendingSends)
+            return
+        }
+        encode(pixelBuffer, pts: pts, generation: generation, connectionGeneration: activeConnectionGeneration,
+               origin: source == .workspace && origin == .live ? .workspace : origin)
+    }
+
+    /// `queue` only. Diagnostics: one admission outcome.
+    private func noteAdmissionDiagnostics(_ counter: DiagnosticsCounter) {
+        guard diagnostics.isEnabled else { return }
+        diagnostics.increment(counter, at: StreamDiagnosticsClock.nowMs())
+    }
+
+    /// `queue` only, diagnostics on, display capture: one ScreenCaptureKit
+    /// callback's status (idle frames carry no pixels, so this runs first).
+    private func recordCaptureDiagnostics(_ sampleBuffer: CMSampleBuffer) {
+        var status = DiagnosticsCaptureStatus.other
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+            as? [[SCStreamFrameInfo: Any]],
+           let raw = attachments.first?[.status] as? Int, let frameStatus = SCFrameStatus(rawValue: raw) {
+            switch frameStatus {
+            case .complete: status = CMSampleBufferGetImageBuffer(sampleBuffer) != nil ? .complete : .other
+            case .idle: status = .idle
+            default: status = .other
+            }
+        }
+        diagnostics.recordCapture(status, at: StreamDiagnosticsClock.nowMs())
+    }
+
+    /// `queue` only, diagnostics on: one encoder submission.
+    private func recordSubmitDiagnostics(pts: CMTime, origin: DiagnosticsSubmitOrigin, generation: UInt64, at nowMs: Double) {
+        diagnostics.noteGeneration(generation, at: nowMs)
+        let sourcePTS = Self.diagnosticsSourcePTS(origin: origin, windowMode: mode == .window,
+                                                  lastCapturePTS: diagnosticsLastCapturePTS, livePTS: pts.seconds)
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        let validPTS = sourcePTS.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        diagnostics.recordSubmit(
+            origin: origin,
+            sourceKey: validPTS.map { Int64(($0 * 1_000_000).rounded()) },
+            sourceAgeMs: validPTS.map { (hostNow - $0) * 1000 },
+            pendingEncodes: pipelineState.pendingEncodesNow,
+            at: nowMs)
+    }
+
+    /// Pure: the capture PTS of a submission's pixels, for duplicate and
+    /// source-age accounting; nil = unknown. Window view never has one (its
+    /// frames are composed and stamped at composition), so a replay there is
+    /// never matched against a stale display-capture timestamp.
+    static func diagnosticsSourcePTS(origin: DiagnosticsSubmitOrigin, windowMode: Bool,
+                                     lastCapturePTS: Double?, livePTS: Double?) -> Double? {
+        guard !windowMode else { return nil }
+        switch origin {
+        case .workspace: return nil   // stamped at composition; see the compose counters
+        case .dropReplay, .reconnectReplay: return lastCapturePTS
+        case .live, .heldRetry: return livePTS
+        }
     }
 
     /// `queue` only. Keeps `frame` as the one to send if nothing newer goes
@@ -6877,7 +7724,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard mode == .window, workspaceEngine != nil, captureOwnership.liveStream != nil,
                   captureStateSnapshot().phase == .running else { return }
         }
-        offerLatestFrame(pixelBuffer, pts: held.pts, generation: held.generation, source: held.source)
+        noteAdmissionDiagnostics(.heldRetryFired)
+        offerLatestFrame(pixelBuffer, pts: held.pts, generation: held.generation, source: held.source, origin: .heldRetry)
     }
 
     /// `queue` only. The latest frame went out, or nothing may go out any
@@ -6920,7 +7768,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()),
-               generation: captureGenerationNow, connectionGeneration: activeConnectionGeneration)
+               generation: captureGenerationNow, connectionGeneration: activeConnectionGeneration, origin: .dropReplay)
     }
 
     /// Drop when encode or send pipeline is busy.
@@ -6947,12 +7795,27 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return true
     }
 
-    private func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation: UInt64, connectionGeneration: UInt64) {
+    private func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation: UInt64, connectionGeneration: UInt64,
+                        origin: DiagnosticsSubmitOrigin = .live) {
         // Every video path (capture, drop replay, the reconnect replay)
         // funnels through here: nothing is encoded for a connection that is
         // not admitted, and a pending keyframe request stays pending for it.
         guard generation == captureGenerationNow, videoEncoder.isActive,
               sessionAuthorization.mayEmitMedia(on: connectionGeneration) else { return }
+        // Diagnostics (#123): measured here, locally; the wire `cap` below is
+        // untouched. Note `cap` is stamped now, at submission — not at capture.
+        let diagnostics = self.diagnostics
+        let diagnosticsOn = diagnostics.isEnabled
+        let diagnosticsSubmitMs = diagnosticsOn ? StreamDiagnosticsClock.nowMs() : 0
+        if diagnosticsOn {
+            recordSubmitDiagnostics(pts: pts, origin: origin, generation: generation, at: diagnosticsSubmitMs)
+            // Colour metadata (#241), read-only, once per generation / pixel format.
+            diagnostics.sampleColourSubmitted(pixelBuffer, windowComposite: mode == .window, generation: generation)
+        }
+        let encodeSignpost = StreamDiagnosticsSignposts.begin("Encode", enabled: diagnosticsOn)
+        // Adaptive Automatic (#123 A1): the encode latency the controller's
+        // headroom check uses. Measured only while the controller runs.
+        let adaptiveSubmitNs = adaptiveMeasuresEncodeLatency ? DispatchTime.now().uptimeNanoseconds : 0
         pipelineState.incrementPendingEncodes()
         let capturedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         // Latched here, on `queue`, and handed to the encoder as an immutable
@@ -6982,8 +7845,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let submitStatus = videoEncoder.submit(
             pixelBuffer, pts: pts, forceKeyframe: forceKeyframe
         ) { status, buffer, sessionCodec in
-            defer { pipelineState.decrementPendingEncodes() }
+            defer {
+                if adaptiveSubmitNs != 0, status == noErr, buffer != nil {
+                    let ns = DispatchTime.now().uptimeNanoseconds &- adaptiveSubmitNs
+                    pipelineState.decrementPendingEncodes(adaptiveEncodeLatencyMs: Double(ns) / 1_000_000)
+                } else {
+                    pipelineState.decrementPendingEncodes()
+                }
+            }
+            defer { StreamDiagnosticsSignposts.end("Encode", encodeSignpost) }
+            func noteOutput(_ outcome: StreamDiagnosticsRecorder.EncodeOutcome, bytes: Int = 0, keyframe: Bool = false) {
+                guard diagnosticsOn else { return }
+                let now = StreamDiagnosticsClock.nowMs()
+                diagnostics.recordEncodeOutput(durationMs: now - diagnosticsSubmitMs, bytes: bytes, keyframe: keyframe,
+                                               outcome: outcome, at: now)
+            }
             guard status == noErr, let buffer else {
+                noteOutput(.failed)
                 // A session rejecting every frame looks healthy in all other
                 // counters — the receiver just stays black. Don't be silent.
                 let (logAction, shouldAttemptRecovery) = pipelineState.recordEncodeOutputFailure(
@@ -7003,7 +7881,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #if DEBUG
             pipelineState.incrementDebugVTCompletedWindow()
             #endif
-            guard generation == pipelineState.captureGenerationNow else { return }
+            guard generation == pipelineState.captureGenerationNow else { return noteOutput(.stale) }
             if pipelineState.wakeCaptureAwaitingEncodedFrameGeneration == generation {
                 pipelineState.wakeCaptureAwaitingEncodedFrameGeneration = nil
                 Log.info("wakeCapture: firstEncodedFrame")
@@ -7033,9 +7911,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // (`CodecSelectionPolicy` can flip H.264/HEVC on an FPS change
             // alone). It is a genuine encode success — counted above — but
             // it must never be published as if the current session made it.
-            guard let sessionCodec else { return }
+            guard let sessionCodec else { return noteOutput(.stale) }
             let keyframe = MacSender.isKeyframe(buffer)
-            guard let data = MacSender.annexB(from: buffer, codec: sessionCodec) else { return }
+            guard let data = MacSender.annexB(from: buffer, codec: sessionCodec) else { return noteOutput(.failed) }
+            noteOutput(.sent, bytes: data.count, keyframe: keyframe)
+            // Colour metadata (#241), read-only: keyframes only, once per generation / format description.
+            if diagnosticsOn, keyframe, let fmt = CMSampleBufferGetFormatDescription(buffer) {
+                diagnostics.sampleColourEncoderOutput(fmt, generation: generation)
+            }
             let sndMs = Int64(Date().timeIntervalSince1970 * 1000)
             var framed = Data("{\"cap\":\(capturedAtMs),\"snd\":\(sndMs)}".utf8)
             framed.append(data)
@@ -7072,6 +7955,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // an unthrottled line here is ~60/sec for as long as the problem
             // lasts. Report at most once a second and carry the count: the
             // status code is the diagnosis, the rate is just a number.
+            if diagnosticsOn {
+                let now = StreamDiagnosticsClock.nowMs()
+                diagnostics.recordEncodeOutput(durationMs: nil, bytes: 0, keyframe: false, outcome: .failed, at: now)
+            }
             let (logAction, shouldAttemptRecovery) = pipelineState.recordEncodeSubmitFailure(
                 submitStatus, at: ProcessInfo.processInfo.systemUptime, generation: generation
             )
@@ -7320,14 +8207,21 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if let user = PairedMacUserName.outgoing() { welcome["user"] = user }
         if let welcomed = onWelcomed { Task { @MainActor in welcomed() } }
         welcome.merge(QUICPeerCapability.advertisedFields(quicAvailable: QUICRuntimeAvailability.isAvailable)) { $1 }
-        welcome["features"] = Self.welcomeFeatures(windowStreamingAllowed: WindowStreamingPolicy.isAllowed())
+        let windowStreaming = WindowStreamingPolicy.isAllowed()
+        welcome["features"] = Self.welcomeFeatures(windowStreamingAllowed: windowStreaming)
+        if windowStreaming {
+            welcome["workspaceFeatures"] = [
+                TrackpadStagePeekWire.welcomeFeature, TrackpadStagePeekWire.textOnlyFeature,
+                WorkspaceExtendedDisplayWire.feature, WorkspaceTrackpadWire.feature,
+            ]
+        }
         sendJSONObject(welcome)
         // Connected while locked (Wake & Connect, a reconnect): said at once, before anything else.
         if !privacyGate.allowsContent { sendLockState() }
     }
 
     /// `welcome.features`: what this Mac offers beyond its `pv`. A receiver
-    /// reads at most 16 entries, so keep the list short. Window-mode features,
+    /// reads a bounded prefix. Keep existing features in the same prefix for older clients. Window-mode features,
     /// Fill/Restore on Mac (`windowFrame`) among them, only while Window mode is allowed.
     static func welcomeFeatures(windowStreamingAllowed: Bool) -> [String] {
         var features = [TextCaretWire.welcomeFeature, RemoteFilesWire.welcomeFeature, ClipboardWire.welcomeFeature, LockMacWire.welcomeFeature]
@@ -7338,11 +8232,20 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             features.append(WindowWorkspaceWire.floatFeature)
             features.append(WindowWorkspaceWire.floatLiftFeature)
             features.append(WindowFrameWire.welcomeFeature)
+            // Display arrangement edits the catalog's `displays`, so it comes with browsing.
+            // The overview's display actions (Identify, Move Cursor Here) come with it: one entry,
+            // since a receiver reads at most 16.
+            features.append(DisplayArrangeWire.welcomeFeature)
+            features.append(WindowWorkspaceWire.overviewPaneFeature)
         }
         features.append(RemoteEndpointsWire.welcomeFeature)
         features.append(ExactKeyModifiersWire.welcomeFeature)
         features.append(MacLockWire.welcomeFeature)
         features.append(LockScreenWire.welcomeFeature)
+        if windowStreamingAllowed { features.append(WindowWorkspaceWire.restoreOffscreenFeature) }
+        features.append(TrackpadLayoutWire.welcomeFeature)
+        features.append(WireMessage.scrollAtCursor)
+        features.append(WireMessage.preserveCaptureMode)
         return features
     }
 
@@ -7411,6 +8314,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     guard let uuid = candidate.persistentID else { return nil }
                     return [
                         "uuid": uuid, "name": candidate.name, "isMain": candidate.isMain,
+                        "displayID": Int(candidate.displayID),
                         "logicalWidth": Int(candidate.logicalSize.width),
                         "logicalHeight": Int(candidate.logicalSize.height),
                         "pixelWidth": Int(candidate.pixelSize.width),
@@ -7444,6 +8348,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let self = selfBox.currentOnQueue() else { return }
                 self.sendMirrorDisplayState()
                 self.topologyChanged(reason: "didChangeScreenParameters")
+                // The overview's arrangement follows the Mac's (a no-op unless browsing).
+                self.windowBrowser?.displaysChanged()
             }
         }
     }
@@ -7537,6 +8443,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let frame = QUICFrameAssembler.frame(payload)
         let frameByteCount = frame.count
         let (pendingSendsAfterIncrement, sendEpoch) = pipelineState.beginMediaSend(channel: channel)
+        let diagnostics = self.diagnostics
+        let diagnosticsOn = channel == .video && diagnostics.isEnabled
+        let diagnosticsSendStartMs = diagnosticsOn ? StreamDiagnosticsClock.nowMs() : 0
+        if diagnosticsOn {
+            diagnostics.observeGauge(.pendingSends, Double(pendingSendsAfterIncrement), at: diagnosticsSendStartMs)
+        }
+        let sendSignpost = StreamDiagnosticsSignposts.begin("Send", enabled: diagnosticsOn)
         #if DEBUG
         let queuedAt = Date()
         let queuedByteCount = frame.count
@@ -7553,6 +8466,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self = selfBox.currentOnQueue() else { return }
             // A retired transport's late completion is ignored wholesale.
             guard self.pipelineState.completeMediaSend(channel: channel, epoch: sendEpoch) else { return }
+            StreamDiagnosticsSignposts.end("Send", sendSignpost)
+            if diagnosticsOn {
+                let now = StreamDiagnosticsClock.nowMs()
+                diagnostics.recordSendCompletion(durationMs: now - diagnosticsSendStartMs, bytes: frameByteCount,
+                                                 error: error != nil, at: now)
+            }
             self.lastSendCompletionAt = Date()
             self.sendStallReported = false
             if let error {
@@ -7561,6 +8480,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.framesSent += 1
             self.bytesSent += frameByteCount
+            if channel == .video {
+                self.adaptive.noteVideoSent(bytes: frameByteCount, now: ProcessInfo.processInfo.systemUptime)
+            }
             #if DEBUG
             self.debugSendsCompletedWindow += 1
             if kind == "audio" {
@@ -7661,6 +8583,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         pipelineState.bumpCaptureGeneration()
         if discardingLastFrame {
             lastPixelBuffer = nil
+            diagnosticsLastCapturePTS = nil
             lastCaptureAt = .distantPast
         }
     }
@@ -7714,7 +8637,7 @@ extension MacSender: MacSenderTransportDelegate {
         // changes it. Reset the dedup state to re-send sprite + position to
         // the fresh peer — the cursor analogue of forcing a keyframe.
         lastCursorPNGHash = 0
-        lastCursorSent = (-1, -1, false)
+        lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
         lastReceived = Date()  // fresh grace period for the watchdog
         lastSendCompletionAt = Date()   // fresh grace period for the outbound-stall watchdog
@@ -7831,12 +8754,12 @@ extension MacSender {
     /// The canvas Window mode composites into: the receiver's panel at this
     /// Mac's quality setting, inside its decode ceiling, even dimensions.
     private func windowCanvasSize(for info: PhoneInfo) -> (Int, Int) {
-        let wide = Int(Double(info.pixelsWide) * quality.scale) & ~1
-        let high = Int(Double(info.pixelsHigh) * quality.scale) & ~1
         let (maxWide, maxHigh) = CodecDecodeCeiling.applicable(
             codec: .h264, legacyMaxEncodeWide: info.maxEncodeWide, legacyMaxEncodeHigh: info.maxEncodeHigh)
-        let (w, h) = DecodeCeiling.clamp(width: wide, height: high, maxWide: maxWide, maxHigh: maxHigh)
-        return (max(w & ~1, 64), max(h & ~1, 64))
+        let canvas = PeerDisplayBounds.windowCanvas(
+            pixelsWide: info.pixelsWide, pixelsHigh: info.pixelsHigh, scale: quality.scale,
+            maxWide: maxWide, maxHigh: maxHigh)
+        return (canvas.width, canvas.height)
     }
 
     /// Window mode start: the workspace engine plus a tiny display stream
@@ -7844,11 +8767,75 @@ extension MacSender {
     /// Mac too, as long as macOS has some display (even a virtual one)
     /// holding the windows; it never creates one.
     func startWindowWorkspace(info: PhoneInfo, sessionGeneration: UInt64) async throws {
+        // From before the first display probe until this start is over, the
+        // carrier is this start's to build (see `topologyChanged`), and the
+        // hold is released on every exit, including a throw from the
+        // readiness wait.
+        let selfBox = self.selfBox
+        try await DisplayReadinessWait.whileAwaitingDisplay(
+            begin: { try await self.onQueue { sender in sender.windowStartAwaitingDisplay = true } },
+            end: {
+                self.queue.async {
+                    guard let sender = selfBox.currentOnQueue() else { return }
+                    sender.windowStartAwaitingDisplay = false
+                    // The start may have ended without a carrier (its connection was replaced
+                    // past the readiness wait): the reconcile it deferred runs now. It does
+                    // nothing when the start built one.
+                    if sender.readmissionReconcileDeferred {
+                        sender.readmissionReconcileDeferred = false
+                        sender.reconcileCaptureAfterReadmission()
+                    }
+                }
+            },
+            body: { try await self.startWindowWorkspaceHoldingCarrier(info: info, sessionGeneration: sessionGeneration) })
+    }
+
+    /// A real error, not a cancellation: the start failure path stops the
+    /// sender, where a cancellation is read as a user stop and would leave a
+    /// running Window sender with no workspace engine.
+    private static func windowSessionChangedError() -> NSError {
+        NSError(domain: "MacSender", code: 22, userInfo: [
+            NSLocalizedDescriptionKey: "the connection kept changing while Window mode waited for a display"])
+    }
+
+    private func startWindowWorkspaceHoldingCarrier(info startInfo: PhoneInfo,
+                                                    sessionGeneration startGeneration: UInt64) async throws {
+        var info = startInfo
+        var sessionGeneration = startGeneration
         let contentClock = ContinuousClock.now
         let content = try await ShareableContent.content()
         Self.logStartupStep("windowModeContent", since: contentClock)
-        let main = CGMainDisplayID()
-        guard let carrier = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else {
+        var found = Self.windowCarrier(in: content.displays)
+        var follows = 0
+        while found == nil {
+            do {
+                found = try await awaitWindowCarrierReadiness(sessionGeneration: sessionGeneration)
+                break
+            } catch is CancellationError {
+                // Stopped, or the generation was superseded mid-wait. A
+                // superseded session is followed to its next admitted
+                // connection (as startup does); anything else must not leave
+                // a running sender with no workspace engine.
+                switch DisplayReadinessWait.afterCancelledWait(stopped: stopped, follows: follows) {
+                case .endQuietly:
+                    throw CancellationError()
+                case .follow:
+                    follows += 1
+                    Log.info("displayDebug: windowReadiness generation=\(sessionGeneration) superseded — following the session")
+                    do {
+                        let (admitted, generation) = try await awaitAdmittedConnection()
+                        info = admitted.info
+                        sessionGeneration = generation
+                    } catch is CancellationError {
+                        guard !stopped else { throw CancellationError() }
+                        throw Self.windowSessionChangedError()
+                    }
+                case .fail:
+                    throw Self.windowSessionChangedError()
+                }
+            }
+        }
+        guard let carrier = found else {
             await status("Window mode needs a desktop on this Mac. Connect in Extend instead.")
             throw NSError(domain: "MacSender", code: 21,
                           userInfo: [NSLocalizedDescriptionKey: "no display is available for Window mode"])
@@ -7856,7 +8843,7 @@ extension MacSender {
         let (canvasW, canvasH) = windowCanvasSize(for: info)
         let hostID = TrustStore.shared.installID() ?? "mac"
         try await onQueue { sender in
-            let fps = sender.effectiveFPS(width: canvasW, height: canvasH).fps
+            let fps = sender.todayEffectiveFPS(width: canvasW, height: canvasH).fps
             sender.installWorkspaceEngine(hostID: hostID, canvas: CGSize(width: canvasW, height: canvasH), fps: fps)
         }
         try await startCapture(display: carrier, pixelsWide: canvasW, pixelsHigh: canvasH,
@@ -7864,12 +8851,69 @@ extension MacSender {
         Log.info("workspace: Window mode started canvas=\(canvasW)x\(canvasH) carrier=\(carrier.displayID)")
     }
 
+    /// The display Window mode's carrier stream captures: the main display,
+    /// else any display macOS lists.
+    private static func windowCarrier(in displays: [SCDisplay]) -> SCDisplay? {
+        let main = CGMainDisplayID()
+        return displays.first(where: { $0.displayID == main }) ?? displays.first
+    }
+
+    /// Window mode found no display to carry its stream at admission (#255).
+    /// A Mac reached while its displays sleep (a dark wake keeps the network
+    /// up) lists none, and failing there ended every Wake & Connect and
+    /// reconnect until someone woke the Mac by hand. Same answer as Mirror's
+    /// `awaitMirrorDisplayReadiness`: ask macOS once to wake its displays
+    /// (one public user-activity call, for this admitted session only) and
+    /// give them the same bounded grace to be listed. Nil when none appears,
+    /// which keeps today's failure. Not reached when a display is listed, so
+    /// it adds no wait then. Wake recovery is Mirror-only, so nothing else
+    /// starts a capture for this session meanwhile. Only a session the user
+    /// asked for may wake the Mac (`StartWakePolicy`); any other does not, and
+    /// stays pending while the displays sleep instead of failing with code 21.
+    private func awaitWindowCarrierReadiness(sessionGeneration: UInt64) async throws -> SCDisplay? {
+        let grace = MirrorUnavailableOfferPolicy.readinessGrace
+        let start = ContinuousClock.now
+        let mayWake = try await startMayWake(sessionGeneration: sessionGeneration)
+        Log.info("displayDebug: windowReadiness no display listed yet — waiting up to \(Int(grace))s "
+            + (mayWake ? "" : "without waking the Mac (not requested by the user)"))
+        let polls = DisplayReadinessWait.polls(grace: grace, interval: 0.5)
+        let probe = { () async -> SCDisplay? in
+            // A failed listing while displays come up is "not yet".
+            guard let content = try? await ShareableContent.content() else { return nil }
+            return Self.windowCarrier(in: content.displays)
+        }
+        let pause = { try await Task.sleep(for: .milliseconds(500)) }
+        let stillWanted = { !self.stopped && self.authenticatedSession.isLive(generation: sessionGeneration) }
+        var carrier = try await DisplayReadinessWait.firstAvailable(
+            polls: polls,
+            wake: {
+                guard mayWake else { return }
+                let promotion = InteractiveWakePromotion.promote(reason: "MEOW Window Mode Display")
+                Log.info("displayDebug: windowReadiness promoteResult=\(promotion.result)")
+            },
+            probe: probe, pause: pause, stillWanted: stillWanted)
+        // A session that may not wake the Mac stays pending while its displays sleep: the user's
+        // Wake Mac, or macOS waking by itself, makes one listed and this start builds the carrier
+        // (a wake rebuild is left to it, `windowStartAwaitingDisplay`).
+        while carrier == nil {
+            let asleep = try await onQueue { sender in sender.currentDisplaysAsleep() }
+            guard StartWakePolicy.keepsWaitingAfterGrace(mayWake: mayWake, displaysAsleep: asleep) else { break }
+            carrier = try await DisplayReadinessWait.firstAvailable(
+                polls: polls, wake: {}, probe: probe, pause: pause, stillWanted: stillWanted)
+        }
+        if carrier != nil {
+            Log.info("displayDebug: windowReadiness display ready after \(ContinuousClock.now - start)")
+        } else {
+            Log.info("displayDebug: windowReadiness no display after \(Int(grace))s")
+        }
+        return carrier
+    }
+
     /// Capture recovery in Window mode: restart the carrier display stream.
     func reattachWindowCarrier() async throws {
         guard let info = lastHello else { throw CancellationError() }
         let content = try await ShareableContent.content()
-        let main = CGMainDisplayID()
-        guard let carrier = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else {
+        guard let carrier = Self.windowCarrier(in: content.displays) else {
             throw NSError(domain: "MacSender", code: 21,
                           userInfo: [NSLocalizedDescriptionKey: "no display is available for Window mode"])
         }
@@ -7881,7 +8925,8 @@ extension MacSender {
     private func installWorkspaceEngine(hostID: String, canvas: CGSize, fps: Int) {
         stopWorkspaceEngine()
         let engine = WindowWorkspaceEngine(hostID: hostID, canvas: canvas, fps: fps, browser: ensureWindowBrowser(),
-                                           allowFloats: lastHello?.supportsWindowFloats == true)
+                                           allowFloats: lastHello?.supportsWindowFloats == true,
+                                           diagnostics: diagnostics)
         let selfBox = self.selfBox
         let queue = self.queue
         // Only the CURRENT engine may reach this session: a stopped one's late
@@ -7945,24 +8990,232 @@ extension MacSender {
         return browser
     }
 
+    /// `queue` only. This session's display arrangement service: the live Quartz configurator,
+    /// timers on `queue`, and the Mac owner's prompt through the controller
+    /// (`onDisplayArrangeConfirm`; without one every request is denied, never applied).
+    private func ensureDisplayArrangement() -> DisplayArrangementService {
+        if let displayArrangement { return displayArrangement }
+        let ownerID = ObjectIdentifier(self)
+        let selfBox = self.selfBox
+        let queue = self.queue
+        let confirmer = ClosureDisplayArrangementConfirmer(
+            present: { request, decide in
+                Task { @MainActor in
+                    guard let present = selfBox.resolve()?.onDisplayArrangeConfirm else { return decide(.unavailable) }
+                    present(request, decide)
+                }
+            },
+            dismiss: { token in
+                Task { @MainActor in selfBox.resolve()?.onDisplayArrangeDismiss?(token) }
+            })
+        let service = DisplayArrangementService(
+            configurator: LiveDisplayOriginConfigurator(ownDisplayIDs: {
+                VirtualDisplayRegistry.shared.displayIDs(ownedBy: ownerID)
+            }),
+            confirmer: confirmer, scheduler: QueueDisplayArrangementScheduler(queue: queue),
+            deviceName: endpointName,
+            perform: { work in queue.async { work() } })
+        service.onArrangementRestored = { origins in
+            // On `queue`. An arrangement edit moved this session's own display and was reported
+            // to the saved arrangement by the origin poll; its revert may come during teardown,
+            // after the last poll. Record where it really is now, so the next connection does
+            // not restore an arrangement nobody kept.
+            guard let sender = selfBox.currentOnQueue(), let id = sender.virtualDisplay?.displayID,
+                  let origin = origins[id],
+                  let key = sender.ownArrangementKeyState.withLockUnchecked({ $0 }) else { return }
+            DisplayArrangement.save(origin: origin, size: CGDisplayBounds(id).size, device: key)
+        }
+        service.sendMessage = { [weak service] message in
+            // Called on `queue` (every service step runs there).
+            guard let sender = selfBox.currentOnQueue(), let service, sender.displayArrangement === service,
+                  sender.sessionAuthorization.isAdmitted else { return }
+            sender.sendJSONObject(message)
+        }
+        displayArrangement = service
+        return service
+    }
+
+    func displayArrangementAuthorizationChanged() {
+        let selfBox = self.selfBox
+        queue.async { selfBox.currentOnQueue()?.displayArrangement?.authorizationChanged() }
+    }
+
     /// `queue` only. One browser per session; its messages pass the same admission gate.
     @discardableResult
     private func ensureWindowBrowser() -> WindowBrowserService {
         if let windowBrowser { return windowBrowser }
         let browser = WindowBrowserService(hostID: TrustStore.shared.installID() ?? "mac")
+        let ownerID = ObjectIdentifier(self)
+        browser.ownDisplayIDs = { VirtualDisplayRegistry.shared.displayIDs(ownedBy: ownerID) }
         let selfBox = self.selfBox
         let queue = self.queue
         browser.sendMessage = { [weak browser] message in
             let box = WorkspaceMessageBox(value: message)
             queue.async {
                 guard let sender = selfBox.currentOnQueue(), let browser, sender.windowBrowser === browser,
-                      sender.sessionAuthorization.isAdmitted else { return }
+                      sender.sessionAuthorization.isAdmitted, sender.videoEnabled,
+                      sender.privacyGate.allowsContent else { return }
                 sender.sendJSONObject(box.value)
             }
         }
         windowBrowser = browser
         syncWorkspaceSuspension()
         return browser
+    }
+
+    private func trackpadPeekAllowed(generation: UInt64) -> Bool {
+        !stopped && !videoEnabled && transportController.isReady && privacyGate.allowsContent
+            && controlStillAllowed(generation: generation)
+    }
+
+    private func stopTrackpadPeek() {
+        trackpadPeekAuthority.withLock { $0 = nil }
+        trackpadPeekBrowser?.stop()
+        trackpadPeekBrowser = nil
+        trackpadPeekToken = nil
+    }
+
+    /// Window mode can capture the added display through its existing display-source path.
+    /// The session owns the extra monitor separately from its carrier and ordinary Extend.
+    private func handleWorkspaceExtendedDisplay(_ message: [String: Any]) {
+        guard let request = (message["request"] as? String).flatMap(UUID.init(uuidString:)),
+              let action = message["action"] as? String,
+              action == "create" || action == "remove" else { return }
+        let generation = activeConnectionGeneration
+        guard mode == .window, videoEnabled, let engine = workspaceEngine,
+              receiverInputIsAllowed(), controlStillAllowed(generation: generation),
+              CGPreflightScreenCaptureAccess(), !workspaceExtendedDisplayOperationInFlight,
+              let info = lastHello else {
+            sendJSONObject(["type": WorkspaceExtendedDisplayWire.state, "request": request.uuidString,
+                            "status": "unavailable"])
+            return
+        }
+        let setup = WorkspaceExtendedDisplayWire.Setup(message)
+        guard action == "remove" || setup != nil else { return }
+        let plan = setup?.plan(maximumReceiverEdge: max(info.pixelsWide, info.pixelsHigh))
+        let fps = plan.map { todayEffectiveFPS(width: $0.wide * 2, height: $0.high * 2).fps } ?? 60
+        let serial = displaySerial
+        let productID: UInt32 = 0x5753  // "WS": Window mode's additional monitor
+        let owner = ObjectIdentifier(self)
+        let engineID = ObjectIdentifier(engine)
+        let name = String(localized: "MeowDisplay — Extended Display")
+        let queue = self.queue
+        let selfBox = self.selfBox
+        workspaceExtendedDisplayOperationInFlight = true
+        Task { @MainActor in
+            guard let sender = selfBox.resolve() else { return }
+            var existing: VirtualDisplay?
+            var canCreate = false
+            var result = "unavailable"
+            sender.onQueueSync {
+                guard sender.workspaceExtendedDisplayAllowed(generation: generation, engineID: engineID) else { return }
+                if action == "remove" {
+                    sender.workspaceExtendedDisplay = nil
+                    result = "removed"
+                } else if let current = sender.workspaceExtendedDisplay,
+                          DisplayUsability.evaluate(DisplayHealth.reading(for: current.displayID)) == .usable {
+                    existing = current
+                    canCreate = true
+                } else {
+                    sender.workspaceExtendedDisplay = nil
+                    canCreate = true
+                }
+            }
+            var ready: (id: UInt32, uuid: String)?
+            if canCreate, let plan, sender.controlStillAllowed(generation: generation), CGPreflightScreenCaptureAccess() {
+                let candidate = existing ?? VirtualDisplay(
+                    name: name, pointsWide: plan.wide, pointsHigh: plan.high,
+                    sizeInMillimeters: ExtendPhysicalSize.millimetres(pointsWide: plan.unscaledWide, pointsHigh: plan.unscaledHigh),
+                    serialNum: serial, productID: productID, refreshRate: fps,
+                    reservedPointsPerAxis: plan.reservedPointsPerAxis, owner: owner)
+                if let candidate {
+                    ShareableContent.invalidate()
+                    let id = candidate.displayID
+                    let listed = await Self.workspaceExtendedDisplayIsListed(id, generation: generation, sender: selfBox)
+                    sender.onQueueSync {
+                        guard listed, sender.workspaceExtendedDisplayAllowed(generation: generation, engineID: engineID),
+                              DisplayUsability.evaluate(DisplayHealth.reading(for: id)) == .usable,
+                              let uuid = MirrorDisplayIdentity.uuidString(for: id) else { return }
+                        sender.workspaceExtendedDisplay = candidate
+                        ready = (id, uuid)
+                    }
+                }
+            }
+            let status = ready == nil ? result : "ready"
+            let display = ready
+            queue.async {
+                guard let sender = selfBox.currentOnQueue() else { return }
+                sender.workspaceExtendedDisplayOperationInFlight = false
+                guard sender.sessionAuthorization.isAdmitted(generation: generation) else { return }
+                var reply: [String: Any] = ["type": WorkspaceExtendedDisplayWire.state,
+                                            "request": request.uuidString, "status": status]
+                if let display {
+                    reply["display"] = Int(display.id)
+                    reply["uuid"] = display.uuid
+                }
+                sender.sendJSONObject(reply)
+                sender.windowBrowser?.refresh(sendCatalog: true)
+            }
+        }
+    }
+
+    private func workspaceExtendedDisplayAllowed(generation: UInt64, engineID: ObjectIdentifier) -> Bool {
+        videoEnabled && workspaceEngine.map(ObjectIdentifier.init) == engineID
+            && controlStillAllowed(generation: generation) && CGPreflightScreenCaptureAccess()
+    }
+
+    private static func workspaceExtendedDisplayIsListed(
+        _ id: UInt32, generation: UInt64, sender selfBox: MacSenderSelfBox
+    ) async -> Bool {
+        guard let sender = selfBox.resolve() else { return false }
+        return (try? await sender.findSCDisplay(id: id, budget: .seconds(10)) {
+            selfBox.resolve()?.controlStillAllowed(generation: generation) != true
+        }) != nil
+    }
+
+    /// This browser is never attached to the compositor and never accepts still requests.
+    private func handleTrackpadPeek(type: String, message: [String: Any]) {
+        let generation = activeConnectionGeneration
+        guard trackpadPeekAllowed(generation: generation),
+              let token = TrackpadStagePeekWire.token(in: message) else { return }
+        switch type {
+        case WireMessage.windowCatalogRequest, WireMessage.appCatalogRequest, WireMessage.appLaunch, WireMessage.windowThumbnailRequest:
+            break
+        case WireMessage.windowAction:
+            guard message["action"] as? String == "activate" else { return }
+        default: return
+        }
+        if trackpadPeekToken != token {
+            guard type == WireMessage.windowCatalogRequest else { return }
+            stopTrackpadPeek()
+            let browser = WindowBrowserService(hostID: TrustStore.shared.installID() ?? "mac", allowsStills: false)
+            let queue = self.queue
+            let selfBox = self.selfBox
+            browser.sendMessage = { [weak browser] message in
+                guard let type = message["type"] as? String,
+                      [WireMessage.windowCatalog, WireMessage.appCatalog, WireMessage.appIcon].contains(type) else { return }
+                let box = WorkspaceMessageBox(value: message)
+                queue.async {
+                    guard let sender = selfBox.currentOnQueue(), let browser,
+                          sender.trackpadPeekBrowser === browser,
+                          sender.trackpadPeekAllowed(generation: generation) else { return }
+                    var reply = box.value
+                    reply[TrackpadStagePeekWire.tokenKey] = token.uuidString
+                    sender.sendJSONObject(reply)
+                }
+            }
+            trackpadPeekToken = token
+            trackpadPeekBrowser = browser
+            trackpadPeekAuthority.withLock { $0 = UUID() }
+            browser.setActive(true)
+        }
+        let selfBox = self.selfBox
+        guard let authority = trackpadPeekAuthority.withLock({ $0 }) else { return }
+        trackpadPeekBrowser?.handle(type: type, message: message, inputGranted: true, trackpadPeek: true) {
+            guard let sender = selfBox.resolve() else { return false }
+            return sender.trackpadPeekAuthority.withLock { $0 == authority }
+                && sender.controlStillAllowed(generation: generation)
+        }
     }
 
     /// `queue` only. Window streams run only while video is on and the
@@ -7973,6 +9226,8 @@ extension MacSender {
         let paused = phase == .pausing || phase == .paused || phase == .stopped
         // Locked: every window capture and listing stops (and is started again on unlock).
         let hidden = !privacyGate.allowsContent
+        displayArrangement?.authorizationChanged()
+        if paused || !trackpadPeekAllowed(generation: activeConnectionGeneration) { stopTrackpadPeek() }
         workspaceEngine?.setSuspended(!videoEnabled || paused || !sessionAuthorization.isAdmitted || hidden)
         windowBrowser?.setActive(videoEnabled && !paused && sessionAuthorization.isAdmitted && !hidden)
         // Without Screen Recording there is nothing to keep the display awake for.
@@ -7997,6 +9252,9 @@ extension MacSender {
         guard mode == .window, workspaceEngine != nil, captureOwnership.liveStream != nil,
               captureStateSnapshot().phase == .running else { return }
         lastPixelBuffer = pixelBuffer
+        // A composed frame has no capture PTS: a replay of it is never
+        // matched against a display capture's timestamp.
+        diagnosticsLastCapturePTS = nil
         lastCaptureAt = Date()
         capFrames += 1
         guard transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted else { return }
@@ -8016,6 +9274,7 @@ extension MacSender {
             sender.videoEncoder.invalidate()
             sender.capturePixelsWide = w
             sender.capturePixelsHigh = h
+            sender.adaptive.noteCaptureStarted(width: w, height: h, scale: sender.quality.scale)
             let fps = sender.effectiveFPS(width: w, height: h).fps
             do {
                 try sender.setupEncoder(width: w, height: h, fps: fps)
@@ -8074,9 +9333,50 @@ extension MacSender {
         }
     }
 
+    /// The admission step for `generation` (first or re-admission) with the displays' sleep state fixed.
+    func runAdmissionForTesting(generation: UInt64, first: Bool, displaysAsleep: Bool) async throws {
+        try await onQueue { sender in
+            sender.displaysAsleepForTesting = displaysAsleep
+            sender.connectionAdmitted(generation: generation, first: first)
+        }
+    }
+
     /// A control message from the receiver on the live connection.
     func receiveControlForTesting(_ payload: Data) async throws {
         try await onQueue { $0.handleCurrentConnectionControl(payload) }
+    }
+
+    /// Like `admitConnectionForTesting`, but stops before the receiver accepts the session
+    /// invitation: the hello is verified, the connection isn't admitted yet. Finish it with
+    /// `acceptInvitationForTesting`, the real admission path.
+    func helloWithoutAdmissionForTesting(helloJSON: Data, pinnedSPKI: Data,
+                                         eventSink: SyntheticEventSink,
+                                         sent: @escaping @Sendable (String) -> Void) async throws -> UInt64 {
+        try await onQueue { sender in
+            sender.inputEventSink = eventSink
+            sender.sentControlObserverForTesting = sent
+            let generation = sender.authenticatedSession.beginTransport()
+            sender.activeConnectionGeneration = generation
+            sender.connectionAuthorityEnded(dropped: sender.sessionAuthorization.transportBegan(generation: generation))
+            let info = try JSONDecoder().decode(PhoneInfo.self, from: helloJSON)
+            let outcome = sender.sessionAuthorization.acceptHello(
+                generation: generation, intendedPeerID: sender.transport.tls.peerID, claimedPeerID: info.id,
+                authenticatedSPKI: pinnedSPKI, currentPinnedSPKI: pinnedSPKI,
+                receiverSupportsInvitations: info.protocolVersion >= WireProtocol.sessionInvitationWireVersion,
+                needsSenderApproval: false)
+            if case .rejected = outcome { throw InputHarnessError.helloRejected }
+            _ = sender.authenticatedSession.markApplicationReady(generation: generation)
+            sender.lastHello = info
+            return generation
+        }
+    }
+
+    /// The receiver accepts the session invitation on the live connection (`sessionInviteResponse`).
+    func acceptInvitationForTesting() async throws {
+        try await onQueue { sender in
+            sender.sessionAuthorization.receiverResponded(.accepted, generation: sender.activeConnectionGeneration)
+            sender.evaluateSessionAdmission()
+        }
     }
 
     /// The live connection ended (the receiver's control stream hit EOF).
@@ -8089,7 +9389,149 @@ extension MacSender {
         try await onQueue { _ in }
     }
 
+    struct CaptureRecoveryRoundProbe: Sendable {
+        let failedAttempts: Int
+        let phase: String
+        let endedSession: Bool
+    }
+
+    enum AudioCarrierContextForTesting: Equatable, Sendable {
+        case ready, starting, rebuilding, paused, resuming, stopped, startup
+    }
+
+    struct AudioCarrierProbe: Sendable {
+        let admitted: Bool
+        let requested: Bool
+        let phase: String
+        let recoveryScheduled: Bool
+    }
+
+    /// A live session with no carrier, without starting capture or timers.
+    func prepareAudioCarrierForTesting(_ context: AudioCarrierContextForTesting,
+                                      video: Bool = false) async throws {
+        try await onQueue { sender in
+            sender.videoEnabled = video
+            sender.audioEnabled = false
+            sender.desiredAudioEnabled = false
+            sender.suppressCaptureRecoveryTimerForTesting = true
+            if context == .startup {
+                _ = sender.updateCaptureState { $0 = CaptureLifecycleState(); return true }
+            } else {
+                _ = sender.updateCaptureState { $0.captureStarted() }
+            }
+            switch context {
+            case .starting: _ = sender.captureOwnership.reserveStart()
+            case .rebuilding: _ = sender.captureRebuild.requestGeometry()
+            case .paused:
+                _ = sender.updateCaptureState { $0.requestPause() }
+                _ = sender.updateCaptureState { $0.pauseCompleted() }
+            case .resuming:
+                _ = sender.updateCaptureState { $0.requestPause() }
+                _ = sender.updateCaptureState { $0.pauseCompleted() }
+                _ = sender.updateCaptureState { $0.requestResume() }
+            case .stopped: _ = sender.updateCaptureState { $0.stop(); return true }
+            case .ready, .startup: break
+            }
+        }
+    }
+
+    var audioCarrierProbeForTesting: AudioCarrierProbe {
+        get async throws {
+            try await onQueue { sender in
+                AudioCarrierProbe(admitted: sender.sessionAuthorization.isAdmitted,
+                                  requested: sender.desiredAudioEnabled,
+                                  phase: sender.captureStateSnapshot().phase.rawValue,
+                                  recoveryScheduled: sender.captureRecoveryScheduled)
+            }
+        }
+    }
+
+    /// Models the suppressed timer returning after both media kinds were
+    /// disabled; the live timer clears its flag before checking that guard.
+    func expireUnwantedAudioCarrierRecoveryForTesting() async throws {
+        try await onQueue { sender in
+            precondition(sender.suppressCaptureRecoveryTimerForTesting
+                         && !sender.videoEnabled && !sender.desiredAudioEnabled)
+            sender.captureRecoveryScheduled = false
+        }
+    }
+
+    /// Exercises failed-round bookkeeping without starting a capture or
+    /// scheduling a real retry. Tests call this on a fresh, never-started sender.
+    func failedCaptureRecoveryRoundsForTesting(video: Bool, audio: Bool, interactive: Bool,
+                                              rounds: Int) async throws -> [CaptureRecoveryRoundProbe] {
+        try await onQueue { sender in
+            sender.videoEnabled = video
+            sender.desiredAudioEnabled = audio
+            // Suppress scheduleCaptureRecovery's wall-clock callback; the
+            // test advances completed rounds explicitly instead.
+            sender.captureRecoveryScheduled = true
+            return (0..<rounds).map { _ in
+                sender.recoveryRoundEnded(interactive: interactive)
+                return CaptureRecoveryRoundProbe(
+                    failedAttempts: sender.captureRecoveryBudget.failedAttempts,
+                    phase: sender.captureStateSnapshot().phase.rawValue,
+                    endedSession: sender.goneReported)
+            }
+        }
+    }
+
+    /// What the adaptive raster re-check did at its real call sites (#123 F1/F7).
+    struct AdaptiveRecheckProbe: Sendable {
+        var restartRequested: Bool
+        var deferred: AdaptiveApplyPath
+        var hasManagedRaster: Bool
+        var work: AdaptiveStreamingCoordinator.WorkCounters
+    }
+
+    /// Runs, on `queue`: the hello's data policy when `saveData` is given
+    /// (`helloAccepted`, as on a real hello), then the capture-start note
+    /// `prepareCaptureStart` makes for a capture started at
+    /// `pixelsWide`×`pixelsHigh` on `displayID`, then `commitCaptureStart`'s
+    /// raster re-check, optionally while the lock screen view is shown.
+    func adaptiveCaptureStartRecheckForTesting(
+        displayID: CGDirectDisplayID, displayWidth: Int, displayHeight: Int, pixelsWide: Int, pixelsHigh: Int,
+        saveData: NetworkCost.DataPreference? = nil, lockScreenShown: Bool = false
+    ) async throws -> AdaptiveRecheckProbe {
+        try await onQueue { sender in
+            if let saveData {
+                sender.adaptive.helloAccepted(AdaptiveHelloFields(saveData: saveData),
+                                              now: ProcessInfo.processInfo.systemUptime)
+            }
+            sender.noteAdaptiveCaptureStart(displayID: displayID, displayWidth: displayWidth,
+                                            displayHeight: displayHeight, pixelsWide: pixelsWide,
+                                            pixelsHigh: pixelsHigh)
+            let wasShown = sender.lockScreenActive
+            if lockScreenShown { sender.lockScreenActive = true }
+            let requested = sender.recheckAdaptiveRasterAfterCaptureStart()
+            sender.lockScreenActive = wasShown
+            return AdaptiveRecheckProbe(restartRequested: requested, deferred: sender.adaptiveLockScreenDeferral.pending,
+                                        hasManagedRaster: sender.adaptive.hasManagedRaster, work: sender.adaptive.work)
+        }
+    }
+
+    /// The adaptive change held for the end of the lock screen view.
+    var adaptiveLockScreenDeferralForTesting: AdaptiveApplyPath {
+        get async throws { try await onQueue { $0.adaptiveLockScreenDeferral.pending } }
+    }
+
     var hasInputGrantForTesting: Bool { sessionAuthorization.hasInputGrant }
+
+    /// The hello the sender acts on (its panel size) and whether the live connection is still
+    /// admitted: what a refused hello must leave alone, or end.
+    var helloStateForTesting: (pixelsWide: Int, pixelsHigh: Int, admitted: Bool)? {
+        get async throws {
+            try await onQueue { sender in
+                sender.lastHello.map { ($0.pixelsWide, $0.pixelsHigh, sender.sessionAuthorization.isAdmitted) }
+            }
+        }
+    }
+
+    /// Records what the session's stop-with-message path (`onTrustFailure`) is told.
+    func observeTrustFailuresForTesting(_ handler: @escaping @Sendable (String) -> Void) async {
+        let selfBox = self.selfBox
+        await MainActor.run { selfBox.resolve()?.onTrustFailure = handler }
+    }
 
     /// Changes the device's permit without the review a real change runs (F5: the per-event check
     /// alone must refuse).
@@ -8109,6 +9551,16 @@ extension MacSender {
 
     var lockScreenWakeCountForTesting: Int {
         get async throws { try await onQueue { $0.lockScreenWakeCount } }
+    }
+
+    /// Whether the lock screen view may drive capture recovery now (#255).
+    var lockScreenViewNeedsCaptureForTesting: Bool {
+        get async throws { try await onQueue { $0.lockScreenViewNeedsCapture } }
+    }
+
+    /// Stands in for a capture established on `displayID` (0: none yet).
+    func setCaptureDisplayForTesting(_ displayID: CGDirectDisplayID) async throws {
+        try await onQueue { $0.captureDisplayID = displayID }
     }
 
     /// Whether the encoder output would hand a fresh lock-screen keyframe to `sendFramed` now.
@@ -8138,9 +9590,364 @@ extension MacSender {
 
     /// Whether the next poll sends the position and sprite again.
     func cursorEchoWillResendForTesting() async throws -> Bool {
-        try await onQueue { sender in !sender.lastCursorSent.visible && sender.lastCursorPNGHash == 0 }
+        try await onQueue { sender in sender.lastCursorSent.x < 0 && sender.lastCursorPNGHash == 0 }
     }
 }
 #endif
 
 private struct WindowAudioStreamBox: @unchecked Sendable { let stream: SCStream }
+
+// MARK: - Adaptive Automatic (#123, phase 2)
+//
+// Every change goes through a path this sender already had, and only ever
+// touches this receiver's own pipeline (one `MacSender` per receiver).
+
+extension MacSender: AdaptiveStreamingApplying {
+    static func adaptiveMode(_ mode: CaptureMode) -> RefreshNegotiation.DisplayMode {
+        switch mode {
+        case .mirror: return .mirror
+        case .extend: return .extend
+        case .window: return .window
+        }
+    }
+
+    /// The physical display's active mode refresh; ProMotion and some
+    /// panels report 0 there, so the screen's maximum is the fallback.
+    static func physicalRefreshHz(_ displayID: CGDirectDisplayID, mode: CGDisplayMode?) -> Int? {
+        if let rate = mode?.refreshRate,
+           let hz = PeerNumber.int(rate.rounded(), in: AdaptiveStreamingCoordinator.minimumSourceRefreshHz...1000) {
+            return hz
+        }
+        let screen = NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == displayID
+        }
+        guard let fps = screen?.maximumFramesPerSecond, fps > 0 else { return nil }
+        return fps
+    }
+
+    /// What the receiver shows the stream on, for the readability floor.
+    /// Peer-supplied: the scale is range-checked before it divides anything,
+    /// and the point sizes go through `PeerNumber` (#123 F1), so a hello with
+    /// `"scale":1e-300` (or NaN, or a huge size) reads as absent, never traps.
+    static let adaptiveReceiverScaleRange = 0.5...8.0
+    static let adaptiveReceiverPointsRange = 1...100_000
+
+    static func adaptiveReceiverDisplay(_ info: PhoneInfo) -> AdaptiveReceiverDisplay? {
+        guard info.scale.isFinite, adaptiveReceiverScaleRange.contains(info.scale),
+              info.pixelsWide > 0, info.pixelsHigh > 0,
+              let pointsWide = PeerNumber.int(Double(info.pixelsWide) / info.scale, in: adaptiveReceiverPointsRange,
+                                              integral: false),
+              let pointsHigh = PeerNumber.int(Double(info.pixelsHigh) / info.scale, in: adaptiveReceiverPointsRange,
+                                              integral: false) else { return nil }
+        let sizeClass: AdaptiveReceiverDisplay.SizeClass
+        switch info.device {
+        case "iPhone": sizeClass = .phone
+        case "iPad": sizeClass = .tablet
+        case "Mac": sizeClass = .desktop
+        default: return nil
+        }
+        return AdaptiveReceiverDisplay(pointsWide: pointsWide, pointsHigh: pointsHigh,
+                                       scale: info.scale, sizeClass: sizeClass)
+    }
+
+    /// `queue` only: the live media connection's own cost evidence (the
+    /// coordinator ignores an epoch it has seen). Also called on hello, so
+    /// the Mac's Low Data Mode is known before the first capture is
+    /// configured whenever the path already is.
+    fileprivate func adaptiveRefreshSenderPath(now: TimeInterval) {
+        // An epoch the coordinator has seen changes nothing: skip the report.
+        let epoch = transportController.routeEpoch
+        guard epoch > adaptive.routeEpoch, let report = transportController.pathCostReport else { return }
+        adaptive.senderPathChanged(report, epoch: epoch, now: now)
+    }
+
+    /// `queue` only: an accepted hello's optional adaptive keys (#123),
+    /// after the Mac's own path. Absent keys = today's behaviour.
+    fileprivate func adaptiveHelloAccepted(_ object: [String: Any],
+                                           now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        adaptiveRefreshSenderPath(now: now)
+        adaptive.helloAccepted(AdaptiveHelloFields.parse(object), now: now)
+    }
+
+    /// `queue` only, once per ping window. With the switch off and no data
+    /// saving the coordinator returns at once: the inputs and the window are
+    /// autoclosures it never evaluates then.
+    fileprivate func adaptiveTick(capturedFrames: Int, drops: (enc: Int, net: Int),
+                                  now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let windowStart = adaptiveWindowStart
+        adaptiveWindowStart = now
+        adaptiveRefreshSenderPath(now: now)
+        let encodeLatency = adaptiveMeasuresEncodeLatency ? pipelineState.drainAdaptiveEncodeLatencyMs() : nil
+        adaptive.tick(
+            generation: activeConnectionGeneration, mode: Self.adaptiveMode(mode),
+            inputs: lastHello.map { info in
+                AdaptiveStreamingCoordinator.Inputs(
+                    mode: Self.adaptiveMode(mode), profile: streamingProfile, customFPS: customFPS,
+                    receiverMaxFPS: info.maxFPS, userMaxFPS: receiverMaxFPSPreference.userCeilingFPS,
+                    codec: activeCodec, receiver: Self.adaptiveReceiverDisplay(info))
+            },
+            window: AdaptiveStreamingCoordinator.SenderWindow(
+                start: windowStart, end: now, capturedFrames: capturedFrames,
+                encoderDrops: drops.enc, networkDrops: drops.net,
+                thermal: AdaptiveThermalLevel(ProcessInfo.processInfo.thermalState),
+                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, encodeLatencyMs: encodeLatency),
+            now: now)
+    }
+
+    /// `queue` only: tells the coordinator how the starting capture was
+    /// sized (#123 A4/A5). The source size and decode ceiling are read here
+    /// the same way the capture paths read them, so the coordinator can
+    /// check which plan the started size really matches.
+    fileprivate func noteAdaptiveCaptureStart(displayID: CGDirectDisplayID, displayWidth: Int, displayHeight: Int,
+                                              pixelsWide: Int, pixelsHigh: Int) {
+        let source: (width: Double, height: Double)
+        switch mode {
+        case .window:
+            adaptive.noteCaptureStarted(width: pixelsWide, height: pixelsHigh, scale: quality.scale)
+            return
+        case .mirror:
+            let displayMode = CGDisplayCopyDisplayMode(displayID)
+            source = (Double(displayMode?.pixelWidth ?? displayWidth), Double(displayMode?.pixelHeight ?? displayHeight))
+        case .extend:
+            guard let vd = virtualDisplay else {
+                adaptive.noteCaptureStarted(width: pixelsWide, height: pixelsHigh, scale: captureScale)
+                return
+            }
+            source = (Double(vd.pointsWide) * 2, Double(vd.pointsHigh) * 2)
+        }
+        let ceiling: (width: Int?, height: Int?) = lastHello.map {
+            CodecDecodeCeiling.applicable(codec: .h264, legacyMaxEncodeWide: $0.maxEncodeWide,
+                                          legacyMaxEncodeHigh: $0.maxEncodeHigh)
+        } ?? (nil, nil)
+        adaptive.noteCaptureStarted(
+            sizing: AdaptiveCaptureSizing(sourceWidth: source.width, sourceHeight: source.height,
+                                          todayScale: quality.scale, maxWide: ceiling.width, maxHigh: ceiling.height),
+            width: pixelsWide, height: pixelsHigh)
+    }
+
+    /// `queue` only, after a capture start committed: if the started size is
+    /// not what the plan now asks for (a raster change arrived while it was
+    /// starting, or its restart was skipped with no live stream), restart
+    /// once more through the arbiter (#123 A5). Off: one locked compare, and
+    /// never a restart, a log line or a deferral, because no plan has ever
+    /// asked for another raster (#123 F1). During the lock screen view the
+    /// restart is held, not lost (#123 F7). Returns whether it asked for one.
+    @discardableResult
+    fileprivate func recheckAdaptiveRasterAfterCaptureStart() -> Bool {
+        guard mode != .window, adaptive.captureNeedsRasterRestart(today: quality.scale) else { return false }
+        guard !lockScreenActive else {
+            adaptiveLockScreenDeferral.record(.captureRestart)
+            Log.info("adaptive: raster re-check deferred while the lock screen is shown")
+            return false
+        }
+        Log.info("adaptive: the capture started at an older raster — restarting at the planned one")
+        let selfBox = self.selfBox
+        Task { await selfBox.resolve()?.restartCaptureForAdaptiveRaster() }
+        return true
+    }
+
+    /// `queue` only: what waited for the lock screen view to end (#123 A7).
+    fileprivate func applyAdaptiveChangesDeferredByLockScreen() {
+        let path = adaptiveLockScreenDeferral.take()
+        guard path != .none, !stopped else { return }
+        Log.info("adaptive: applying \(path.rawValue) deferred by the lock screen view")
+        adaptiveApply(path)
+    }
+
+    /// `queue` only (the coordinator calls it from its queue-confined inputs).
+    func adaptiveApply(_ path: AdaptiveApplyPath) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        // The lock screen view's frames are validated at the encoder; leave
+        // that pipeline alone. The change is kept and applied when the view
+        // ends (`stopLockScreenView`), never dropped.
+        guard !lockScreenActive else {
+            adaptiveLockScreenDeferral.record(path)
+            Log.info("adaptive: \(path.rawValue) deferred while the lock screen is shown")
+            return
+        }
+        switch path {
+        case .none:
+            return
+        case .liveFPSUpdate:
+            applyEffectiveFPSChange()
+        case .encoderRebuild:
+            applyEffectiveFPSChange(rebuildEncoder: true)
+        case .captureRestart:
+            guard mode != .window, captureOwnership.liveStream != nil,
+                  adaptive.captureNeedsRasterRestart(today: quality.scale) else {
+                // No raster in Window view; no live stream to restart (the
+                // capture start in progress or the next one uses the new
+                // size, and `recheckAdaptiveRasterAfterCaptureStart` catches
+                // one that started with the old size); or the running capture
+                // already has the planned size. Bitrate/FPS now.
+                applyEffectiveFPSChange(rebuildEncoder: true)
+                return
+            }
+            let selfBox = self.selfBox
+            Task { await selfBox.resolve()?.restartCaptureForAdaptiveRaster() }
+        }
+    }
+
+    /// Restart-class raster change (rate-limited by the controller): the
+    /// same release/stop/start sequence as a rotation, without touching the
+    /// virtual display, the mirrored display choice or the connection.
+    private func restartCaptureForAdaptiveRaster() async {
+        let began = (try? await onQueue { sender -> Bool in
+            guard !sender.stopped, !sender.lockScreenActive, sender.mode != .window,
+                  sender.captureOwnership.liveStream != nil,
+                  sender.captureStateSnapshot().phase == .running,
+                  sender.adaptive.captureNeedsRasterRestart(today: sender.quality.scale) else {
+                // While the lock screen view is shown the restart waits for
+                // it to end instead of being lost (#123 A7).
+                if sender.lockScreenActive { sender.adaptiveLockScreenDeferral.record(.captureRestart) }
+                // A turn handed over by `finish` that will not run is released.
+                if sender.captureRebuild.owner == .adaptiveRaster, sender.captureRebuild.reserved {
+                    sender.finishCaptureRebuild()
+                }
+                return false
+            }
+            // Deferred (not lost) while a rotation or another rebuild runs.
+            guard sender.captureRebuild.requestAdaptiveRaster() else { return false }
+            // Whatever asked for it (a plan change, the re-check after a
+            // start, the lock screen view ending, a rebuild finishing), the
+            // limits count from the restart that really runs (#123 F6).
+            sender.adaptive.noteAdaptiveRestartBegan(now: ProcessInfo.processInfo.systemUptime)
+            return true
+        }) ?? false
+        guard began else { return }
+        let selfBox = self.selfBox
+        defer { queue.async { selfBox.currentOnQueue()?.finishCaptureRebuild() } }
+        // On `queue`, where the old stream's frames still land (#123 A10).
+        if let retired = try? await onQueue({ sender -> SCStream? in
+            // The cached frame is the old size: never replay it into the new encoder.
+            sender.invalidateCapturePipeline(discardingLastFrame: true)
+            return sender.releaseCaptureStream()
+        }) {
+            try? await retired.stopCapture()
+        }
+        _ = try? await onQueue { sender in
+            sender.videoEncoder.invalidate()
+            sender.needsKeyframe = true
+        }
+        do {
+            switch mode {
+            case .mirror: try await rebuildMirrorCapturePipeline()
+            case .extend: try await reattachExtendCapture()
+            case .window: return
+            }
+        } catch is CancellationError {
+            return
+        } catch let error as NSError where error.domain == "MacSender" && error.code == 6 {
+            // Capture recovery, the lock screen view, Video On or a Mirror
+            // display change restarted capture in the gap (they do not go
+            // through `CaptureRebuildArbiter`). That start is live and owns
+            // the pipeline; its commit re-checks the raster
+            // (`recheckAdaptiveRasterAfterCaptureStart`), so this restart
+            // must not also enter recovery and tear it down (#123 A7).
+            Log.info("adaptive: raster restart found capture already restarted by another path — leaving it")
+        } catch {
+            guard updateCaptureState({ $0.unexpectedStop() }) else { return }
+            Log.info("adaptive: raster restart failed: \(error) — entering capture recovery")
+            scheduleCaptureRecovery()
+        }
+    }
+
+    /// `queue` only: the current capture rebuild ended; run whatever waited
+    /// for it (#123 F3). Geometry first, for the latest hello; a deferred
+    /// adaptive restart only if the running capture still has the old raster.
+    fileprivate func finishCaptureRebuild() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let next = captureRebuild.finish()
+        guard !stopped else { return }
+        let selfBox = self.selfBox
+        switch next {
+        case .none:
+            return
+        case .geometry:
+            // The turn is reserved for this rebuild; give it back if it can't run.
+            guard let hello = lastHello else { return finishCaptureRebuild() }
+            Log.info("reconfigure: running the rotation queued behind an adaptive restart")
+            Task { await selfBox.resolve()?.reconfigure(hello) }
+        case .adaptiveRaster:
+            guard mode != .window, adaptive.captureNeedsRasterRestart(today: quality.scale) else {
+                return finishCaptureRebuild()
+            }
+            Log.info("adaptive: running the raster restart deferred by a capture rebuild")
+            Task { await selfBox.resolve()?.restartCaptureForAdaptiveRaster() }
+        }
+    }
+}
+
+#if DEBUG
+// MARK: - Adaptive call-site harness (#123 churn)
+//
+// Drives the real hello step, ping-window tick and lock screen view end of
+// this sender's adaptive coordinator with an injected clock, so tests can
+// cover the data-policy dwell and the switch-off state at the call sites.
+extension MacSender {
+    struct AdaptiveCallSiteState: Equatable, Sendable {
+        var plan: AdaptiveStreamingPlan?
+        var desiredPlan: AdaptiveStreamingPlan?
+        /// What the evidence asks for.
+        var requestedDataPolicy: NetworkCost.DataPolicy
+        var appliedDataPolicy: NetworkCost.DataPolicy
+        var hasManagedRaster: Bool
+        var work: AdaptiveStreamingCoordinator.WorkCounters
+        var deferred: AdaptiveApplyPath
+        var monitorWrites: Int
+    }
+
+    /// A hello's optional adaptive keys through `adaptiveHelloAccepted` at `now`.
+    func adaptiveHelloForTesting(_ json: Data, now: TimeInterval) async throws {
+        try await onQueue { sender in
+            let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] ?? [:]
+            sender.adaptiveHelloAccepted(object, now: now)
+        }
+    }
+
+    /// One ping window (`adaptiveTick`) at `now`; `lockScreenShown` starts the
+    /// view's flag first (end it with `endLockScreenViewForTesting`).
+    func adaptiveTickForTesting(now: TimeInterval, lockScreenShown: Bool = false) async throws {
+        try await onQueue { sender in
+            if lockScreenShown { sender.lockScreenActive = true }
+            sender.adaptiveTick(capturedFrames: 120, drops: (0, 0), now: now)
+        }
+    }
+
+    /// The `ping` JSON `schedulePing` sends for one window (`buildPingJSON`,
+    /// which also ends the window), on `queue`, with the window's input
+    /// latencies set to `inputLatencies` first.
+    func pingJSONForTesting(inputLatencies: [Double] = []) async throws -> String {
+        try await onQueue { sender in
+            sender.inputLatencies = inputLatencies
+            return sender.buildPingJSON()
+        }
+    }
+
+    /// Ends the lock screen view the sender's own way (`stopLockScreenView`),
+    /// which applies what the view held.
+    func endLockScreenViewForTesting() async throws {
+        try await onQueue { sender in _ = sender.stopLockScreenView() }
+    }
+
+    /// The live connection's path changed (what `adaptiveRefreshSenderPath`
+    /// passes on for a new route epoch).
+    func adaptiveRouteChangeForTesting(_ report: NetworkCost.EndpointReport, epoch: UInt64,
+                                       now: TimeInterval) async throws {
+        try await onQueue { sender in _ = sender.adaptive.senderPathChanged(report, epoch: epoch, now: now) }
+    }
+
+    var adaptiveCallSiteStateForTesting: AdaptiveCallSiteState {
+        get async throws {
+            try await onQueue { sender in
+                let a = sender.adaptive
+                return AdaptiveCallSiteState(
+                    plan: a.plan, desiredPlan: a.desiredPlan, requestedDataPolicy: a.dataPolicy.policy,
+                    appliedDataPolicy: a.appliedDataPolicy, hasManagedRaster: a.hasManagedRaster, work: a.work,
+                    deferred: sender.adaptiveLockScreenDeferral.pending, monitorWrites: a.monitor.writeCount)
+            }
+        }
+    }
+}
+#endif

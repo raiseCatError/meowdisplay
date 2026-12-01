@@ -20,16 +20,21 @@ final class ReceiverControlStore: ObservableObject {
     /// can reveal it (see `VideoLayerView`'s `onActivityBegan`/
     /// `onActivityEnded` in `OpenSidecarPhoneApp.swift`). Never persisted: a
     /// relaunch always starts `false`.
-    @Published private(set) var autoHidden = false
+    @Published private(set) var autoHideIdle = false
+    var autoHidden: Bool {
+        autoHideIdle && ControlAutoHidePolicy.mayHide(enabled: preferences.autoHideEnabled,
+            trayCanBeShown: preferences.trayCanBeShown, trayCollapsed: preferences.trayCollapsed,
+            moveViewActive: moveViewActive, sessionActionsOpen: sessionActionsOpen,
+            isPad: isPad, layout: effectivePadLayout)
+    }
+    @Published private(set) var workspaceMenuOpen = false
     private var autoHideTask: Task<Void, Never>?
     private static let autoHideDelay: Duration = .seconds(9)
     private let repository: ReceiverControlPreferencesRepository
     var onInputResetRequested: (() -> Void)?
-    /// The roomy presentation (Strip/Overlay/Custom, Control Size, …)
-    /// applies only when true; otherwise the compact tray. It starts from the
-    /// device and then follows the window (`updateLayoutClass`): a full iPad
-    /// or an unfolded iPhone Duo is roomy, a phone or a narrow iPad window
-    /// (Slide Over, a small Stage Manager window) is compact.
+    /// iPads can switch to the roomy presentation as their window grows.
+    /// iPhones keep the phone tray across window sizes and fold states.
+    let supportsPadControls: Bool
     @Published private(set) var isPad: Bool
     /// Move View: while true the receiver surface moves the local viewport
     /// instead of controlling the Mac. Transient — never persisted, and
@@ -77,31 +82,49 @@ final class ReceiverControlStore: ObservableObject {
         userTurnedOffInput = turnedOff
     }
 
+    /// The roomy decision and the first-run defaults on a roomy window (see
+    /// `updateLayoutClass`).
+    private var layoutClass: ReceiverLayoutClassState
+
     init(repository: ReceiverControlPreferencesRepository = ReceiverControlPreferencesRepository(),
          isPad: Bool = UIDevice.current.userInterfaceIdiom == .pad) {
         self.repository = repository
+        supportsPadControls = isPad
         self.isPad = isPad
+        layoutClass = ReceiverLayoutClassState(startsRoomy: isPad, supportsPadControls: isPad)
         preferences = repository.load(initial: .initial(isPad: isPad))
     }
 
-    /// The iPad layout mode actually in effect: Custom needs a layout to
-    /// show, otherwise it presents as Overlay.
+    /// The iPad layout mode actually in effect. Custom needs a layout to show.
     var effectivePadLayout: PadControlLayoutMode {
         let stored = preferences.padControlLayout
         return stored == .custom && preferences.activeCustomLayout == nil ? .overlay : stored
     }
 
-    /// The window's size classes changed (rotation, fold, resize): roomy
-    /// only when it is regular in both directions, so a phone in landscape
-    /// stays compact.
+    /// The window's size classes changed. The iPad layout needs regular space
+    /// in both directions. Saved preferences are never replaced.
     func updateLayoutClass(horizontalRegular: Bool, verticalRegular: Bool) {
-        let roomy = horizontalRegular && verticalRegular
-        guard roomy != isPad else { return }
-        isPad = roomy
+        let change = layoutClass.update(horizontalRegular: horizontalRegular, verticalRegular: verticalRegular,
+                                        hasSavedPreferences: repository.hasSavedPreferences)
+        if let defaults = change.adoptedPreferences { preferences = defaults }
+        guard change.roomyChanged else { return }
+        isPad = layoutClass.isRoomy
         beginAutoHideActivity()
     }
 
+    /// Window view is on: Move View is unavailable there (its whole-picture
+    /// zoom would separate the pane chrome from where clicks land, #92), so
+    /// it turns off when Window view starts and can't be turned on until it ends.
+    @Published private(set) var windowViewActive = false
+
+    func setWindowViewActive(_ active: Bool) {
+        guard windowViewActive != active else { return }
+        windowViewActive = active
+        if !LocalViewNavigationPolicy.allowsMoveView(windowViewActive: active) { setMoveViewActive(false) }
+    }
+
     func setMoveViewActive(_ active: Bool) {
+        guard !active || LocalViewNavigationPolicy.allowsMoveView(windowViewActive: windowViewActive) else { return }
         guard moveViewActive != active else { return }
         moveViewActive = active
         if active { beginAutoHideActivity() } else { scheduleAutoHide() }
@@ -119,6 +142,32 @@ final class ReceiverControlStore: ObservableObject {
         if open { beginAutoHideActivity() } else { scheduleAutoHide() }
     }
 
+    /// Rearrange Controls (Session Actions): the trays and palettes are put
+    /// in order in a sheet (`ControlRearrangeSheet`). Transient, never
+    /// persisted; nothing reaches the Mac while it is on (ReceiverScreen
+    /// folds it into `localInputSurfaceOpen`), and the controls stay up.
+    @Published private(set) var rearrangingControls = false
+
+    func setRearrangingControls(_ on: Bool) {
+        guard rearrangingControls != on else { return }
+        rearrangingControls = on
+        if on { beginAutoHideActivity() } else { scheduleAutoHide() }
+    }
+
+    /// Whether Session Actions offers Rearrange Controls right now.
+    var canRearrangeControls: Bool {
+        ControlRearrangePolicy.available(
+            trayShown: preferences.trayCanBeShown && !preferences.trayCollapsed,
+            functionTrayShown: preferences.functionTrayCanBeShown,
+            customLayout: isPad && effectivePadLayout == .custom)
+    }
+
+    func setWorkspaceMenuOpen(_ open: Bool) {
+        guard workspaceMenuOpen != open else { return }
+        workspaceMenuOpen = open
+        if open { beginAutoHideActivity() } else { scheduleAutoHide() }
+    }
+
     func requestViewportReset() {
         viewportResetGeneration &+= 1
     }
@@ -130,38 +179,36 @@ final class ReceiverControlStore: ObservableObject {
     /// the interaction is fully over.
     func beginAutoHideActivity() {
         autoHideTask?.cancel()
-        autoHidden = false
+        if autoHideIdle { autoHideIdle = false }
     }
 
-    /// (Re)starts the 9-second Auto-hide countdown from now, or declines to
-    /// schedule at all when hiding wouldn't be appropriate right now: the
-    /// feature is off, the tray can't show, it's manually collapsed, or
-    /// `interactionIdle` is false because some other interaction (a touch
-    /// still down, a latched chord, an open palette, …) is still ongoing.
-    /// Re-validates the same conditions when the delay elapses so a stale
-    /// task can never hide the tray after a newer interaction already
-    /// cancelled it.
+    /// The tray and focused app menus share the idle timer. The tray's
+    /// visibility rules remain independent of the app menu bar.
     func scheduleAutoHide(interactionIdle: Bool = true) {
         autoHideTask?.cancel()
-        guard autoHideAllowed, interactionIdle else { return }
+        guard canCountDownToAutoHide, interactionIdle else { return }
         autoHideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.autoHideDelay)
-            guard let self, !Task.isCancelled, self.autoHideAllowed else { return }
-            self.autoHidden = true
+            guard let self, !Task.isCancelled, self.canCountDownToAutoHide else { return }
+            self.autoHideIdle = true
         }
     }
 
-    /// Move View keeps its controls up so the mode can always be left;
-    /// Session Actions keeps them up so they are there after Cancel.
-    private var autoHideAllowed: Bool {
-        // An open arrow keypad is in use, like an open palette.
-        !arrowKeypadOpen && ControlAutoHidePolicy.mayHide(enabled: preferences.autoHideEnabled,
-                                      trayCanBeShown: preferences.trayCanBeShown,
-                                      trayCollapsed: preferences.trayCollapsed,
-                                      moveViewActive: moveViewActive,
-                                      sessionActionsOpen: sessionActionsOpen,
-                                      isPad: isPad, layout: effectivePadLayout)
+    private var canCountDownToAutoHide: Bool {
+        preferences.autoHideEnabled && !arrowKeypadOpen && !moveViewActive
+            && !sessionActionsOpen && !workspaceMenuOpen && !rearrangingControls
     }
+
+    #if DEBUG
+    /// The inputs of Auto-hide, for the UI-test fixture's readout.
+    var autoHideDebugState: String {
+        "idle=\(autoHideIdle) hidden=\(autoHidden) countdown=\(autoHideTask != nil) "
+            + "enabled=\(preferences.autoHideEnabled) trayCanBeShown=\(preferences.trayCanBeShown) "
+            + "trayCollapsed=\(preferences.trayCollapsed) moveView=\(moveViewActive) "
+            + "sessionActions=\(sessionActionsOpen) menuOpen=\(workspaceMenuOpen) arrows=\(arrowKeypadOpen) "
+            + "isPad=\(isPad) layout=\(effectivePadLayout)"
+    }
+    #endif
 
     /// Cancels any pending countdown and clears auto-hidden state, then
     /// restarts the countdown from now. The shared "something happened"
@@ -398,7 +445,12 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     var onSessionActions: (() -> Void)? = nil
 
     @State private var interaction = ControlInteractionState()
+    /// The Rearrange Controls sheet is on screen. `store.rearrangingControls` (which keeps
+    /// input from the Mac) turns off only once the sheet has finished leaving.
+    @State private var rearrangeSheetPresented = false
     @State private var initiatingMoveView = false
+    /// A touch began on the roomy Arrow Keys control: a tap toggles the keypad.
+    @State private var initiatingArrowKeys = false
     @State private var initiatingReturn = false
     /// The Wheel palette on screen, for hit-testing its wedges.
     @State private var wheelHit: WheelHitTarget?
@@ -413,6 +465,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// The local calculator's open panel (`LocalCalculatorLayer`), reported
     /// as occupied like the other controls.
     @State private var calculatorPanelFrames: [CGRect] = []
+    /// A stashed calculator's strip: kept clear by the workspace, not by the arrow keys.
+    @State private var calculatorStashFrames: [CGRect] = []
     /// Down while a finger is on the controls. Resets on a cancelled touch
     /// too, where `onEnded` never runs (see `cancelControlGesture`).
     @GestureState private var controlTouchDown = false
@@ -430,6 +484,9 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// The keypad's own ⇧ ⌥ ⌘, apart from the tray's chord. Cleared whenever
     /// the keypad closes and on every input reset.
     @State private var keypadModifiers = ArrowKeypadModifiers()
+    /// The arrow just sent, kept readable for a moment after its key goes up.
+    @State private var arrowPreviewLinger: ArrowKeyPreview?
+    @State private var arrowPreviewLingerTask: Task<Void, Never>?
     @GestureState private var keypadFinger: CGPoint?
     @GestureState private var arrowButtonDrag: CGSize?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -449,6 +506,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     private enum Metrics {
         static var trayItem: CGFloat { 40 }
         static var trayGap: CGFloat { 4 }
+        static var functionTarget: CGFloat { trayItem + trayGap }
         static var collapsed: CGFloat { 46 }
         static var paletteKey: CGFloat { 38 }
         static var paletteGap: CGFloat { 5 }
@@ -461,6 +519,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     }
 
     private var profile: ControlProfile { store.activeProfile }
+    /// Portrait and landscape keep their own tray orders (Rearrange Controls).
+    private var landscapeOrder: Bool { containerSize.width > containerSize.height }
     /// `visibleGroups` (see its doc) — the Function Tray's ordered item
     /// list clustered for rendering; `functionItems` is the flattened form
     /// used wherever only "is there anything to show at all" matters.
@@ -471,7 +531,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         // to animate. Never touches the user's own "Show Function Tray"
         // preference.
         guard store.preferences.functionTrayCanBeShown else { return [] }
-        return store.activeFunctionTrayProfile.visibleGroups
+        return store.activeFunctionTrayProfile.visibleGroups(landscape: landscapeOrder)
     }
     private var functionItems: [ShortcutItem] { functionGroups.flatMap { $0 } }
     private var controls: [ControlTrayItem] {
@@ -491,7 +551,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         // `functionGroups`'s doc above; the full tray (settings gear
         // included, since it is one of `visibleTrayItems` whenever the tray
         // isn't manually collapsed) stays mounted and fades out in place.
-        return profile.visibleTrayItems.filter(capabilityAllows)
+        return profile.visibleTrayItems(landscape: landscapeOrder).filter(capabilityAllows)
     }
 
     /// Modifiers need a Mac that understands receiver controls; Keyboard
@@ -519,7 +579,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
 
     var body: some View {
         Group {
-            switch presentation {
+            // Rearrange Controls edits the normal trays; the keyboard closed as it began.
+            switch store.rearrangingControls ? ReceiverControlPresentation.normal : presentation {
             case .keyboardBar:
                 keyboardBarBody
             case .normal:
@@ -535,6 +596,13 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 apply(interaction.resetAll())
             }
         }
+        // Rearrange Controls: a modal sheet over the session. Nothing reaches the Mac until it
+        // has gone completely (`onDismiss`), however it is closed.
+        .sheet(isPresented: $rearrangeSheetPresented, onDismiss: { store.setRearrangingControls(false) }) {
+            rearrangeSheet()
+        }
+        .onAppear { if store.rearrangingControls { rearrangeSheetPresented = true } }
+        .onChange(of: store.rearrangingControls) { on in rearrangeSheetPresented = on }
         // A fresh mount (new session, view recreated) always begins visible
         // according to the normal tray settings, then starts counting down
         // if Auto-hide is on.
@@ -619,6 +687,19 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         }
         .onDisappear { closeArrowKeys() }
         .onChange(of: store.preferences.autoHideEnabled) { _ in store.resetAutoHide() }
+        // Rearrange Controls: nothing held or open carries into it, and it
+        // ends by itself once there is nothing left it could rearrange.
+        .onChange(of: store.rearrangingControls) { on in
+            guard on else { return }
+            closeArrowKeys()
+            apply(interaction.resetAll())
+        }
+        // Nothing left to rearrange: the sheet goes, and input waits until it has gone (`onDismiss`).
+        .onChange(of: store.canRearrangeControls) { can in
+            if !can { rearrangeSheetPresented = false }
+        }
+        // Taken away with the sheet up (a new layout, the session ending): the sheet goes with it.
+        .onDisappear { if rearrangeSheetPresented { store.setRearrangingControls(false) } }
         .onChange(of: store.preferences.trayCollapsed) { _ in store.resetAutoHide() }
         .onChange(of: store.preferences.trayCanBeShown) { _ in store.resetAutoHide() }
         .onChange(of: store.preferences.padControlLayout) { _ in
@@ -649,6 +730,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         .onDisappear { store.projectChord([]) }
         .onPreferenceChange(WheelHitPreference.self) { wheelHit = $0 }
         .onPreferenceChange(LocalCalculatorFramesPreference.self) { calculatorPanelFrames = $0 }
+        .onPreferenceChange(LocalCalculatorStashFramesPreference.self) { calculatorStashFrames = $0 }
     }
 
     @ViewBuilder
@@ -669,21 +751,22 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             count: count, length: portrait ? containerSize.width : containerSize.height,
             preferred: Metrics.trayItem, gap: Metrics.trayGap, slack: Metrics.touchSlack)
         let traySize = calculatedTraySize(collapsed: collapsed, portrait: portrait, count: count, item: trayItem)
-        // Auto-hide fades the (always-mounted, see `controls`/`functionGroups`)
-        // tray content out in place rather than removing it — `collapsed`
-        // above is untouched by it, since `store.autoHidden` can only ever
-        // be true while `collapsed` is false (see `ReceiverControlStore.
-        // scheduleAutoHide`'s guard). Reduce Motion drops the positional/
-        // scale nudge and shortens the animation to a near-instant fade.
+        // Auto-hide takes the tray content out of the tree with a fade
+        // (`autoHideTransition`): kept mounted at opacity 0, it stayed in the
+        // accessibility tree and answered hit tests even with
+        // `.accessibilityHidden`, so VoiceOver and UI tests still reached the
+        // invisible controls (Duo, Xcode Cloud). `collapsed` above is untouched
+        // by it, since `store.autoHidden` can only ever be true while
+        // `collapsed` is false (see `ReceiverControlStore.scheduleAutoHide`'s
+        // guard). Reduce Motion drops the positional/scale nudge and shortens
+        // the animation to a near-instant fade.
         let autoHiding = store.autoHidden
         let autoHideRetreat: CGFloat = reduceMotion ? 0 : 3
-        let autoHideOpacity: Double = autoHiding ? 0 : 1
-        let autoHideScale: CGFloat = autoHiding && !reduceMotion ? 0.98 : 1
         let paletteChord = interaction.paletteChord
         let actions = paletteChord.map(profile.actions(for:)) ?? []
         let paletteSize = calculatedPaletteSize(actions: actions, portrait: portrait)
         let safe = safeInsets
-        let layout = ControlTrayGeometry.layout(
+        let baseLayout = ControlTrayGeometry.layout(
             container: CGRect(origin: .zero, size: containerSize),
             safeInsets: safe,
             keyboardVisibleRect: keyboardVisibleRect,
@@ -694,14 +777,22 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             avoidNotch: store.preferences.avoidNotch,
             notchSide: notchSide,
             reservedRegions: reservedRegions)
+        // A row too wide for the piece beside a vertical fold is split around
+        // it; nil (the layout above, unchanged) in every other case.
+        let foldedTray = foldedTrayRow(baseFrame: baseLayout.trayFrame, traySize: traySize, count: count,
+                                       collapsed: collapsed, portrait: portrait)
+        let faceDiameter = foldedTray?.item ?? trayItem
+        let layout = foldedTray.map { baseLayout.replacingTrayFrame($0.frame) } ?? baseLayout
+        let renderedTraySize = foldedTray?.frame.size ?? traySize
+        let trayRegions: [CGRect] = autoHiding ? [CGRect.zero] : (foldedTray?.groups ?? [layout.trayFrame])
         // Retreats toward the edge the tray actually uses this pass, which a
         // fold can move away from the stored preference.
-        let autoHideOffset: CGSize = autoHiding
-            ? (portrait
-                ? CGSize(width: 0, height: autoHideRetreat)
-                : CGSize(width: layout.side == .leading
-                                 ? -autoHideRetreat : autoHideRetreat, height: 0))
-            : .zero
+        let autoHideOffset: CGSize = portrait
+            ? CGSize(width: 0, height: autoHideRetreat)
+            : CGSize(width: layout.side == .leading ? -autoHideRetreat : autoHideRetreat, height: 0)
+        let autoHideTransition: AnyTransition = .opacity
+            .combined(with: .scale(scale: reduceMotion ? 1 : 0.98))
+            .combined(with: .offset(autoHideOffset))
         let rawLayout = ControlTrayGeometry.layout(
             container: CGRect(origin: .zero, size: containerSize),
             safeInsets: safe,
@@ -724,10 +815,10 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         // to the visible screen, so reconstruct the actual rendered
         // footprint for collision detection instead of under-reporting it.
         let renderedMainTrayFrame = CGRect(
-            x: layout.trayFrame.midX - traySize.width / 2,
-            y: layout.trayFrame.midY - traySize.height / 2,
-            width: traySize.width,
-            height: traySize.height)
+            x: layout.trayFrame.midX - renderedTraySize.width / 2,
+            y: layout.trayFrame.midY - renderedTraySize.height / 2,
+            width: renderedTraySize.width,
+            height: renderedTraySize.height)
         // The palette's Grid has the same intrinsic-overflow behavior as
         // the Main Tray stack. Use its live intrinsic footprint whenever
         // `paletteChord` is non-nil; closing the palette passes nil again,
@@ -769,8 +860,9 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             reservedRegions: reservedRegions,
             bottomRow: true) : []
         #endif
-        // The local calculator's button, once added: the upper-left usable
-        // spot clear of everything above (which never moves for it).
+        // The local calculator's button, once added: beside the Main Tray (or
+        // a Function group) when there is room, else the upper-left usable
+        // spot; clear of everything above, which never moves for it.
         let calculatorButton: CGRect? = LocalCalculatorPolicy.showsButton(
             added: store.preferences.showsCalculatorButton, trayCollapsed: store.preferences.trayCollapsed,
             keyboardBarShown: false) ? LocalCalculatorPlacement.phoneButtonFrame(
@@ -778,7 +870,12 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 keyboardVisibleRect: keyboardVisibleRect, portrait: portrait, diameter: Metrics.trayItem,
                 occupied: [renderedMainTrayFrame] + functionFrames + (renderedPaletteFrame.map { [$0] } ?? []),
                 avoidNotch: store.preferences.avoidNotch, notchSide: notchSide,
-                reservedRegions: reservedRegions) : nil
+                reservedRegions: reservedRegions,
+                // Beside the Main Tray as drawn; with no tray shown, beside the lone gear
+                // (its rendered footprint), never the top lane.
+                tray: renderedMainTrayFrame,
+                trayHorizontal: layout.axis == .horizontal,
+                beside: functionFrames, arrowSide: arrowKeysShown ? store.preferences.arrowKeysSide : nil) : nil
         // Arrow keys (#179): placed after everything else, around it,
         // the calculator's button and open panel included. The calculator
         // never moves for them, so the two can't push each other around.
@@ -801,7 +898,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         let occupiedFrames = [renderedMainTrayFrame]
             + functionFrames
             + (renderedPaletteFrame.map { [$0] } ?? [])
-            + (calculatorButton.map { [$0] } ?? []) + calculatorPanelFrames
+            + (calculatorButton.map { [$0] } ?? []) + calculatorPanelFrames + calculatorStashFrames
             + (arrows?.occupied ?? [])
 
         ZStack(alignment: .topLeading) {
@@ -814,37 +911,36 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
 
             if collapsed {
                 Image(systemName: ControlTrayItem.settings.displayLabel)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: (18 * faceDiameter / Metrics.trayItem).rounded(), weight: .semibold))
                     .foregroundStyle(.white)
+                    .frame(width: faceDiameter, height: faceDiameter)
+                    .background(chip(selected: false))
                     .frame(width: Metrics.collapsed, height: Metrics.collapsed)
                     .background(frameReader("tray:more"))
-                    .background(chip(selected: false))
                     .accessibilityLabel(ControlTrayItem.settings.title)
                     .accessibilityInputLabels(ControlTrayItem.settings.spokenNames)
                     .trayButtonAccessibility { activateForAccessibility(.settings) }
                     .sessionActionsAccessibility(onSessionActions == nil ? nil : { openSessionActions() })
                     .position(x: layout.trayFrame.midX, y: layout.trayFrame.midY)
-            } else {
-                controlsRow(axis: layout.axis == .horizontal ? .horizontal : .vertical, item: trayItem)
+            } else if !autoHiding {
+                controlsRow(axis: layout.axis == .horizontal ? .horizontal : .vertical, item: trayItem,
+                            fold: foldedTray)
                     .frame(width: layout.trayFrame.width, height: layout.trayFrame.height)
                     .position(x: layout.trayFrame.midX, y: layout.trayFrame.midY)
-                    .opacity(autoHideOpacity)
-                    .scaleEffect(autoHideScale)
-                    .offset(autoHideOffset)
-                    .allowsHitTesting(!autoHiding)
+                    .transition(autoHideTransition)
             }
 
-            ForEach(Array(functionGroups.enumerated()), id: \.offset) { index, group in
-                if index < functionFrames.count {
-                    let frame = functionFrames[index]
-                    functionGroupCluster(group, axis: layout.axis == .horizontal ? .horizontal : .vertical)
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
-                        .opacity(autoHideOpacity)
-                        .scaleEffect(autoHideScale)
-                        .offset(autoHideOffset)
-                        .allowsHitTesting(!autoHiding)
-                        .animation(.snappy(duration: 0.24), value: frame)
+            if !autoHiding {
+                ForEach(Array(functionGroups.enumerated()), id: \.offset) { index, group in
+                    if index < functionFrames.count {
+                        let frame = functionFrames[index]
+                        functionGroupCluster(group, axis: layout.axis == .horizontal ? .horizontal : .vertical,
+                                             faceDiameter: faceDiameter)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                            .transition(autoHideTransition)
+                            .animation(.snappy(duration: 0.24), value: frame)
+                    }
                 }
             }
 
@@ -857,27 +953,17 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
 
             Color.clear
                 .frame(width: containerSize.width, height: containerSize.height)
-                .contentShape(ControlRegionShape(rects: [autoHiding ? .zero : layout.trayFrame]
+                .contentShape(ControlRegionShape(rects: trayRegions
                                                     + (paletteChord == nil ? [] : [layout.paletteFrame])))
                 .gesture(controlGesture())
 
             if let arrows {
-                arrowKeysButton(frame: arrows.toggle)
-                    .opacity(autoHideOpacity)
-                    .scaleEffect(autoHideScale)
-                    .offset(autoHideOffset)
-                    .allowsHitTesting(!autoHiding)
-                    .animation(.snappy(duration: 0.24), value: arrows.toggle)
-                if let keypad = arrows.keypad {
-                    arrowKeypad(frame: keypad, frozen: computedArrows)
-                        .transition(reduceMotion ? .opacity
-                                    : .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+                if !autoHiding {
+                    arrowKeysButton(frame: arrows.toggle, faceDiameter: faceDiameter)
+                        .transition(autoHideTransition)
+                        .animation(.snappy(duration: 0.24), value: arrows.toggle)
                 }
-                if let strip = arrows.modifiers, let placement = arrows.modifierPlacement {
-                    arrowKeypadModifierStrip(frame: strip, placement: placement)
-                        .transition(reduceMotion ? .opacity
-                                    : .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
-                }
+                arrowKeypadCluster(arrows, frozen: computedArrows)
             }
             // The full tray's gear fades out with Auto-hide (a tap there
             // first reveals it); the collapsed gear never hides.
@@ -885,10 +971,14 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
 
             LocalCalculatorLayer(
                 model: store.calculator, containerSize: containerSize, buttonFrame: calculatorButton,
+                buttonFaceDiameter: faceDiameter,
                 panelBounds: safe.safeRect(in: containerSize).insetBy(dx: LocalCalculatorPlacement.margin,
                                                                        dy: LocalCalculatorPlacement.margin),
+                dragClip: CGRect(origin: .zero, size: containerSize),
                 obstacles: [renderedMainTrayFrame] + functionFrames
                     + ControlTrayGeometry.reservedObstacles(reservedRegions, avoidNotch: store.preferences.avoidNotch),
+                stashObstacles: (renderedPaletteFrame.map { [$0] } ?? []) + (arrows?.occupied ?? [])
+                    + (calculatorButton.map { [$0] } ?? []),
                 autoHiding: autoHiding, haptics: haptics) { chip(selected: $0) }
 
             #if DEBUG
@@ -997,9 +1087,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// gets its own independently-positioned frame now (see
     /// `ControlTrayGeometry.functionTrayLayout`), not a shared combined one.
     private func calculatedFunctionGroupSize(_ group: [ShortcutItem], portrait: Bool) -> CGSize {
-        let thickness = Metrics.trayItem + Metrics.touchSlack
-        let length = CGFloat(group.count) * Metrics.trayItem
-            + CGFloat(Swift.max(0, group.count - 1)) * Metrics.trayGap + Metrics.touchSlack
+        let thickness = Metrics.functionTarget
+        let length = CGFloat(group.count) * Metrics.functionTarget
         return portrait
             ? CGSize(width: length, height: thickness)
             : CGSize(width: thickness, height: length)
@@ -1011,10 +1100,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             CGFloat(n) * Metrics.paletteKey
                 + CGFloat(Swift.max(0, n - 1)) * Metrics.paletteGap + Metrics.touchSlack
         }
-        guard portrait else { return CGSize(width: span(1), height: span(count)) }
-        let rows = actions.count > 8 ? 2 : 1
-        let columns = max(1, Int(ceil(Double(count) / Double(rows))))
-        return CGSize(width: span(columns), height: span(rows))
+        let grid = ControlTrayGeometry.shortcutPaletteGrid(count: count, portrait: portrait)
+        return CGSize(width: span(grid.columns), height: span(grid.rows))
     }
 
     /// The one visual primitive: a translucent circle. Deliberately lighter
@@ -1031,17 +1118,57 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
     }
 
+    /// The compact tray's row split around a vertical fold (see
+    /// `ControlFoldGeometry.trayRow`); nil when the row keeps its usual
+    /// single-piece placement. `baseFrame` is that placement.
+    private func foldedTrayRow(baseFrame: CGRect, traySize: CGSize, count: Int,
+                               collapsed: Bool, portrait: Bool) -> ControlFoldGeometry.TrayRow? {
+        guard portrait, !collapsed else { return nil }
+        var visible = CGRect(origin: .zero, size: containerSize)
+        if let keyboardVisibleRect { visible = visible.intersection(keyboardVisibleRect) }
+        return ControlFoldGeometry.trayRow(
+            count: count, item: Metrics.trayItem, gap: Metrics.trayGap, slack: Metrics.touchSlack,
+            placed: baseFrame, wantedWidth: traySize.width, container: visible,
+            divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions))
+    }
+
     @ViewBuilder
-    private func controlsRow(axis: Axis, item diameter: CGFloat) -> some View {
-        let stack = axis == .horizontal
-            ? AnyLayout(HStackLayout(spacing: Metrics.trayGap))
-            : AnyLayout(VStackLayout(spacing: Metrics.trayGap))
-        stack {
-            ForEach(controls) { item in
-                if let modifier = item.modifier {
-                    modifierButton(modifier, diameter: diameter)
-                } else {
-                    actionButton(item, diameter: diameter)
+    private func trayControl(_ item: ControlTrayItem, diameter: CGFloat) -> some View {
+        if let modifier = item.modifier {
+            modifierButton(modifier, diameter: diameter)
+        } else {
+            actionButton(item, diameter: diameter)
+        }
+    }
+
+    @ViewBuilder
+    private func controlsRow(axis: Axis, item diameter: CGFloat, fold: ControlFoldGeometry.TrayRow?) -> some View {
+        if let fold {
+            foldedControlsRow(fold)
+        } else {
+            let stack = axis == .horizontal
+                ? AnyLayout(HStackLayout(spacing: Metrics.trayGap))
+                : AnyLayout(VStackLayout(spacing: Metrics.trayGap))
+            stack {
+                ForEach(controls) { item in
+                    trayControl(item, diameter: diameter)
+                }
+            }
+        }
+    }
+
+    /// The chips in one row with an empty gap where the fold is, so each
+    /// group sits where `ControlFoldGeometry.trayRow` put it.
+    private func foldedControlsRow(_ fold: ControlFoldGeometry.TrayRow) -> some View {
+        let items = controls
+        let ranges = fold.itemRanges
+        return HStack(spacing: Metrics.trayGap) {
+            ForEach(Array(ranges.enumerated()), id: \.offset) { index, range in
+                if index > 0 {
+                    Color.clear.frame(width: max(0, fold.spacers[index - 1]), height: fold.item)
+                }
+                ForEach(Array(items[range])) { item in
+                    trayControl(item, diameter: fold.item)
                 }
             }
         }
@@ -1055,23 +1182,25 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// e.g. the default Zoom and Edit clusters visually distinct rather
     /// than one continuous panel — never a single solid tray/card
     /// background.
-    private func functionGroupCluster(_ group: [ShortcutItem], axis: Axis) -> some View {
+    private func functionGroupCluster(_ group: [ShortcutItem], axis: Axis, faceDiameter: CGFloat) -> some View {
+        // Fill the old gap with hit area while keeping the button centres fixed.
         let stack = axis == .horizontal
-            ? AnyLayout(HStackLayout(spacing: Metrics.trayGap))
-            : AnyLayout(VStackLayout(spacing: Metrics.trayGap))
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
         return stack {
-            ForEach(group) { item in functionButton(item) }
+            ForEach(group) { item in functionButton(item, faceDiameter: faceDiameter) }
         }
     }
 
-    private func functionButton(_ item: ShortcutItem) -> some View {
+    private func functionButton(_ item: ShortcutItem, faceDiameter: CGFloat) -> some View {
         // A button, for its pressed state: it still fires on lift, and only
         // when the finger lifts on it.
         Button { performFunctionAction(item) } label: {
-            ShortcutButtonFaceView(face: item.face, diameter: Metrics.trayItem)
-                .frame(width: Metrics.trayItem, height: Metrics.trayItem)
+            ShortcutButtonFaceView(face: item.face, diameter: faceDiameter)
+                .frame(width: Metrics.functionTarget, height: Metrics.functionTarget)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(TrayChipButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(TrayChipButtonStyle(faceDiameter: faceDiameter, reduceMotion: reduceMotion))
         .accessibilityLabel(item.title)
     }
 
@@ -1142,11 +1271,11 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                     .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
             } else {
-                let rows = portrait ? (actions.count > 8 ? 2 : 1) : actions.count
+                let grid = ControlTrayGeometry.shortcutPaletteGrid(count: actions.count, portrait: portrait)
                 Grid(horizontalSpacing: Metrics.paletteGap, verticalSpacing: Metrics.paletteGap) {
-                    ForEach(0..<rows, id: \.self) { row in
+                    ForEach(0..<grid.rows, id: \.self) { row in
                         GridRow {
-                            ForEach(Array(actions.enumerated()).filter { $0.offset % rows == row },
+                            ForEach(Array(actions.enumerated()).filter { grid.row(for: $0.offset) == row },
                                     id: \.element.id) { _, action in
                                 shortcutButton(action, portrait: portrait)
                             }
@@ -1180,14 +1309,33 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// Shows the combination the finger is currently on — the live chord,
     /// not the shortcut's stored one, so a latched modifier reads correctly.
     private func shortcutHUD(_ action: ShortcutItem) -> some View {
-        Text(interaction.activeChord.hudText(for: action.displayKey))
-        .font(.system(size: 16, weight: .semibold, design: .rounded))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(.ultraThinMaterial).opacity(0.5))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.3), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
+        hudCapsule(interaction.activeChord.hudText(for: action.displayKey))
+    }
+
+    /// The arrow keypad's label: what the next arrow will carry (subdued,
+    /// "⇧ ⌘ ·"), or the arrow just sent ("⇧ ⌘ ↓"). It reports what MEOW
+    /// sent, never a Mac acknowledgement (the protocol has none). Repeats of
+    /// a held key don't change it, so holding never flickers.
+    private func arrowPreviewHUD(_ preview: ArrowKeyPreview) -> some View {
+        hudCapsule(preview.text, subdued: !preview.isSent)
+            .accessibilityElement()
+            .accessibilityLabel(Text(preview.spokenText))
+            .accessibilityIdentifier("arrowKeyPreview")
+    }
+
+    /// One look for every key preview: the shortcut palettes' and the arrow
+    /// keypad's. `subdued`: an intention, not yet sent.
+    private func hudCapsule(_ text: String, subdued: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 16, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(subdued ? 0.7 : 1))
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(.ultraThinMaterial).opacity(subdued ? 0.35 : 0.5))
+            .overlay(Capsule().strokeBorder(.white.opacity(subdued ? 0.22 : 0.3),
+                                            style: StrokeStyle(lineWidth: subdued ? 1 : 0.5,
+                                                               dash: subdued ? [3, 3] : [])))
+            .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
     }
 
     private func frameReader(_ id: String) -> some View {
@@ -1211,6 +1359,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                     initiatingItem = trayItem(at: value.startLocation)
                     initiatingMoveView = initiatingItem == nil
                         && frames["control:moveView"]?.contains(value.startLocation) == true
+                    initiatingArrowKeys = initiatingItem == nil
+                        && frames["control:arrowKeys"]?.contains(value.startLocation) == true
                     initiatingReturn = initiatingItem == nil
                         && frames["control:return"]?.contains(value.startLocation) == true
                     if let modifier = initiatingItem?.modifier {
@@ -1283,12 +1433,16 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                           frames["control:moveView"]?.contains(value.location) == true {
                     store.setMoveViewActive(!store.moveViewActive)
                     haptics.play(.selection)
+                } else if initiatingArrowKeys,
+                          frames["control:arrowKeys"]?.contains(value.location) == true {
+                    toggleArrowKeypad()
                 } else if interaction.paletteChord != nil {
                     apply(interaction.finish(with: nil))
                 }
                 initiatingModifier = nil
                 initiatingItem = nil
                 initiatingMoveView = false
+                initiatingArrowKeys = false
                 initiatingReturn = false
                 lastHoveredModifier = nil
                 gestureActive = false
@@ -1307,6 +1461,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         initiatingModifier = nil
         initiatingItem = nil
         initiatingMoveView = false
+        initiatingArrowKeys = false
         initiatingReturn = false
         lastHoveredModifier = nil
         gestureActive = false
@@ -1354,12 +1509,13 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
 
     // MARK: Arrow keys (#179)
 
-    /// The compact arrow button: the iPhone tray (and compact iPad windows).
-    /// Same gates as the keyboard button.
+    /// The arrow keys are on offer: the compact arrow button and keyboard-bar
+    /// key, and the roomy Arrow Keys control. Same gates as the keyboard
+    /// button, and the one Show Arrow Keys preference for both layouts.
     private var arrowKeysShown: Bool {
-        !store.isPad && ArrowKeysAvailability.isShown(enabled: store.preferences.arrowKeysEnabled,
-                                                      allowInput: store.preferences.allowInput,
-                                                      keyboardAvailable: keyboardAvailable)
+        ArrowKeysAvailability.isShown(enabled: store.preferences.arrowKeysEnabled,
+                                      allowInput: store.preferences.allowInput,
+                                      keyboardAvailable: keyboardAvailable)
     }
 
     /// The collapsed button's swipe and its named actions: the chord the
@@ -1381,11 +1537,11 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// A tap opens or closes the keypad; a swipe sends one arrow press; the
     /// face previews the arrow a release would send.
     /// `onBar`: the keyboard bar's item, drawn like the bar's other keys.
-    private func arrowKeysButton(frame: CGRect, onBar: Bool = false) -> some View {
+    private func arrowKeysButton(frame: CGRect, onBar: Bool = false, faceDiameter: CGFloat = Metrics.trayItem) -> some View {
         let preview = arrowButtonDrag.flatMap(ArrowButtonGesture.direction(of:))
         let open = store.arrowKeypadOpen
         let pressed = arrowButtonDrag != nil
-        let diameter = onBar ? min(frame.width, frame.height) : Metrics.trayItem
+        let diameter = onBar ? min(frame.width, frame.height) : faceDiameter
         return Image(systemName: preview?.symbol ?? "arrow.up.and.down.and.arrow.left.and.right")
             .font(.system(size: (preview == nil ? 15 : 18) * diameter / Metrics.trayItem, weight: .semibold))
             .foregroundStyle(open ? Color.black : Color.white)
@@ -1426,33 +1582,83 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             .accessibilityIdentifier("arrowKeysButton")
     }
 
+    /// The open keypad: a near-miss catcher under the whole block, the T,
+    /// the ⇧ ⌥ ⌘ strip and the key preview above them. Nothing while closed.
+    @ViewBuilder
+    private func arrowKeypadCluster(_ arrows: ArrowKeysLayout, frozen: ArrowKeysLayout?) -> some View {
+        if let keypad = arrows.keypad {
+            let block = arrows.modifiers.map { keypad.union($0) } ?? keypad
+            let key = arrows.key ?? Metrics.arrowKey
+            let appear: AnyTransition = reduceMotion ? .opacity
+                : .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity)
+            arrowKeypadNearMissCatcher(block)
+            arrowKeypad(frame: keypad, frozen: frozen, key: key)
+                .transition(appear)
+            if let strip = arrows.modifiers, let placement = arrows.modifierPlacement {
+                arrowKeypadModifierStrip(frame: strip, placement: placement, key: key)
+                    .transition(appear)
+            }
+            if let preview = arrowKeyPreview {
+                arrowPreviewHUD(preview)
+                    .position(x: min(max(block.midX, 70), containerSize.width - 70),
+                              y: max(safeInsets.top + 20, block.minY - 24))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// Touches inside the keypad's block that miss every key (the T's empty
+    /// corners, the gaps) do nothing here, instead of clicking the Mac and
+    /// closing the keypad, which would also drop every modifier.
+    private func arrowKeypadNearMissCatcher(_ block: CGRect) -> some View {
+        Color.clear
+            .frame(width: block.width, height: block.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0))
+            .position(x: block.midX, y: block.midY)
+            .accessibilityHidden(true)
+    }
+
+    /// See `ArrowKeyPreview.current`.
+    private var arrowKeyPreview: ArrowKeyPreview? {
+        ArrowKeyPreview.current(held: arrowHold.held, heldModifiers: arrowHold.heldModifiers,
+                                lingering: arrowPreviewLinger,
+                                armed: keypadModifiersAvailable ? keypadModifiers.latched : [])
+    }
+
     /// ↑ above ← ↓ →. One drag covers the whole T, so a finger can slide
-    /// from key to key; the empty top corners pass touches to the Mac.
+    /// from key to key; the empty top corners fall to the near-miss catcher.
     /// `frozen` is this pass's layout, kept while a finger is down.
-    private func arrowKeypad(frame: CGRect, frozen: ArrowKeysLayout?) -> some View {
-        let keys = ArrowKeypadGeometry.keyFrames(key: Metrics.arrowKey, gap: Metrics.arrowGap)
+    private func arrowKeypad(frame: CGRect, frozen: ArrowKeysLayout?, key: CGFloat) -> some View {
+        let keys = ArrowKeypadGeometry.keyFrames(key: key, gap: Metrics.arrowGap)
         let half = Metrics.arrowGap / 2
         return ZStack(alignment: .topLeading) {
             ForEach(ArrowKeyDirection.allCases) { direction in
-                let key = keys[direction] ?? .zero
-                arrowKey(direction, pressed: arrowHold.held == direction)
-                    .position(x: key.midX, y: key.midY)
+                let frame = keys[direction] ?? .zero
+                arrowKey(direction, pressed: arrowHold.held == direction, key: key)
+                    .position(x: frame.midX, y: frame.midY)
             }
         }
         .frame(width: frame.width, height: frame.height, alignment: .topLeading)
         .contentShape(ControlRegionShape(rects: ArrowKeyDirection.allCases.compactMap {
             keys[$0]?.insetBy(dx: -half, dy: -half)
         }))
+        // The key goes down from inside the gesture callback, not from an
+        // `onChange` after the next render: a tap whose down and up land
+        // before a render (a fast tap, a busy main thread) still sends.
         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .updating($keypadFinger) { value, state, _ in state = value.location }
+            .updating($keypadFinger) { value, state, _ in
+                state = value.location
+                if heldArrowLayout == nil { heldArrowLayout = frozen }
+                arrowFinger(on: ArrowKeypadGeometry.direction(at: value.location, key: key,
+                                                              gap: Metrics.arrowGap))
+            }
             .onEnded { _ in releaseArrowKey() })
         // `@GestureState` resets on a cancelled touch too, where `onEnded`
-        // never runs: this is what guarantees the key up.
+        // never runs. A cancel before the next render shows no change here,
+        // so the repeat loop also checks the finger (`ArrowKeyHold.repeatStep`).
         .onChange(of: keypadFinger) { location in
-            if location != nil, heldArrowLayout == nil { heldArrowLayout = frozen }
-            arrowFinger(on: location.flatMap {
-                ArrowKeypadGeometry.direction(at: $0, key: Metrics.arrowKey, gap: Metrics.arrowGap)
-            })
             if location == nil { releaseArrowKey() }
         }
         .position(x: frame.midX, y: frame.midY)
@@ -1461,14 +1667,14 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         .accessibilityIdentifier("arrowKeypad")
     }
 
-    private func arrowKey(_ direction: ArrowKeyDirection, pressed: Bool) -> some View {
+    private func arrowKey(_ direction: ArrowKeyDirection, pressed: Bool, key: CGFloat) -> some View {
         // VoiceOver hears which of the keypad's own modifiers the key adds.
         let modifiers = keypadModifiersAvailable
             ? ArrowKeypadModifiers.keys.filter(keypadModifiers.active.contains).map(\.title) : []
         return Image(systemName: direction.symbol)
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(pressed ? Color.black : Color.white)
-            .frame(width: Metrics.arrowKey, height: Metrics.arrowKey)
+            .frame(width: key, height: key)
             .background(chip(selected: pressed))
             .scaleEffect(pressed && !reduceMotion ? 0.94 : 1)
             .animation(.snappy(duration: 0.1), value: pressed)
@@ -1480,26 +1686,45 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
             .trayButtonAccessibility { pressKeypadArrowOnce(direction) }
     }
 
-    /// The keypad's own ⇧ ⌥ ⌘: a column beside the T or a row under it.
-    /// Capsules, unlike the round tray keys, and lit while they apply.
-    private func arrowKeypadModifierStrip(frame: CGRect, placement: ArrowKeypadModifierPlacement) -> some View {
+    /// The keypad's own ⇧ ⌥ ⌘: a row over the T (preferred), a 2×2 grid
+    /// beside it, or a row under it. A row is one segmented capsule; grid
+    /// keys are rounded squares. Every key is the size of an arrow key and
+    /// lit (with a dot) while on.
+    private func arrowKeypadModifierStrip(frame: CGRect, placement: ArrowKeypadModifierPlacement,
+                                          key: CGFloat) -> some View {
         let keys = ArrowKeypadGeometry.modifierKeyFrames(in: CGRect(origin: .zero, size: frame.size),
-                                                         placement: placement,
-                                                         key: Metrics.arrowKey, gap: Metrics.arrowGap)
-        let between = ArrowKeypadGeometry.modifierGap(placement, key: Metrics.arrowKey, gap: Metrics.arrowGap)
+                                                         placement: placement, key: key, gap: Metrics.arrowGap)
+        let hit = ArrowKeypadGeometry.touchSize(key: key, gap: Metrics.arrowGap)
         let available = keypadModifiersAvailable
+        // A row is one segmented capsule (the keypad modifiers' capsule look,
+        // now full height), so it never reads as three more round tray chips.
+        let segmented = !placement.isBeside
         return ZStack(alignment: .topLeading) {
+            if segmented {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .opacity(0.45)
+                    .overlay(Capsule().fill(Color.white.opacity(0.07)))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                    .opacity(available ? 1 : 0.38)
+                    .frame(width: frame.width, height: frame.height)
+                    .accessibilityHidden(true)
+                ForEach(1..<ArrowKeypadModifiers.keys.count, id: \.self) { index in
+                    let left = keys[ArrowKeypadModifiers.keys[index - 1]] ?? .zero
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 0.5, height: frame.height * 0.5)
+                        .position(x: left.maxX + Metrics.arrowGap / 2, y: frame.height / 2)
+                        .accessibilityHidden(true)
+                }
+            }
             ForEach(ArrowKeypadModifiers.keys) { modifier in
                 let key = keys[modifier] ?? .zero
                 ArrowKeypadModifierKey(
-                    modifier: modifier, size: key.size,
-                    hitSize: CGSize(width: key.width + between, height: key.height + between),
+                    modifier: modifier, size: key.size, hitSize: hit, segmented: segmented,
                     latched: keypadModifiers.latched.contains(modifier),
-                    touched: keypadModifiers.touched[modifier] != nil,
                     available: available, reduceMotion: reduceMotion,
-                    onTouchDown: { keypadModifierTouched(modifier) },
-                    onLift: { keypadModifierLifted(modifier) },
-                    onCancel: { keypadModifiers.cancelTouch(modifier) },
                     onToggle: { toggleKeypadModifier(modifier) })
                     .position(x: key.midX, y: key.midY)
             }
@@ -1512,20 +1737,11 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         .accessibilityIdentifier("arrowKeypadModifiers")
     }
 
-    private func keypadModifierTouched(_ modifier: ControlModifier) {
-        guard keypadModifiersAvailable else { return }
-        haptics.prepareForModifier()
-        store.beginAutoHideActivity()
-        keypadModifiers.touchDown(modifier)
-    }
-
-    private func keypadModifierLifted(_ modifier: ControlModifier) {
-        if keypadModifiers.lift(modifier) { haptics.play(.latch) }
-    }
-
-    /// VoiceOver, Voice Control and Switch Control: a tap toggles the latch.
+    /// A touch on a keypad modifier (on touch down), or a tap from
+    /// VoiceOver, Voice Control or Switch Control: turns it on or off.
     private func toggleKeypadModifier(_ modifier: ControlModifier) {
         guard keypadModifiersAvailable, keypadModifiers.toggle(modifier) else { return }
+        store.beginAutoHideActivity()
         haptics.play(.latch)
     }
 
@@ -1576,6 +1792,12 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         let modifiers = direction == nil ? [] : keypadModifiers.keyDown(available: keypadModifiersAvailable)
         let events = arrowHold.move(to: direction, now: CACurrentMediaTime(), modifiers: modifiers)
         guard !events.isEmpty else { return }
+        if let sent = events.lazy.compactMap({ event -> ArrowKeyPreview? in
+            if case .down(let d, let m) = event { return .sent(d, m) } else { return nil }
+        }).first {
+            arrowPreviewLingerTask?.cancel()
+            arrowPreviewLinger = sent
+        }
         if events.contains(where: { if case .down = $0 { return true } else { return false } }) {
             store.beginAutoHideActivity()
             // One tick per key, never one per repeat.
@@ -1585,7 +1807,10 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         restartArrowRepeat()
     }
 
-    /// Repeats come from here: the Mac never repeats a key on its own.
+    /// Repeats come from here: the Mac never repeats a key on its own. Each
+    /// wake also reads the gesture's live finger (`ArrowKeyHold.repeatStep`),
+    /// so a touch cancelled before a render still lets the key up, without
+    /// `onEnded` or an observed change.
     private func restartArrowRepeat() {
         arrowRepeatTask?.cancel()
         arrowRepeatTask = nil
@@ -1595,10 +1820,13 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 let wait = due - CACurrentMediaTime()
                 if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                 guard !Task.isCancelled else { return }
-                guard store.preferences.allowInput else { return releaseArrowKey() }
-                if let event = arrowHold.tick(now: CACurrentMediaTime()) {
-                    sendArrowEvents([event])
+                guard let event = arrowHold.repeatStep(now: CACurrentMediaTime(), fingerDown: keypadFinger != nil,
+                                                       inputAllowed: store.preferences.allowInput) else { continue }
+                if case .up = event {
+                    arrowRepeatTask = nil
+                    return finishArrowRelease(event)
                 }
+                sendArrowEvents([event])
             }
         }
     }
@@ -1607,7 +1835,21 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     private func releaseArrowKey() {
         arrowRepeatTask?.cancel()
         arrowRepeatTask = nil
-        if let event = arrowHold.release() { sendArrowEvents([event]) }
+        finishArrowRelease(arrowHold.release())
+    }
+
+    /// Sends the key up `ArrowKeyHold` gave (nil: nothing was held) and lets
+    /// the preview linger.
+    private func finishArrowRelease(_ up: ArrowKeyEvent?) {
+        if let event = up {
+            sendArrowEvents([event])
+            arrowPreviewLingerTask?.cancel()
+            arrowPreviewLingerTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ArrowKeyPreview.linger))
+                guard !Task.isCancelled else { return }
+                arrowPreviewLinger = nil
+            }
+        }
         heldArrowLayout = nil
     }
 
@@ -1617,6 +1859,8 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     private func resetArrowKeypad() {
         releaseArrowKey()
         keypadModifiers.clear()
+        arrowPreviewLingerTask?.cancel()
+        arrowPreviewLinger = nil
     }
 
     private func closeArrowKeys() {
@@ -1664,7 +1908,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 .contentShape(Rectangle())
                 // The hold wins once it reaches its duration (while the finger is
                 // still down); lifting earlier is an ordinary tap on Settings.
-                .gesture(LongPressGesture(minimumDuration: 0.5)
+                .gesture(LongPressGesture(minimumDuration: ReceiverHoldGestures.sessionActions)
                     .onEnded { _ in openSessionActions() }
                     .exclusively(before: TapGesture().onEnded {
                         store.beginAutoHideActivity()
@@ -1672,7 +1916,9 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                         store.scheduleAutoHide(interactionIdle: interaction.phase == .idle)
                     }))
                 .position(x: frame.midX, y: frame.midY)
-                .accessibilityHidden(true)
+                // No accessibility modifier: a plain clear view adds nothing to the tree, like the
+                // control gesture layer under it. `.accessibilityHidden(true)` made a hidden node over
+                // the gear that accessibility hit tests found first, so the gear read as covered.
         }
     }
 
@@ -1871,16 +2117,7 @@ extension ReceiverControlOverlay {
             if let barArrows {
                 let arrows = barArrows.shown
                 arrowKeysButton(frame: arrows.toggle, onBar: true)
-                if let keypad = arrows.keypad {
-                    arrowKeypad(frame: keypad, frozen: barArrows.computed)
-                        .transition(reduceMotion ? .opacity
-                                    : .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
-                }
-                if let strip = arrows.modifiers, let placement = arrows.modifierPlacement {
-                    arrowKeypadModifierStrip(frame: strip, placement: placement)
-                        .transition(reduceMotion ? .opacity
-                                    : .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
-                }
+                arrowKeypadCluster(arrows, frozen: barArrows.computed)
             }
         }
         .coordinateSpace(name: "receiverControls")
@@ -1948,6 +2185,33 @@ extension ReceiverControlOverlay {
     }
 }
 
+// MARK: - Rearrange Controls
+
+extension ReceiverControlOverlay {
+    /// What the Rearrange Controls sheet lists in one orientation: the trays
+    /// as this overlay draws them there. On iPad only the Main rail's
+    /// modifiers take the profile's order (`PadRailComposition`).
+    fileprivate func rearrangeContent(landscape: Bool) -> ControlRearrangeContent {
+        let trayShown = store.preferences.trayCanBeShown && !store.preferences.trayCollapsed
+        var tray = trayShown ? profile.visibleTrayItems(landscape: landscape).filter(capabilityAllows) : []
+        if store.isPad { tray = tray.filter { $0.modifier != nil } }
+        let function = store.preferences.functionTrayCanBeShown
+            ? store.activeFunctionTrayProfile.visibleGroups(landscape: landscape).flatMap { $0 } : []
+        return ControlRearrangeContent(tray: tray, function: function)
+    }
+
+    fileprivate func rearrangeSheet() -> some View {
+        ControlRearrangeSheet(store: store, haptics: haptics, landscapeNow: landscapeOrder,
+                              content: { rearrangeContent(landscape: $0) },
+                              onDone: {
+                                  haptics.play(.confirmation)
+                                  rearrangeSheetPresented = false
+                              })
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+    }
+}
+
 // MARK: - iPad presentation (Strip / Overlay / Custom)
 
 /// One placed iPad control, resolved for this layout pass.
@@ -1969,12 +2233,15 @@ extension ReceiverControlOverlay {
     private var padShowsMoveView: Bool {
         !padCollapsed && LocalViewNavigationPolicy.showsMoveView(
             controlVisible: true, localNavigationAllowed: store.preferences.allowLocalViewNavigation,
-            videoEnabled: receiver.videoEnabled)
+            videoEnabled: receiver.videoEnabled, windowViewActive: store.windowViewActive)
     }
 
     @ViewBuilder
     var padBody: some View {
-        let mode = store.effectivePadLayout
+        let preferred = store.effectivePadLayout
+        // A divided Duo window needs both sides of the canvas for the display and Trackpad.
+        let hasDivision = reservedRegions.contains { $0.kind == .division }
+        let mode: PadControlLayoutMode = hasDivision && preferred == .strip ? .overlay : preferred
         let container = CGRect(origin: .zero, size: containerSize)
         ZStack(alignment: .topLeading) {
             if mode == .custom, let layout = store.preferences.activeCustomLayout {
@@ -2001,25 +2268,59 @@ extension ReceiverControlOverlay {
         let strip = mode == .strip
         let hints = strip && store.preferences.padShowControlHints
         let metrics = PadControlMetrics(scale: padMetricsScale, showsHints: hints)
-        let mainGroups = padCollapsed ? [] : padMainGroups
-        let mainKinds = mainGroups.flatMap { $0 }
         let groups = functionGroups
-        // The local calculator, once added, is the Function edge's first
-        // group of its own — so it starts the edge (top, or left) and shows
-        // in View Only too, when the Function groups themselves can't.
         let showsCalculator = LocalCalculatorPolicy.showsButton(
             added: store.preferences.showsCalculatorButton, trayCollapsed: store.preferences.trayCollapsed,
             keyboardBarShown: false)
         let mainEdge = store.preferences.padMainEdge
         let functionEdge = store.preferences.padFunctionEdge
-        let pass: (CGFloat?) -> PadEdgeLayout = { keyboardTop in
+        // A fold (iPhone Duo) is skipped over by the rails, never crossed.
+        let divisions = ControlReservedRegion.frames(of: .division, in: reservedRegions)
+        let railPass: ([[CustomControlKind]], Bool, CGFloat?) -> PadEdgeLayout = { main, calculatorFirst, keyboardTop in
             PadEdgeGeometry.layout(container: container, safeInsets: safeInsets, reservesStrips: strip,
                                    mainEdge: mainEdge, functionEdge: functionEdge,
-                                   mainGroupCounts: mainGroups.map(\.count),
-                                   mainGroupAlignments: PadRailComposition.alignments(for: mainGroups),
-                                   functionGroupCounts: (showsCalculator ? [1] : []) + groups.map(\.count),
-                                   metrics: metrics, keyboardTop: keyboardTop)
+                                   mainGroupCounts: main.map(\.count),
+                                   mainGroupAlignments: PadRailComposition.alignments(for: main),
+                                   functionGroupCounts: (calculatorFirst ? [1] : []) + groups.map(\.count),
+                                   metrics: metrics, keyboardTop: keyboardTop, divisions: divisions)
         }
+        // The local calculator, once added, sits in the Main rail's end group
+        // beside Settings (`PadRailComposition`), moving nothing else; if that
+        // would take another lane, it leads the Function rail instead. With no
+        // Main rail (the tray can't show) it is the Function edge's first
+        // group of its own, so it still shows in View Only.
+        // With no Main rail, the calculator floats in no rail, like the gear: beside the gear
+        // first (its floating pass with one more end group before it, the gear keeping its
+        // place), then the other end of that edge, then the opposite edge.
+        let floatingPass: (ControlEdge, [Int], [PadGroupAlignment]) -> PadEdgeLayout = { edge, counts, alignments in
+            PadEdgeGeometry.layout(
+                container: container, safeInsets: safeInsets, reservesStrips: false,
+                mainEdge: edge, functionEdge: functionEdge, mainGroupCounts: counts, mainGroupAlignments: alignments,
+                functionGroupCounts: [], metrics: PadControlMetrics(scale: padMetricsScale), keyboardTop: nil,
+                divisions: divisions)
+        }
+        let floatingCells: [CGRect] = padCollapsed && showsCalculator ? [
+            floatingPass(mainEdge, [1, 1], [.end, .end]).mainCells.first,
+            floatingPass(mainEdge, [1, 1], [.start, .end]).mainCells.first,
+            floatingPass(mainEdge.opposite, [1], [.end]).mainCells.first,
+            floatingPass(mainEdge.opposite, [1], [.start]).mainCells.first,
+        ].compactMap { $0 } : []
+        let gearCell: [CGRect] = padCollapsed && showsCalculator
+            ? floatingPass(mainEdge, [1], [.end]).mainCells.prefix(1).map { $0.insetBy(dx: -4, dy: -4) } : []
+        let placement = PadRailComposition.calculatorPlacement(main: padCollapsed ? [] : padMainGroups,
+                                                               calculator: showsCalculator, floating: floatingCells,
+                                                               keepClear: gearCell,
+                                                               bounds: CGRect(x: container.minX + safeInsets.leading,
+                                                                              y: container.minY + safeInsets.top,
+                                                                              width: container.width - safeInsets.leading - safeInsets.trailing,
+                                                                              height: container.height - safeInsets.top - safeInsets.bottom)) {
+            railPass($0, $1, nil)
+        }
+        let mainGroups = placement.main
+        let mainKinds = mainGroups.flatMap { $0 }
+        let calculatorOnMain = placement.placement == .settingsGroup
+        let calculatorOnFunction = placement.placement == .leadsFunction
+        let pass: (CGFloat?) -> PadEdgeLayout = { railPass(mainGroups, calculatorOnFunction, $0) }
         let firstPass = pass(nil)
         let keyboardTop = keyboardVisibleRect.map { $0.maxY + firstPass.canvas.minY }
         let layout = keyboardTop == nil ? firstPass : pass(keyboardTop)
@@ -2030,15 +2331,22 @@ extension ReceiverControlOverlay {
             container: container, safeInsets: safeInsets, reservesStrips: false,
             mainEdge: mainEdge, functionEdge: functionEdge, mainGroupCounts: [1], mainGroupAlignments: [.end],
             functionGroupCounts: [],
-            metrics: PadControlMetrics(scale: padMetricsScale), keyboardTop: keyboardTop).mainFrame : nil
+            metrics: PadControlMetrics(scale: padMetricsScale), keyboardTop: keyboardTop,
+            divisions: divisions).mainFrame : nil
         let mainControls: [PadPlacedControl] = zip(mainKinds, layout.mainCells).map { kind, cell in
             PadPlacedControl(id: padID(kind), kind: kind,
                              frame: PadEdgeGeometry.circleFrame(inCell: cell, metrics: metrics), cell: cell)
         }
-        let calculatorButton: CGRect? = showsCalculator
-            ? layout.functionCells.first.map { PadEdgeGeometry.circleFrame(inCell: $0, metrics: metrics) } : nil
+        let besideGear: CGRect? = placement.placement.floatingCell.map {
+            PadEdgeGeometry.circleFrame(inCell: $0, metrics: PadControlMetrics(scale: padMetricsScale))
+        }
+        let calculatorButton: CGRect? = calculatorOnMain
+            ? mainControls.first { $0.kind == .calculator }?.frame
+            : calculatorOnFunction
+                ? layout.functionCells.first.map { PadEdgeGeometry.circleFrame(inCell: $0, metrics: metrics) }
+                : besideGear
         let functionControls: [(item: ShortcutItem, frame: CGRect)] =
-            zip(groups.flatMap { $0 }, layout.functionCells.dropFirst(showsCalculator ? 1 : 0)).map { item, cell in
+            zip(groups.flatMap { $0 }, layout.functionCells.dropFirst(calculatorOnFunction ? 1 : 0)).map { item, cell in
                 (item, PadEdgeGeometry.circleFrame(inCell: cell, metrics: metrics))
             }
         let autoHiding = store.autoHidden
@@ -2075,15 +2383,32 @@ extension ReceiverControlOverlay {
                 return (action, CGRect(origin: origin, size: keySize))
             }
         } ?? []
+        // The roomy Arrow Keys control opens the existing keypad beyond the rail,
+        // centred on the control.
+        let arrowControl: CGRect? = mainControls.first { $0.kind == .arrowKeys }?.frame
+        let arrowAnchor: CGRect? = arrowControl.flatMap { control in
+            paletteAnchor.map { rail in
+                mainEdge.stacksVertically
+                    ? CGRect(x: rail.minX, y: control.minY, width: rail.width, height: control.height)
+                    : CGRect(x: control.minX, y: rail.minY, width: control.width, height: rail.height)
+            }
+        }
+        let arrowsShown: ArrowKeysLayout? = roomyArrowKeysLayout(anchor: arrowAnchor, edge: mainEdge,
+                                                                 bounds: paletteBounds)
+        let arrowFrames: [CGRect] = [arrowsShown?.keypad, arrowsShown?.modifiers].compactMap { $0 }
         // Overlay groups sit in compact floating trays; the Strip's solid
         // rail already holds its controls.
         let trays: [CGRect] = strip ? [] : (layout.mainSegments + layout.functionSegments)
             .map { PadEdgeGeometry.circleRun(of: $0, metrics: metrics).insetBy(dx: -Self.trayPadding, dy: -Self.trayPadding) }
-        let occupied = layout.mainSegments.map(\.frame) + layout.functionSegments.map(\.frame)
-            + [gearFrame, paletteFrame].compactMap { $0 } + calculatorPanelFrames
+        let railFrames: [CGRect] = layout.mainSegments.map(\.frame) + layout.functionSegments.map(\.frame)
+        // Floating pieces outside the rails, as they take touches: the gear, the palette (or
+        // its wheel), and the calculator's button beside the gear.
+        let floatingFrames: [CGRect] = [gearFrame, paletteFrame, wheel.map { $0.frame.insetBy(dx: -8, dy: -8) },
+                                        besideGear].compactMap { $0 }
+        let occupied: [CGRect] = railFrames + floatingFrames + calculatorPanelFrames + calculatorStashFrames + arrowFrames
         // The touch region, built from typed pieces: as one `+`/`??` chain
         // inside the ZStack it exceeded Xcode 26's type-checking budget.
-        let mainRegion: [CGRect] = autoHiding ? [] : mainControls.filter { !$0.kind.isOneTapAction }
+        let mainRegion: [CGRect] = autoHiding ? [] : mainControls.filter { !$0.kind.isOneTapAction && $0.kind != .calculator }
             .map { $0.frame.insetBy(dx: -4, dy: -4) }
         let gearRegion: [CGRect] = gearFrame.map { [$0.insetBy(dx: -4, dy: -4)] } ?? []
         let paletteRegion: [CGRect] = wheel.map { [$0.frame.insetBy(dx: -8, dy: -8)] } ?? paletteFrame.map { [$0] } ?? []
@@ -2104,24 +2429,30 @@ extension ReceiverControlOverlay {
             if let gearFrame {
                 padControlChip(.tray(.settings), frame: gearFrame, onRail: false, hint: nil)
             }
-            ForEach(mainControls) { control in
-                Group {
-                    if case .function(let id) = control.kind, let item = functionItem(id) {
-                        padFunctionChip(item, frame: control.frame, onRail: true,
-                                        hint: hints ? item.title.lowercased() : nil)
-                    } else {
-                        padControlChip(control.kind, frame: control.frame, onRail: true,
-                                       hint: hints ? padHint(control.kind) : nil)
+            // Auto-hide takes the rail's chips out of the tree (fading, see the
+            // container's `.animation(value: store.autoHidden)`), not only to
+            // opacity 0: a mounted chip stays in the accessibility tree and
+            // answers its hit tests even with `.accessibilityHidden`, so
+            // VoiceOver and UI tests would still find invisible controls.
+            if !autoHiding {
+                // The calculator's button is drawn by `LocalCalculatorLayer`.
+                ForEach(mainControls.filter { $0.kind != .calculator }) { control in
+                    Group {
+                        if case .function(let id) = control.kind, let item = functionItem(id) {
+                            padFunctionChip(item, frame: control.frame, onRail: true,
+                                            hint: hints ? item.title.lowercased() : nil)
+                        } else {
+                            padControlChip(control.kind, frame: control.frame, onRail: true,
+                                           hint: hints ? padHint(control.kind) : nil)
+                        }
                     }
+                    .transition(.opacity)
                 }
-                .opacity(autoHiding ? 0 : 1)
-                .allowsHitTesting(!autoHiding)
-            }
-            ForEach(Array(functionControls.enumerated()), id: \.element.item.id) { _, control in
-                padFunctionChip(control.item, frame: control.frame, onRail: true,
-                                hint: hints ? control.item.title.lowercased() : nil)
-                    .opacity(autoHiding ? 0 : 1)
-                    .allowsHitTesting(!autoHiding)
+                ForEach(Array(functionControls.enumerated()), id: \.element.item.id) { _, control in
+                    padFunctionChip(control.item, frame: control.frame, onRail: true,
+                                    hint: hints ? control.item.title.lowercased() : nil)
+                        .transition(.opacity)
+                }
             }
             if let paletteChord, let wheel {
                 WheelPaletteView(layout: wheel, actions: actions, selectedID: interaction.selectedActionID,
@@ -2151,18 +2482,24 @@ extension ReceiverControlOverlay {
                 .frame(width: containerSize.width, height: containerSize.height)
                 .contentShape(ControlRegionShape(rects: mainRegion + gearRegion + paletteRegion))
                 .gesture(controlGesture())
+            roomyArrowKeypadViews(arrowsShown)
             // Overlay's rail gear fades with Auto-hide like the rest of the rail (a tap
             // there reaches the Mac and reveals it); the collapsed gear and the Strip never hide.
             settingsHoldTarget(reachable: padCollapsed || !autoHiding)
             LocalCalculatorLayer(
                 model: store.calculator, containerSize: containerSize, buttonFrame: calculatorButton,
-                buttonHint: hints ? String(localized: "calculator", comment: "Strip control hint.") : nil,
+                // Floating beside the gear (no rail): no caption, like the floating gear.
+                buttonHint: hints && besideGear == nil
+                    ? String(localized: "calculator", comment: "Strip control hint.") : nil,
                 panelBounds: Self.boundsAboveKeyboard(
                     layout.canvas.intersection(safeInsets.safeRect(in: containerSize))
                         .insetBy(dx: PadControlMetrics.edgeMargin, dy: PadControlMetrics.edgeMargin),
                     keyboardTop: keyboardTop),
+                // Cut at the picture's edge, never over the rail.
+                dragClip: layout.canvas,
                 obstacles: layout.mainSegments.map(\.frame) + layout.functionSegments.map(\.frame)
                     + ControlTrayGeometry.reservedObstacles(reservedRegions, avoidNotch: store.preferences.avoidNotch),
+                stashObstacles: floatingFrames + arrowFrames + (calculatorButton.map { [$0] } ?? []),
                 autoHiding: autoHiding, haptics: haptics) { PadChip(selected: $0, onRail: true) }
         }
         .onAppear {
@@ -2174,6 +2511,35 @@ extension ReceiverControlOverlay {
     }
 
     static var trayPadding: CGFloat { 6 }
+
+    /// Where the open keypad goes for the roomy Arrow Keys control at
+    /// `anchor`: beyond the control toward the middle, inside `bounds` and
+    /// clear of any fold. `nil` while it is closed or the control isn't
+    /// placed. While a finger is down the pass that opened it is kept
+    /// (`heldArrowLayout`), so nothing moves under the finger.
+    private func roomyArrowKeysLayout(anchor: CGRect?, edge: ControlEdge, bounds: CGRect,
+                                      obstacles: [CGRect] = []) -> ArrowKeysLayout? {
+        guard store.arrowKeypadOpen, arrowKeysShown, let anchor else { return nil }
+        let computed = PadEdgeGeometry.arrowKeypadLayout(
+            anchor: anchor, edge: edge, bounds: bounds, key: Metrics.arrowKey, gap: Metrics.arrowGap,
+            obstacles: obstacles, divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions))
+        return heldArrowLayout ?? computed
+    }
+
+    /// The keypad and its ⇧ ⌥ ⌘ strip, drawn above the controls' gesture layer.
+    @ViewBuilder
+    private func roomyArrowKeypadViews(_ arrows: ArrowKeysLayout?) -> some View {
+        if let arrows {
+            if let keypad = arrows.keypad {
+                arrowKeypad(frame: keypad, frozen: arrows, key: Metrics.arrowKey)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+            }
+            if let strip = arrows.modifiers, let placement = arrows.modifierPlacement {
+                arrowKeypadModifierStrip(frame: strip, placement: placement, key: Metrics.arrowKey)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+            }
+        }
+    }
 
     /// Chord palettes and previews stay above the software keyboard.
     static func boundsAboveKeyboard(_ bounds: CGRect, keyboardTop: CGFloat?) -> CGRect {
@@ -2193,13 +2559,17 @@ extension ReceiverControlOverlay {
     /// The Strip/Overlay Main rail — see `PadRailComposition`: system
     /// actions, then modifiers and keys, then Move View and Settings.
     private var padMainGroups: [[CustomControlKind]] {
-        let modifiers = profile.visibleTrayItems.compactMap(\.modifier)
+        let modifiers = profile.visibleTrayItems(landscape: landscapeOrder).compactMap(\.modifier)
             .filter { _ in capabilityAllows(.command) }
         return PadRailComposition.mainGroups(
             visibility: store.preferences.padStandardControls,
             availability: .init(modifiers: modifiers,
                                 keyboardAvailable: capabilityAllows(.keyboard),
-                                moveViewAvailable: padShowsMoveView))
+                                moveViewAvailable: padShowsMoveView,
+                                arrowKeysAvailable: arrowKeysShown),
+            calculator: LocalCalculatorPolicy.showsButton(
+                added: store.preferences.showsCalculatorButton, trayCollapsed: store.preferences.trayCollapsed,
+                keyboardBarShown: false))
     }
 
     /// Any Function Tray item by id, visible in the tray or not.
@@ -2227,7 +2597,11 @@ extension ReceiverControlOverlay {
             safeInsets: keyboardTop == nil ? safeInsets
                 : ControlSafeInsets(top: safeInsets.top, leading: safeInsets.leading, bottom: 0,
                                     trailing: safeInsets.trailing))
-        let allFrames = CustomLayoutGeometry.frames(for: arrangement, in: area, baseDiameter: metrics.item)
+        // A fold (iPhone Duo) never cuts a control: one that would straddle it
+        // moves into the piece holding most of it.
+        let allFrames = CustomLayoutGeometry.frames(
+            for: arrangement, in: area, baseDiameter: metrics.item,
+            divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions))
         let functionItems = store.preferences.functionTrayProfile(
             for: layout.functionProfile ?? store.preferences.activeFunctionTrayProfile).allItems
         let item: (String) -> ShortcutItem? = { id in functionItems.first { $0.id == id } }
@@ -2279,8 +2653,17 @@ extension ReceiverControlOverlay {
             CGRect(x: $0.x - metrics.item / 2, y: $0.y - metrics.item / 2, width: metrics.item, height: metrics.item)
         }
         let regionControls = controlsPlaced.filter { !$0.kind.isOneTapAction }
-        let occupied = controlsPlaced.map(\.frame) + paletteKeys.map(\.frame) + assistFrames
-            + (wheel.map { [$0.frame] } ?? []) + calculatorPanelFrames
+        // The roomy Arrow Keys control opens the existing keypad beside it, on
+        // the side facing the middle of the screen and clear of the other controls.
+        let arrowControl: CGRect? = controlsPlaced.first { $0.kind == .arrowKeys }?.frame
+        let arrowEdge: ControlEdge = (arrowControl?.midX ?? 0) > containerSize.width / 2 ? .trailing : .leading
+        let arrowObstacles: [CGRect] = controlsPlaced.filter { $0.kind != .arrowKeys }.map(\.frame) + assistFrames
+        let arrowsShown: ArrowKeysLayout? = roomyArrowKeysLayout(anchor: arrowControl, edge: arrowEdge, bounds: area,
+                                                                 obstacles: arrowObstacles)
+        let arrowFrames: [CGRect] = [arrowsShown?.keypad, arrowsShown?.modifiers].compactMap { $0 }
+        let placedFrames: [CGRect] = controlsPlaced.map(\.frame) + paletteKeys.map(\.frame) + assistFrames
+        let occupied: [CGRect] = placedFrames + (wheel.map { [$0.frame] } ?? []) + calculatorPanelFrames
+            + calculatorStashFrames + arrowFrames
         // Drawn by `LocalCalculatorLayer` (one, even if a shared layout
         // placed more).
         let calculatorButton = controlsPlaced.first { $0.kind == .calculator }?.frame
@@ -2295,7 +2678,7 @@ extension ReceiverControlOverlay {
                         }
                     case .shortcut(let item):
                         padFunctionChip(item, frame: control.frame, onRail: false, hint: nil)
-                    case .tray, .moveView:
+                    case .tray, .moveView, .arrowKeys:
                         padControlChip(control.kind, frame: control.frame, onRail: false, hint: nil)
                     case .calculator:
                         EmptyView()
@@ -2338,12 +2721,17 @@ extension ReceiverControlOverlay {
                         + paletteKeys.map { $0.frame.insetBy(dx: -3, dy: -3) }
                         + (wheel.map { [$0.frame.insetBy(dx: -8, dy: -8)] } ?? [])))
                 .gesture(controlGesture())
+            roomyArrowKeypadViews(arrowsShown)
             settingsHoldTarget(reachable: true)   // Custom keeps Settings through Auto-hide
             LocalCalculatorLayer(
                 model: store.calculator, containerSize: containerSize, buttonFrame: calculatorButton,
                 panelBounds: area.insetBy(dx: PadControlMetrics.edgeMargin, dy: PadControlMetrics.edgeMargin),
+                dragClip: CGRect(origin: .zero, size: containerSize),
                 obstacles: controlsPlaced.filter { $0.kind != .calculator }.map(\.frame)
                     + ControlTrayGeometry.reservedObstacles(reservedRegions, avoidNotch: store.preferences.avoidNotch),
+                stashObstacles: (wheel.map { [$0.frame.insetBy(dx: -8, dy: -8)] } ?? [])
+                    + paletteKeys.map { $0.frame.insetBy(dx: -3, dy: -3) } + assistFrames + arrowFrames
+                    + (calculatorButton.map { [$0] } ?? []),
                 autoHiding: autoHiding, haptics: haptics) { PadChip(selected: $0, onRail: false) }
         }
         .animation(.snappy(duration: 0.22), value: assistState)
@@ -2375,6 +2763,7 @@ extension ReceiverControlOverlay {
             case .function: return store.preferences.functionTrayCanBeShown && !padCollapsed
             case .shortcut: return store.preferences.trayCanBeShown && !padCollapsed
             case .moveView: return padShowsMoveView
+            case .arrowKeys: return arrowKeysShown && !padCollapsed
             // Local: shown in View Only too, never sent to the Mac.
             case .calculator:
                 return LocalCalculatorPolicy.showsButton(added: true, trayCollapsed: store.preferences.trayCollapsed,
@@ -2429,6 +2818,7 @@ extension ReceiverControlOverlay {
         case .tray(let item): return "tray-\(item.rawValue)"
         case .function(let id): return "function-\(id)"
         case .moveView: return "moveView"
+        case .arrowKeys: return "arrowKeys"
         case .shortcut(let item): return "shortcut-\(item.id)"
         case .calculator: return "calculator"
         }
@@ -2451,6 +2841,7 @@ extension ReceiverControlOverlay {
         case .function(let id): return id
         case .shortcut(let item): return item.title.lowercased()
         case .moveView: return String(localized: "move view", comment: "Strip control hint.")
+        case .arrowKeys: return String(localized: "arrows", comment: "Strip control hint.")
         case .calculator: return String(localized: "calculator", comment: "Strip control hint.")
         }
     }
@@ -2469,6 +2860,7 @@ extension ReceiverControlOverlay {
                     || interaction.temporaryModifiers.contains(modifier)
                     || interaction.phase == .pressed(modifier)
             case .moveView: return store.moveViewActive
+            case .arrowKeys: return store.arrowKeypadOpen
             case .function, .shortcut, .calculator: return false
             }
         }()
@@ -2477,6 +2869,7 @@ extension ReceiverControlOverlay {
             case .tray(let item):
                 return item.modifier.map { "modifier:\($0.rawValue)" } ?? "tray:\(item.rawValue)"
             case .moveView: return "control:moveView"
+            case .arrowKeys: return "control:arrowKeys"
             case .function(let id): return "function:\(id)"
             case .shortcut(let item): return "shortcut:\(item.id)"
             case .calculator: return "control:calculator"
@@ -2495,6 +2888,9 @@ extension ReceiverControlOverlay {
                 case .moveView:
                     Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
                         .font(.system(size: diameter * 0.38, weight: .semibold))
+                case .arrowKeys:
+                    Image(systemName: "arrowkeys")
+                        .font(.system(size: diameter * 0.4, weight: .semibold))
                 case .function, .shortcut, .calculator:
                     EmptyView()
                 }
@@ -2517,7 +2913,7 @@ extension ReceiverControlOverlay {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(padAccessibilityLabel(kind))
         .accessibilityInputLabels(padSpokenNames(kind))
-        .accessibilityValue(kind.modifier != nil || kind == .moveView ? (selected ? "On" : "Off") : "")
+        .accessibilityValue(padAccessibilityValue(kind, selected: selected))
         .trayButtonAccessibility {
             switch kind {
             case .tray(let item):
@@ -2525,11 +2921,19 @@ extension ReceiverControlOverlay {
             case .moveView:
                 store.setMoveViewActive(!store.moveViewActive)
                 haptics.play(.selection)
+            case .arrowKeys:
+                toggleArrowKeypad()
             case .function, .shortcut, .calculator:
                 break
             }
         }
         .sessionActionsAccessibility(kind == .tray(.settings) && onSessionActions != nil ? { openSessionActions() } : nil)
+    }
+
+    private func padAccessibilityValue(_ kind: CustomControlKind, selected: Bool) -> LocalizedStringKey {
+        if kind.modifier != nil || kind == .moveView { return selected ? "On" : "Off" }
+        if kind == .arrowKeys { return selected ? "Shown" : "Hidden" }
+        return ""
     }
 
     private func padSpokenNames(_ kind: CustomControlKind) -> [String] {
@@ -2541,6 +2945,7 @@ extension ReceiverControlOverlay {
         switch kind {
         case .tray(let item): return item.title
         case .moveView: return String(localized: "Move View")
+        case .arrowKeys: return String(localized: "Arrow Keys")
         case .function(let id): return id
         case .shortcut(let item): return item.title
         case .calculator: return String(localized: "Calculator", comment: "The local calculator's control and panel.")
@@ -2685,60 +3090,70 @@ struct PadChip: View {
 private struct ArrowKeypadModifierKey: View {
     let modifier: ControlModifier
     let size: CGSize
-    /// The touch area: the key plus half the gap to each neighbour.
+    /// The touch area: the key plus half the gap to each neighbour, the
+    /// same 46pt as an arrow key.
     let hitSize: CGSize
+    /// A segment of the row's shared capsule: no background of its own
+    /// while off; a lit capsule inside the row while on.
+    let segmented: Bool
     let latched: Bool
-    let touched: Bool
     /// False on an older Mac while a tray modifier is on: dimmed, and its
     /// touches do nothing.
     let available: Bool
     let reduceMotion: Bool
-    let onTouchDown: () -> Void
-    let onLift: () -> Void
-    let onCancel: () -> Void
+    /// Runs once per touch, on touch down.
     let onToggle: () -> Void
 
+    /// True from touch down until the touch ends or is cancelled. Only for
+    /// the pressed look: the toggle itself already happened.
     @GestureState private var down = false
 
     var body: some View {
-        let on = available && (latched || touched)
+        let on = available && latched
         Text(modifier.symbol)
-            .font(.system(size: size.height * 0.56, weight: .semibold))
+            .font(.system(size: 19, weight: .semibold))
             .foregroundStyle(on ? Color.black : Color.white)
             .frame(width: size.width, height: size.height)
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .opacity(on ? 0.9 : 0.45)
-                    .overlay(Capsule().fill(on ? Color.white.opacity(0.86) : Color.white.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(.white.opacity(on ? 0.6 : 0.28), lineWidth: on ? 1 : 0.5))
-                    .shadow(color: .black.opacity(0.28), radius: 5, y: 1))
-            .scaleEffect(touched && !reduceMotion ? 0.94 : 1)
-            .animation(.snappy(duration: 0.1), value: on)
+            .background {
+                if segmented {
+                    Capsule()
+                        .fill(Color.white.opacity(on ? 0.9 : 0))
+                        .padding(3)
+                } else {
+                    RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .opacity(on ? 0.95 : 0.45)
+                        .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                            .fill(on ? Color.white.opacity(0.9) : Color.white.opacity(0.07)))
+                        .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                            .strokeBorder(.white.opacity(on ? 0.7 : 0.28), lineWidth: on ? 1 : 0.5))
+                        .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                }
+            }
+            // A small dot under the symbol while it's on, so the state reads
+            // without relying on the fill alone (Differentiate Without Color,
+            // Smart Invert).
+            .overlay(alignment: .bottom) {
+                if on {
+                    Circle().fill(Color.black.opacity(0.75)).frame(width: 4, height: 4).padding(.bottom, 5)
+                }
+            }
+            .scaleEffect(down && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.08), value: on)
             .opacity(available ? 1 : 0.38)
             .frame(width: hitSize.width, height: hitSize.height)
             .contentShape(Rectangle())
+            // The toggle runs inside the gesture callback on the first touch
+            // event, not after a render: no wait for lift, and a fast tap
+            // can't slip between renders. `@GestureState` resets on end and
+            // on a system cancel, so every touch toggles exactly once.
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .updating($down) { _, state, _ in state = true }
-                .onEnded { value in
-                    // Lifting off the key cancels, like a button.
-                    if CGRect(origin: .zero, size: hitSize).insetBy(dx: -12, dy: -12).contains(value.location) {
-                        onLift()
-                    } else {
-                        onCancel()
-                    }
+                .updating($down) { _, state, _ in
+                    guard !state else { return }
+                    state = true
+                    onToggle()
                 })
-            // `@GestureState` resets on a cancelled touch too, where `onEnded`
-            // never runs. The hop lets a normal lift's `onEnded` go first; it
-            // leaves nothing for this cancel to undo.
-            .onChange(of: down) { isDown in
-                if isDown {
-                    onTouchDown()
-                } else {
-                    DispatchQueue.main.async { onCancel() }
-                }
-            }
-            // Unavailable keys still take their touches (the callbacks ignore
+            // Unavailable keys still take their touches (the callback ignores
             // them), so a tap on a dimmed key never lands on the Mac.
             .accessibilityElement()
             .accessibilityLabel(Text("\(modifier.title) for Arrows",
@@ -3222,6 +3637,7 @@ private extension View {
 /// The iPhone Function Tray's chips: the same translucent circle, lit while
 /// pressed so a tap is visible before it fires on lift.
 private struct TrayChipButtonStyle: ButtonStyle {
+    let faceDiameter: CGFloat
     let reduceMotion: Bool
 
     func makeBody(configuration: Configuration) -> some View {
@@ -3233,8 +3649,8 @@ private struct TrayChipButtonStyle: ButtonStyle {
                     .opacity(0.45)
                     .overlay(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.3 : 0.07)))
                     .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                    .frame(width: faceDiameter, height: faceDiameter)
                     .shadow(color: .black.opacity(0.28), radius: 5, y: 1))
-            .contentShape(Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
             .animation(.snappy(duration: 0.12), value: configuration.isPressed)
     }

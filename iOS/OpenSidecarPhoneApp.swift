@@ -13,11 +13,64 @@ let macAppURL = ProjectLinks.gitHub
 
 @main
 struct OpenSidecarPhoneApp: App {
+    init() {
+        #if DEBUG
+        // QA only: `MEOW_WHATS_NEW_RESET=1` forgets which release's notes were read, so this launch
+        // behaves like the first one after an update (the device must have been used before).
+        if ProcessInfo.processInfo.environment["MEOW_WHATS_NEW_RESET"] == "1" {
+            UserDefaults.standard.removeObject(forKey: WhatsNewStore.lastSeenKey)
+        }
+        #endif
+        _ = WhatsNewLaunch.pending
+    }
+
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            // Test fixtures and Duo's fold marker coexist; release path is unchanged.
+            if UITestOverviewFixture.isEnabled {
+                UITestOverviewFixtureHost()
+            } else if UITestStagePeekFixture.isEnabled {
+                UITestStagePeekFixtureHost()
+            } else if UITestWhatsNewFixture.isEnabled {
+                UITestWhatsNewFixtureHost()
+            } else if let count = UITestTrackpadFixture.displayCount {
+                UITestTrackpadFixture(displayCount: count)
+            } else if ReceiverScreen.chromeFixtureLandscapeSide != nil {
+                // Some simulator cover displays stay portrait when the device rotates.
+                GeometryReader { window in
+                    ZStack {
+                        Color.black
+                        ReceiverScreen()
+                            .frame(width: window.size.width, height: window.size.width * 0.7)
+                    }
+                    .frame(width: window.size.width, height: window.size.height)
+                }
+                .ignoresSafeArea()
+            } else if ReceiverScreen.chromeFixtureRoomy {
+                ReceiverScreen()
+                    .environment(\.horizontalSizeClass, .regular)
+                    .environment(\.verticalSizeClass, .regular)
+            } else {
+                ReceiverScreen().uiTestFoldBandMarker()
+            }
+            #else
             ReceiverScreen()
+            #endif
         }
     }
+}
+
+/// What's New for this launch (`WhatsNewCatalog`), decided once before any view appears, so
+/// nothing in the launch (a first connection, closing onboarding) can make a fresh install look
+/// like an update.
+enum WhatsNewLaunch {
+    static let pending: String? = {
+        let defaults = UserDefaults.standard
+        return WhatsNewStore(defaults: defaults).evaluate(
+            marketingVersion: WhatsNewStore.bundleMarketingVersion,
+            usedBefore: defaults.bool(forKey: "hasConnectedBefore") || defaults.bool(forKey: "onboardingDismissed"))
+    }()
 }
 
 // MARK: - Shake to open settings
@@ -38,13 +91,32 @@ extension UIWindow {
 // MARK: - Root screen
 
 struct ReceiverScreen: View {
-    @StateObject private var model = ReceiverModel()
+    @StateObject private var model: ReceiverModel
     @StateObject private var versionGate = VersionGate()
-    @StateObject private var controlStore = ReceiverControlStore()
+    @StateObject private var controlStore: ReceiverControlStore
+    @State private var scrollFeedback = TrackpadScrollFeedback()
+    @State private var foregroundScrollRails = EdgeScrollRailLayer()
+    #if DEBUG
+    @State private var chromeFixturePointerButtons: [String] = []
+    #endif
+    @State private var trackpadPeekOpen = false
     @State private var showSettings = false
     @State private var showPairedToast = false
     @State private var showOnboarding = false
+    /// What's New (`WhatsNewPresentation`): the release whose notes wait to be shown (after an
+    /// update), and whether they are asked for.
+    @State private var whatsNewPending: String?
+    @State private var showWhatsNew = false
+    /// The sheet appeared and hasn't finished going away (its onDismiss).
+    @State private var whatsNewSheetVisible = false
+    /// A pairing, an invitation or an update put them away: closed without counting as seen.
+    @State private var whatsNewInterrupted = false
+    /// This launch's first offer may cover a session that Auto-Connect started; after an
+    /// interruption the notes wait for Home with no session.
+    @State private var whatsNewMayCoverSession = true
     @State private var nagDismissed = false
+    /// The one-time "Use less data" suggestion (#123).
+    @State private var showDataSuggestion = false
     @State private var keyboardVisibleRect: CGRect?
     /// The picture's keyboard-adjusted rect in the video surface's
     /// coordinates while the on-screen keyboard moves it; see
@@ -57,11 +129,14 @@ struct ReceiverScreen: View {
     // single-sided physical notch (see that type's doc).
     @State private var physicalNotchSide: LandscapeTraySide?
     @State private var occupiedControlFrames: [CGRect] = []
+    @State private var occupiedWorkspaceChrome: [CGRect] = []
     /// iPad: where the Mac canvas sits (a Strip rail reserves an edge).
     /// `nil` means the whole screen.
     @State private var padCanvas: PadCanvasPublication?
     /// The on-surface Request Control affordance — see `ReceiverInputPrompt`.
     @State private var inputPrompt = ReceiverInputPrompt()
+    @State private var videoOffChoiceDismissed = false
+    @State private var privacyNoticeDismissed = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -94,6 +169,22 @@ struct ReceiverScreen: View {
     @State private var keyboardBeforeHome = false
     /// Touch and hold Settings: Back to Home or Disconnect, over the session.
     @State private var sessionActions = ReceiverSessionActionsState()
+    /// The keyboard was open when Rearrange Controls began; Done reopens it.
+    @State private var keyboardBeforeRearrange = false
+
+    init() {
+        #if DEBUG
+        if Self.chromeFixtureEnabled {
+            let defaults = Self.chromeFixtureDefaults
+            _model = StateObject(wrappedValue: ReceiverModel(workspace: WorkspaceModel(defaults: defaults)))
+            _controlStore = StateObject(wrappedValue: ReceiverControlStore(
+                repository: ReceiverControlPreferencesRepository(defaults: defaults)))
+            return
+        }
+        #endif
+        _model = StateObject(wrappedValue: ReceiverModel())
+        _controlStore = StateObject(wrappedValue: ReceiverControlStore())
+    }
 
     private var haptics: ReceiverHaptics {
         ReceiverHaptics { controlStore.preferences.hapticsEnabled }
@@ -153,11 +244,33 @@ struct ReceiverScreen: View {
     /// Home over a kept session: nothing under it changes geometry.
     private var fullScreenSurface: Bool { route != .idle }
 
-    /// Back to Home — Keep Connected (#121).
-    private func showHomeKeepingSession() {
+    /// Back to Home — Keep Connected (#121). `fromCover`: from the asleep or locked cover, which may
+    /// stand for a session that has had no picture yet (`SessionCoverPolicy`, #255).
+    private func showHomeKeepingSession(fromCover: Bool = false) {
         keyboardBeforeHome = keyboardActive
         showSettings = false
-        model.showHomeKeepingSession()
+        model.showHomeKeepingSession(fromCover: fromCover)
+    }
+
+    /// The session is what is on screen, so the asleep and locked covers belong over it, also
+    /// before its first picture (a session admitted while the Mac sleeps or is locked, #255).
+    private var coverSessionOnScreen: Bool {
+        SessionCoverPolicy.sessionOnScreen(surfaceShown: route == .receiver, connected: model.receiver.connected,
+                                           keptOnHome: model.presentation.keepsSessionOnHome, demoShown: route == .demo)
+    }
+
+    /// Back to Home on the asleep or locked cover (#255).
+    private var coverHomeAvailable: Bool {
+        SessionCoverPolicy.homeAvailable(connected: model.receiver.connected, sessionOnScreen: coverSessionOnScreen,
+                                         presentation: model.presentation)
+    }
+
+    /// Back to Home from the locked or asleep cover. Nothing of the lock screen keeps playing
+    /// behind Home: a shown one is hidden first (the asleep cover can sit on top of it).
+    private func leaveCoverForHome() {
+        keyboardActive = false
+        if model.lockScreenFlow.isShowing { model.hideLockScreen() }
+        showHomeKeepingSession(fromCover: true)
     }
 
     /// Offered in Settings ▸ Connections only while a real session is on screen.
@@ -185,6 +298,9 @@ struct ReceiverScreen: View {
     /// Control Center, a call), so no picture of it (its password dots) is kept or shown there.
     private var macLockedCoverShowing: Bool {
         if scenePhase != .active, model.receiver.macLock != nil { return true }
+        // Home (opaque) covers the kept session; Resume brings the cover back. Kept before its
+        // first picture, the route is still idle, so this asks the presentation (#255).
+        if model.presentation.keepsSessionOnHome { return false }
         return MacLockedCoverPolicy.showsCover(notice: model.receiver.macLock, flow: model.lockScreenFlow,
                                         videoEnabled: model.receiver.videoEnabled,
                                         freshFrame: model.receiver.freshFrameSinceVideoReset)
@@ -234,6 +350,10 @@ struct ReceiverScreen: View {
             }
         case .lockMac:
             model.workspace.beginLockMac()
+        case .rearrangeControls(let reopenKeyboard):
+            // The overlay already closed the keyboard; Done reopens it.
+            keyboardBeforeRearrange = reopenKeyboard
+            controlStore.setRearrangingControls(true)
         case .disconnect:
             // Settings ▸ Connections ▸ Disconnect: a deliberate goodbye, no auto-reconnect.
             model.receiver.disconnect()
@@ -246,13 +366,16 @@ struct ReceiverScreen: View {
         let host = model.workspace.hostName
         return KeptSessionHome(macName: host.isEmpty ? String(localized: "your Mac") : host,
                                interruption: model.receiver.session.interruption,
+                               clipboard: model.workspace.clipboard,
                                onResume: { model.resumeSession() })
     }
 
     private func enterDemo() {
         // A real session always wins (see `route`); never start a demo behind it.
-        guard demo == nil, ReceiverPresentationRoute.canEnterDemo(realSurfaceShown: showsReceiverSurface) else { return }
-        demoControlStore = DemoControlStoreFactory.make()
+        guard demo == nil, ReceiverPresentationRoute.canEnterDemo(realSurfaceShown: showsReceiverSurface),
+              !model.presentation.keepsSessionOnHome else { return }
+        demoControlStore = DemoControlStoreFactory.make(horizontalRegular: horizontalSizeClass == .regular,
+                                                        verticalRegular: verticalSizeClass == .regular)
         demo = DemoSession(videoSize: demoVideoSize(), deviceName: String(localized: "Sample \(deviceKind)"))
         Log.info("demo mode entered")
     }
@@ -279,6 +402,63 @@ struct ReceiverScreen: View {
                                                   surfaceInteractive: localInputSurfaceOpen)
     }
 
+    /// A live, unlocked session on a Mac that reports its control decision, settled without
+    /// control and without this device having turned input off: Request Control is offered.
+    private var viewOnlyOfferPending: Bool {
+        ReceiverInputPrompt.offersViewOnly(sessionLive: model.receiver.session.allowsLiveInput,
+                                           macPV: model.receiver.macProtocolVersion,
+                                           macState: controlStore.sessionInputState,
+                                           macLocked: model.receiver.macLock != nil,
+                                           userTurnedOff: controlStore.userTurnedOffInput)
+            && localInputSurfaceOpen
+    }
+
+    /// Video is off on a live, unlocked session (the cover owns a locked Mac).
+    private var videoOffStatusShown: Bool {
+        !model.receiver.videoEnabled && model.receiver.session.allowsLiveInput
+            && model.receiver.macLock == nil && model.receiver.macSupportsVideoControl
+    }
+
+    private var showsVideoOffChoice: Bool {
+        videoOffStatusShown && !videoOffChoiceDismissed
+    }
+
+    private func turnVideoOnToWindow() {
+        dismissVideoOffChoice()
+        model.receiver.requestVideoEnabled(true, resumeWindow: model.workspace.available)
+    }
+
+    /// Whether the Mac's cursor (and display layout) is watched, and for which surface: true for a
+    /// Trackpad pane in Window mode (always: the panes' pointer marks follow the real cursor while
+    /// it's used; the display guide itself still needs the opt-in, `windowTrackpad`), false for
+    /// the video-off desktop trackpad (opt-in), nil for neither.
+    private var trackpadGuideContext: Bool? {
+        guard route == .receiver, localInputSurfaceOpen, inputReachesMac else { return nil }
+        if model.receiver.videoEnabled, model.workspace.windowMode, model.workspace.activeTrackpadID != nil { return true }
+        guard controlStore.preferences.trackpadDisplayLayoutOptIn else { return nil }
+        if !model.receiver.videoEnabled { return false }
+        return nil
+    }
+
+    private func windowTrackpad(_ id: String, rect: CGRect) -> AnyView {
+        let bounds = CGRect(origin: .zero, size: rect.size)
+        let subscribed = inputReachesMac && model.workspace.activeTrackpadID == id && controlStore.preferences.trackpadDisplayLayoutOptIn
+        return AnyView(TrackpadSurfaceDecoration(
+            showDots: controlStore.preferences.showSurfaceGrid,
+            showBorder: controlStore.preferences.showTrackpadBorder,
+            touchTrail: controlStore.preferences.trackpadTouchTrail && inputReachesMac
+                && model.workspace.activeTrackpadID == id,
+            dotAreas: [bounds], guideArea: bounds,
+            displays: subscribed ? model.receiver.trackpadDisplayGeometry : [],
+            cursor: model.receiver.trackpadCursor, feedback: scrollFeedback)
+            .background(Color(white: 0.07))
+            .accessibilityHidden(true))
+    }
+
+    private func dismissVideoOffChoice() {
+        withAnimation(.easeOut(duration: 0.2)) { videoOffChoiceDismissed = true }
+    }
+
     /// Whether the receiver surface can be used at all: the app is active,
     /// Home and Session Actions don't cover it, and the picture isn't in
     /// Picture in Picture (which is view-only). Mirrored into the receiver
@@ -287,6 +467,9 @@ struct ReceiverScreen: View {
     private var localInputSurfaceOpen: Bool {
         scenePhase == .active
             && sessionActions.surfaceInteractive(model.presentation)
+            && !controlStore.rearrangingControls
+            // A session that connected behind What's New takes no input until it has gone.
+            && !whatsNewOnScreen
             && !model.pictureInPicture.isShowingWindow
     }
 
@@ -305,14 +488,11 @@ struct ReceiverScreen: View {
     /// (control tray, function tray, shortcut column, keypads, calculator), folds, and Stage
     /// Peek's edge handle, placed from the very values Stage Peek places it with. Stage Peek
     /// itself doesn't dodge the handles, so neither chases the other along an edge.
-    private func workspaceEdgeReservations(geo: GeometryProxy, canvas: CGRect, peekSafe: CGRect, peekAvoiding: [CGRect],
+    private func workspaceEdgeReservations(geo: GeometryProxy, stagePeekHandle: CGRect?,
                                            reservedRegions: [ControlReservedRegion]) -> WorkspaceEdgeReservations {
         let origin = geo.frame(in: .global).origin
         var controls = occupiedControlFrames + ControlReservedRegion.frames(of: .division, in: reservedRegions)
-        if controlStore.preferences.windowSwitcher == .stagePeek, model.workspace.available,
-           let strip = StagePeekLayout.strip(edge: controlStore.preferences.stagePeekEdge, safe: peekSafe, avoiding: peekAvoiding) {
-            controls.append(strip.offsetBy(dx: canvas.minX, dy: canvas.minY))
-        }
+        if let stagePeekHandle { controls.append(stagePeekHandle) }
         return WorkspaceEdgeReservations(
             screen: CGRect(origin: origin, size: geo.size),
             controls: controls.filter { !$0.isNull && !$0.isEmpty }.map { $0.offsetBy(dx: origin.x, dy: origin.y) })
@@ -410,16 +590,19 @@ struct ReceiverScreen: View {
         }
     }
 
-    private func requestInputFromPrompt() {
+    @discardableResult
+    private func requestInputFromPrompt() -> Bool {
         withAnimation(.easeOut(duration: 0.2)) {
             performPromptEffects(inputPrompt.requestTapped(now: uptime))
         }
     }
 
-    private func performPromptEffects(_ effects: [ReceiverInputPrompt.Effect]) {
-        guard effects.contains(.sendRequest) else { return }
+    @discardableResult
+    private func performPromptEffects(_ effects: [ReceiverInputPrompt.Effect]) -> Bool {
+        guard effects.contains(.sendRequest) else { return false }
         controlStore.noteInputTurnedOffByUser(false)
         model.receiver.requestAllowInput(true)
+        return true
     }
 
     @ViewBuilder
@@ -436,6 +619,73 @@ struct ReceiverScreen: View {
         }
     }
 
+    /// Something that must not wait behind What's New: a pairing, an invitation, an approval or
+    /// an update. A session that connects by itself is not one: it starts behind the notes.
+    private var whatsNewMustYield: Bool {
+        let prompt = model.receiver.pairingPrompt
+        return prompt.pending != nil || prompt.confirmedLocally != nil
+            || model.receiver.pendingSessionApproval != nil || model.receiver.awaitingSenderApprovalName != nil
+            || requiredUpdate != nil || recommendedUpdate != nil
+    }
+
+    /// Asked for, up, or still animating away: input to the Mac and the session's own prompts
+    /// wait while it is.
+    private var whatsNewOnScreen: Bool { showWhatsNew || whatsNewSheetVisible }
+
+    /// The session's own prompts (Mirror unavailable, the mobile-data question): they wait until
+    /// What's New has gone, then show.
+    private var sessionPromptWaiting: Bool {
+        showDataSuggestion || model.receiver.mirrorUnavailable || model.receiver.mirrorRejectedWhileExtending
+    }
+
+    private var whatsNewCanShow: Bool {
+        WhatsNewPresentation.mayPresent(.init(
+            pending: whatsNewPending != nil, attentionNeeded: whatsNewMustYield,
+            otherPresentation: showSettings || showOnboarding || sessionPromptWaiting,
+            onHome: route == .idle, inDemo: route == .demo, mayCoverSession: whatsNewMayCoverSession))
+    }
+
+    /// After the launch settles. A Mac that Auto-Connect reaches meanwhile connects behind it.
+    private func presentWhatsNewSoon() {
+        guard whatsNewPending != nil, !showWhatsNew else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            // Already read from Settings › About: nothing waits.
+            if let version = whatsNewPending, let seen = WhatsNewStore().lastSeen,
+               !WhatsNewPolicy.isVersion(seen, olderThan: version) {
+                whatsNewPending = nil
+                return
+            }
+            guard whatsNewPending != nil, !showWhatsNew else { return }
+            guard whatsNewCanShow else {
+                // The first offer passed while a session was already in use (Settings, onboarding,
+                // a pairing...): from now on the notes wait for Home, never popping up over that
+                // session later. The session's own opening question (mobile data, Mirror
+                // unavailable) only delays them: they come once it is answered.
+                if route != .idle, !sessionPromptWaiting { whatsNewMayCoverSession = false }
+                return
+            }
+            whatsNewInterrupted = false
+            showWhatsNew = true
+            // A presentation SwiftUI couldn't make (another one in flight) never appears and never
+            // calls onDismiss: give up on it, unread, so input isn't held back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                if showWhatsNew, !whatsNewSheetVisible {
+                    whatsNewInterrupted = true
+                    whatsNewMayCoverSession = false
+                    showWhatsNew = false
+                }
+            }
+        }
+    }
+
+    private func whatsNewDismissed() {
+        whatsNewSheetVisible = false
+        defer { whatsNewInterrupted = false }
+        guard !whatsNewInterrupted, let version = whatsNewPending else { return }
+        WhatsNewStore().markSeen(version)
+        whatsNewPending = nil
+    }
+
     // Below the force floor → present the blocking gate (issue #135). The
     // fullScreenCover binding's setter is a no-op so the user can't dismiss it.
     private var requiredUpdate: VersionGate.Update? {
@@ -449,9 +699,154 @@ struct ReceiverScreen: View {
         return nil
     }
 
+    /// The presentation Settings was opened with, while it is open.
+    @State private var settingsStyleLatch: SettingsPresentationStyle?
+
+    private var settingsPresentationStyle: SettingsPresentationStyle {
+        SettingsPresentationStyle.resolved(latched: settingsStyleLatch, roomyNow: controlStore.isPad)
+    }
+
+    /// Both stores follow the window: the live one and, while Demo Mode is
+    /// open, the demo's own (it is a separate store, so a fold would
+    /// otherwise leave the demo in the layout it started with).
     private func updateControlLayoutClass() {
-        controlStore.updateLayoutClass(horizontalRegular: horizontalSizeClass == .regular,
-                                       verticalRegular: verticalSizeClass == .regular)
+        let horizontalRegular = horizontalSizeClass == .regular
+        let verticalRegular = verticalSizeClass == .regular
+        controlStore.updateLayoutClass(horizontalRegular: horizontalRegular, verticalRegular: verticalRegular)
+        demoControlStore?.updateLayoutClass(horizontalRegular: horizontalRegular, verticalRegular: verticalRegular)
+        #if DEBUG
+        traceWindowLayout("sizeClass")
+        #endif
+    }
+
+    #if DEBUG
+    /// DEBUG only: one line per size-class or window-size change, to see what
+    /// each iPhone Duo display and fold state really reports (layout follows
+    /// size classes and window bounds, never orientation or idiom).
+    private func traceWindowLayout(_ reason: String) {
+        let window = ActiveScene.window
+        let orientation = window?.windowScene?.interfaceOrientation
+        Log.info("layoutTrace: \(reason) interfaceOrientation=\(String(describing: orientation)) "
+                 + "horizontalSizeClass=\(String(describing: horizontalSizeClass)) "
+                 + "verticalSizeClass=\(String(describing: verticalSizeClass)) "
+                 + "window=\(String(describing: window?.bounds.size)) "
+                 + "safeArea=\(String(describing: window?.safeAreaInsets)) "
+                 + "roomy=\(controlStore.isPad)")
+    }
+    #endif
+
+    private func receiverVideoSurface(canvas: CGRect, videoEnabled: Bool, workspaceVisible: Bool,
+                                      scrollRailFrames: [ScrollStripEdge: CGRect], divisions: [CGRect]) -> some View {
+        return VideoLayerView(displayLayer: model.receiver.displayLayer,
+                       receiver: model.receiver,
+                       useMetal: metalRenderer,
+                       zoomWhileTyping: zoomWhileTyping,
+                       lockScreenShowing: lockScreenShowing,
+                       freshFrame: model.receiver.freshFrameSinceVideoReset,
+                       keyboardRequested: keyboardActive,
+                       inputMode: videoEnabled ? controlStore.preferences.inputMode : .trackpad,
+                       trackpadSensitivity: controlStore.preferences.trackpadSensitivity,
+                       smartTouchEnabled: controlStore.preferences.smartTouchEnabled
+                           && model.receiver.macSupportsSmartTouch,
+                       touchStyle: controlStore.preferences.touchStyle,
+                       allowInput: inputReachesMac,
+                       videoEnabled: videoEnabled,
+                       showCursorLocator: controlStore.preferences.showCursorLocator,
+                       cursorFadesWhenResting: workspaceVisible && model.workspace.windowMode && controlStore.autoHidden,
+                       autoPansCursor: !(workspaceVisible && model.workspace.windowMode)
+                           && (model.receiver.confirmedDisplayMode == .mirror ? controlStore.preferences.autoPan.allows(.mirror)
+                               : model.receiver.confirmedDisplayMode == .extend ? controlStore.preferences.autoPan.allows(.extend)
+                               : false),
+                       keepPointerOnReceiverDisplay: controlStore.preferences.keepPointerOnReceiverDisplay,
+                       pinchTarget: controlStore.preferences.pinchTarget,
+                       rotateTarget: controlStore.preferences.rotateTarget,
+                       snapRotation: controlStore.preferences.snapRotation,
+                       appGestureCommands: controlStore.preferences.appGestureCommands,
+                       onRotationSnap: { haptics.play(.selection) },
+                       smartTouchHapticsEnabled: SmartTouchHapticPolicy.isEnabled(
+                           haptics: controlStore.preferences.hapticsEnabled,
+                           smartTouchHaptics: controlStore.preferences.smartTouchLongPressHapticEnabled),
+                       onKeyboardVisibleRectChange: { keyboardVisibleRect = $0 },
+                       onKeyboardPictureRectChange: { keyboardPictureRect = $0 },
+                       onActivityBegan: {
+                           model.workspace.cancelFloatClose()
+                           controlStore.beginAutoHideActivity()
+                           // A touch on the Mac closes the arrow keypad; the touch still goes through.
+                           controlStore.noteSurfaceTouch()
+                       },
+                       onActivityEnded: { controlStore.scheduleAutoHide() },
+                       onEdgeScrollBegan: {
+                           model.workspace.cancelFloatClose()
+                           controlStore.beginAutoHideActivity()
+                       },
+                       preferMeowDisplayGestures: controlStore.preferences.preferMeowDisplayGestures,
+                       moveViewActive: videoEnabled && controlStore.moveViewActive,
+                       viewportResetGeneration: controlStore.viewportResetGeneration,
+                       allowLocalViewNavigation: controlStore.preferences.allowLocalViewNavigation,
+                       // Window mode: the picture is every tile at once, so pinch and pan go to
+                       // the tile under the fingers instead of zooming the whole picture.
+                       onWorkspacePinch: workspaceVisible && model.workspace.windowMode
+                           ? { began, ended, pinch, initial, current, scale, turn, snap in
+                               model.workspace.pinch(began: began, ended: ended, isPinch: pinch,
+                                                     initial: WorkspacePoint(x: initial.x, y: initial.y),
+                                                     current: WorkspacePoint(x: current.x, y: current.y),
+                                                     scale: Double(scale), turn: Double(turn), snapTurn: snap) }
+                           : nil,
+                       onWorkspaceTouch: workspaceVisible && model.workspace.windowMode
+                           ? { p in
+                               model.workspace.noteSurfaceTouch()   // reveals the fullscreen strip; the touch still goes on
+                               return model.workspace.selectTile(at: WorkspacePoint(x: p.x, y: p.y))
+                           } : nil,
+                       workspaceZoomPreview: workspaceVisible && model.workspace.windowMode ? { model.workspace.liveZoom() } : nil,
+                       onWorkspaceViewReset: workspaceVisible && model.workspace.windowMode
+                           ? { p in model.workspace.resetView(at: WorkspacePoint(x: p.x, y: p.y)) } : nil,
+                       workspacePaneKind: workspaceVisible && model.workspace.windowMode
+                           ? { p in model.workspace.paneKind(at: WorkspacePoint(x: p.x, y: p.y)) } : nil,
+                       workspaceEdgePanPane: workspaceVisible && model.workspace.windowMode
+                           ? { p in
+                               model.workspace.edgeScrollPane(at: WorkspacePoint(x: p.x, y: p.y)).map {
+                                   (id: $0.id, rect: CGRect(x: $0.rect.x, y: $0.rect.y, width: $0.rect.width, height: $0.rect.height))
+                               }
+                           } : nil,
+                       onWorkspaceEdgePan: workspaceVisible && model.workspace.windowMode
+                           ? { tile, began, ended, p, step in
+                               model.workspace.edgeScroll(tile: tile, began: began, ended: ended, at: WorkspacePoint(x: p.x, y: p.y),
+                                                          by: WorkspacePoint(x: step.dx, y: step.dy))
+                           } : nil,
+                       workspaceOverviewFocused: workspaceVisible && model.workspace.windowMode
+                           ? { model.workspace.activeIsOverview } : nil,
+                       workspaceTrackpadSelected: workspaceVisible && model.workspace.activeTrackpadID != nil,
+                       invertVerticalScroll: controlStore.preferences.invertVerticalScroll,
+                       invertHorizontalScroll: controlStore.preferences.invertHorizontalScroll,
+                       scrollRailFrames: scrollRailFrames,
+                       foregroundScrollRails: foregroundScrollRails,
+                       touchDivisions: divisions.map { $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY) },
+                       edgeScrollSensitivity: controlStore.preferences.edgeScrollSensitivity,
+                       scrollMomentumEnabled: controlStore.preferences.scrollMomentumEnabled,
+                       scrollFeedback: (!videoEnabled || model.workspace.activeTrackpadID != nil) && controlStore.preferences.scrollMotionFeedback
+                           && controlStore.preferences.showSurfaceGrid ? scrollFeedback : nil,
+                       onBlockedInputAttempt: { noteBlockedInputAttempt() },
+                       threeFingerHoldEnabled: workspaceVisible && model.workspace.available,
+                       onThreeFingerHold: { model.workspace.openOverview() },
+                       onHardwarePointer: { point in
+                           if workspaceVisible { model.workspace.hover(at: point) }
+                       },
+                       onBackToHome: { showHomeKeepingSession() })
+            .id(metalRenderer)   // rebuild the layer tree on toggle
+            .frame(width: canvas.width, height: canvas.height)
+            .position(x: canvas.midX, y: canvas.midY)
+            .ignoresSafeArea()
+            // Allow Input OFF: touches still arrive (for Local
+            // View Navigation and the Request Control prompt), but
+            // `VideoView` routes nothing to the Mac: pointer/
+            // touch/Pencil routing stops at `routeTouches`, the
+            // remote-only recognizers are parked by
+            // `ReceiverMultiFingerGestureGate`, two-finger routes
+            // follow `TwoFingerRoutingPolicy`, and hover is
+            // dropped (SETTINGS / ALLOW INPUT INVARIANTS).
+            // The surface always takes touches so a blocked one
+            // can offer Request Control; what they may do is
+            // decided inside `VideoView`.
     }
 
     var body: some View {
@@ -466,98 +861,80 @@ struct ReceiverScreen: View {
             // Re-read from the proxy on every pass: a fold or resize yields a
             // complete new snapshot, never an update to the previous one.
             let reservedRegions = ControlReservedRegion.active(in: geo)
-            let canvas = canvas(in: geo.size)
+            let videoEnabled = model.receiver.videoEnabled
+            let divisions = ControlReservedRegion.frames(of: .division, in: reservedRegions)
+            let canvas = divisions.isEmpty ? canvas(in: geo.size) : CGRect(origin: .zero, size: geo.size)
+            let workspaceVisible = videoEnabled && !lockScreenShowing
+            let workspaceEditing = workspaceVisible && (model.workspace.drag != nil || model.workspace.arranging)
+            let workspaceOverlayOpen = trackpadPeekOpen || (workspaceVisible &&
+                (model.workspace.overviewOpen || model.workspace.stagePeekOpen || model.workspace.launchpadOpen))
+            let safeCanvas = effectiveSafeInsets.safeRect(in: geo.size).intersection(canvas)
+            let visibleCanvas = shownKeyboardRect.map { $0.offsetBy(dx: canvas.minX, dy: canvas.minY) } ?? canvas
+            let padArea = canvas.intersection(visibleCanvas)
+            let safePadArea = safeCanvas.intersection(visibleCanvas)
+            let peekSafe = safeCanvas.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+            let peekAvoiding = (occupiedControlFrames + divisions).map { $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY) }
+            let stagePeekHandle = controlStore.preferences.windowSwitcher == .stagePeek && model.workspace.available
+                ? StagePeekLayout.strip(edge: controlStore.preferences.stagePeekEdge, safe: peekSafe, avoiding: peekAvoiding)
+                    .map { $0.offsetBy(dx: canvas.minX, dy: canvas.minY) } : nil
+            let receiverOrigin = geo.frame(in: .global).origin
+            let workspaceControls = workspaceVisible ? occupiedWorkspaceChrome.map {
+                $0.offsetBy(dx: -receiverOrigin.x, dy: -receiverOrigin.y)
+            } : []
+            let occlusions = ControlReservedRegion.frames(of: .occlusion, in: reservedRegions)
+            let railArea = EdgeScrollStripGeometry.placementArea(canvas: canvas, safeArea: safeCanvas,
+                                                                occlusions: occlusions)
+            let scrollRailFrames = EdgeScrollStripGeometry.frames(
+                edges: model.receiver.macSupportsScrollAtCursor
+                    ? controlStore.preferences.activeScrollEdges(trackpad: !videoEnabled) : [],
+                in: railArea,
+                avoiding: occupiedControlFrames + divisions + occlusions + (stagePeekHandle.map { [$0] } ?? []))
+            let railsVisible = inputReachesMac && !lockScreenShowing && !showSettings
+                && shownKeyboardRect == nil && !workspaceEditing && !workspaceOverlayOpen
+                && !(workspaceVisible && controlStore.workspaceMenuOpen)
+                && !controlStore.moveViewActive && !controlStore.autoHidden
+            let visibleRailFrames = railsVisible
+                ? scrollRailFrames.mapValues { $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY) } : [:]
+            let padPieces = VideoOffSurfaceGeometry.usablePieces(of: padArea, removing: divisions)
+            let guideArea = VideoOffSurfaceGeometry.usablePiece(of: safePadArea, removing: divisions)
+            let choiceArea = VideoOffSurfaceGeometry.choicePiece(of: safePadArea, removing: divisions)
+            let showsTrackpadGuide = inputReachesMac && controlStore.preferences.trackpadDisplayLayoutOptIn
             ZStack {
                 if showsReceiverSurface {
                     ReceiverSafeAreaProbe { insets, notchSide in
+                        #if DEBUG
+                        if let side = Self.chromeFixtureLandscapeSide {
+                            runtimeSafeInsets = ControlSafeInsets(top: 0,
+                                leading: side == .leading ? 48 : 0, bottom: 16,
+                                trailing: side == .trailing ? 48 : 0)
+                            physicalNotchSide = side
+                            return
+                        }
+                        #endif
                         runtimeSafeInsets = insets
                         physicalNotchSide = notchSide
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
                     Color.black.ignoresSafeArea()
-                    VideoLayerView(displayLayer: model.receiver.displayLayer,
-                                   receiver: model.receiver,
-                                   useMetal: metalRenderer,
-                                   zoomWhileTyping: zoomWhileTyping,
-                                   lockScreenShowing: lockScreenShowing,
-                                   freshFrame: model.receiver.freshFrameSinceVideoReset,
-                                   keyboardRequested: keyboardActive,
-                                   inputMode: controlStore.preferences.inputMode,
-                                   trackpadSensitivity: controlStore.preferences.trackpadSensitivity,
-                                   smartTouchEnabled: controlStore.preferences.smartTouchEnabled
-                                       && model.receiver.macSupportsSmartTouch,
-                                   touchStyle: controlStore.preferences.touchStyle,
-                                   allowInput: inputReachesMac,
-                                   videoEnabled: model.receiver.videoEnabled,
-                                   showSurfaceGrid: controlStore.preferences.showSurfaceGrid,
-                                   pinchTarget: controlStore.preferences.pinchTarget,
-                                   rotateTarget: controlStore.preferences.rotateTarget,
-                                   snapRotation: controlStore.preferences.snapRotation,
-                                   appGestureCommands: controlStore.preferences.appGestureCommands,
-                                   safeInsets: effectiveSafeInsets,
-                                   // Controls report screen coordinates; the
-                                   // surface may sit beside a Strip rail.
-                                   occupiedControlFrames: occupiedControlFrames.map {
-                                       $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
-                                   },
-                                   reservedDivisions: ControlReservedRegion.frames(of: .division,
-                                                                                   in: reservedRegions),
-                                   onRotationSnap: { haptics.play(.selection) },
-                                   smartTouchHapticsEnabled: SmartTouchHapticPolicy.isEnabled(
-                                       haptics: controlStore.preferences.hapticsEnabled,
-                                       smartTouchHaptics: controlStore.preferences.smartTouchLongPressHapticEnabled),
-                                   onKeyboardVisibleRectChange: { keyboardVisibleRect = $0 },
-                                   onKeyboardPictureRectChange: { keyboardPictureRect = $0 },
-                                   onActivityBegan: {
-                                       controlStore.beginAutoHideActivity()
-                                       // A touch on the Mac closes the arrow keypad; the touch still goes through.
-                                       controlStore.noteSurfaceTouch()
-                                   },
-                                   onActivityEnded: { controlStore.scheduleAutoHide() },
-                                   preferMeowDisplayGestures: controlStore.preferences.preferMeowDisplayGestures,
-                                   moveViewActive: controlStore.moveViewActive,
-                                   viewportResetGeneration: controlStore.viewportResetGeneration,
-                                   allowLocalViewNavigation: controlStore.preferences.allowLocalViewNavigation,
-                                   // Window mode: the picture is every tile at once, so pinch and pan go to
-                                   // the tile under the fingers instead of zooming the whole picture.
-                                   onWorkspacePinch: model.workspace.windowMode
-                                       ? { began, ended, pinch, initial, current, scale, turn, snap in
-                                           model.workspace.pinch(began: began, ended: ended, isPinch: pinch,
-                                                                 initial: WorkspacePoint(x: initial.x, y: initial.y),
-                                                                 current: WorkspacePoint(x: current.x, y: current.y),
-                                                                 scale: Double(scale), turn: Double(turn), snapTurn: snap) }
-                                       : nil,
-                                   onWorkspaceTouch: model.workspace.windowMode
-                                       ? { p in
-                                           model.workspace.noteSurfaceTouch()   // reveals the fullscreen strip; the touch still goes on
-                                           return model.workspace.selectTile(at: WorkspacePoint(x: p.x, y: p.y))
-                                       } : nil,
-                                   workspaceZoomPreview: model.workspace.windowMode ? { model.workspace.liveZoom() } : nil,
-                                   onWorkspaceViewReset: model.workspace.windowMode
-                                       ? { p in model.workspace.resetView(at: WorkspacePoint(x: p.x, y: p.y)) } : nil,
-                                   invertVerticalScroll: controlStore.preferences.invertVerticalScroll,
-                                   invertHorizontalScroll: controlStore.preferences.invertHorizontalScroll,
-                                   onBlockedInputAttempt: { noteBlockedInputAttempt() },
-                                   threeFingerHoldEnabled: model.workspace.available,
-                                   onThreeFingerHold: { model.workspace.openOverview() },
-                                   onHardwarePointer: { model.workspace.hover(at: $0) },
-                                   onBackToHome: { showHomeKeepingSession() })
-                        .id(metalRenderer)   // rebuild the layer tree on toggle
-                        .frame(width: canvas.width, height: canvas.height)
-                        .position(x: canvas.midX, y: canvas.midY)
-                        .ignoresSafeArea()
-                        // Allow Input OFF: touches still arrive (for Local
-                        // View Navigation and the Request Control prompt), but
-                        // `VideoView` routes nothing to the Mac: pointer/
-                        // touch/Pencil routing stops at `routeTouches`, the
-                        // remote-only recognizers are parked by
-                        // `ReceiverMultiFingerGestureGate`, two-finger routes
-                        // follow `TwoFingerRoutingPolicy`, and hover is
-                        // dropped (SETTINGS / ALLOW INPUT INVARIANTS).
-                        // The surface always takes touches so a blocked one
-                        // can offer Request Control; what they may do is
-                        // decided inside `VideoView`.
+                    receiverVideoSurface(canvas: canvas, videoEnabled: videoEnabled, workspaceVisible: workspaceVisible,
+                                         scrollRailFrames: visibleRailFrames, divisions: divisions)
+                    if videoOffStatusShown, !padPieces.isEmpty {
+                        TrackpadSurfaceDecoration(
+                            showDots: controlStore.preferences.showSurfaceGrid,
+                            showBorder: controlStore.preferences.showTrackpadBorder,
+                            touchTrail: controlStore.preferences.trackpadTouchTrail && inputReachesMac,
+                            dotAreas: padPieces.map { $0.offsetBy(dx: -padArea.minX, dy: -padArea.minY) },
+                            guideArea: guideArea.offsetBy(dx: -padArea.minX, dy: -padArea.minY),
+                            displays: showsTrackpadGuide ? model.receiver.trackpadDisplayGeometry : [],
+                            cursor: model.receiver.trackpadCursor,
+                            feedback: scrollFeedback)
+                            .frame(width: padArea.width, height: padArea.height)
+                            .position(x: padArea.midX, y: padArea.midY)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+
+                    }
                     if model.pictureInPicture.isShowingWindow {
                         ReceiverPictureInPicturePlaceholder()
                     }
@@ -568,7 +945,7 @@ struct ReceiverScreen: View {
                             model.receiver.disconnect()
                         }
                     }
-                    if showAnalytics {
+                    if showAnalytics && videoEnabled {
                         VStack {
                             Spacer()
                             PerfOverlay(stats: model.receiver.perf,
@@ -617,31 +994,53 @@ struct ReceiverScreen: View {
                     let picture = workspacePicture(canvas: canvas)
                     // Stage Peek's safe area and what it keeps clear of (overlay coordinates): the
                     // same values place its edge handle and reserve it from tucked floats' handles.
-                    let peekSafe = CGRect(x: effectiveSafeInsets.leading, y: effectiveSafeInsets.top,
-                                          width: geo.size.width - effectiveSafeInsets.leading - effectiveSafeInsets.trailing,
-                                          height: geo.size.height - effectiveSafeInsets.top - effectiveSafeInsets.bottom)
-                        .intersection(canvas).offsetBy(dx: -canvas.minX, dy: -canvas.minY)
-                    let peekAvoiding = (occupiedControlFrames + ControlReservedRegion.frames(of: .division, in: reservedRegions))
-                        .map { $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY) }
-                    let edgeReservations = workspaceEdgeReservations(geo: geo, canvas: canvas, peekSafe: peekSafe,
-                                                                     peekAvoiding: peekAvoiding, reservedRegions: reservedRegions)
+                    let edgeReservations = workspaceEdgeReservations(geo: geo, stagePeekHandle: stagePeekHandle,
+                                                                     reservedRegions: reservedRegions)
                     // What a drag's drop bar and Arrange's bar keep clear of: the controls (the gear
                     // too) and a docked keyboard (its visible rect is in the canvas's coordinates).
                     let keyboardCover = shownKeyboardRect.map { visible -> CGRect in
                         let top = canvas.minY + visible.maxY
                         return CGRect(x: canvas.minX, y: top, width: canvas.width, height: max(0, geo.size.height - top))
                     }
-                    WorkspaceChromeView(model: model.workspace, picture: picture.drawn,
-                                        layoutPicture: picture.layout, inputAllowed: inputReachesMac,
-                                        divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions),
-                                        safeArea: effectiveSafeInsets.safeRect(in: geo.size),
-                                        controls: occupiedControlFrames + (keyboardCover.map { [$0] } ?? []),
-                                        onSettings: { showSettings = true },
-                                        onViewFullScreen: { _ = model.receiver.requestDisplayMode(lastDesktopMode) })
-                        .onAppear { model.workspace.edgeReservationsGlobal = edgeReservations }
-                        .onChange(of: edgeReservations) { model.workspace.edgeReservationsGlobal = $0 }
-                    if controlStore.preferences.windowSwitcher == .rail {
-                        WindowRailView(model: model.workspace)
+                    if workspaceVisible {
+                        WorkspaceChromeView(model: model.workspace, picture: picture.drawn,
+                                            layoutPicture: picture.layout, inputAllowed: inputReachesMac,
+                                            divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions),
+                                            safeArea: effectiveSafeInsets.safeRect(in: geo.size),
+                                            controls: occupiedControlFrames + (keyboardCover.map { [$0] } ?? []),
+                                            railFrames: Array(scrollRailFrames.values),
+                                            onSettings: { showSettings = true },
+                                            onViewFullScreen: { _ = model.receiver.requestDisplayMode(lastDesktopMode) },
+                                            localTrackpad: { id, rect in windowTrackpad(id, rect: rect) },
+                                            floatCloseHapticsEnabled: controlStore.preferences.hapticsEnabled,
+                                            onMenuVisibilityChange: { controlStore.setWorkspaceMenuOpen($0) },
+                                            appMenuBarAutoHidden: controlStore.autoHideIdle,
+                                            controlsHidden: controlStore.autoHidden,
+                                            onAppMenuBarActivity: { active in
+                                                if active { controlStore.beginAutoHideActivity() }
+                                                else { controlStore.scheduleAutoHide() }
+                                            })
+                            .onAppear { model.workspace.edgeReservationsGlobal = edgeReservations }
+                            .onChange(of: edgeReservations) { model.workspace.edgeReservationsGlobal = $0 }
+                            .onPreferenceChange(WorkspaceRailObstaclePreference.self) { occupiedWorkspaceChrome = $0 }
+                            .onDisappear { occupiedWorkspaceChrome = [] }
+                            .stepsAside(forAllApps: model.workspace.launchpadOpen)
+                        // The Mac's real pointer in Full Desktop panes while the Trackpad drives it.
+                        WorkspaceRealPointerOverlay(model: model.workspace, cursor: model.receiver.trackpadCursor,
+                                                    displays: model.receiver.trackpadDisplayGeometry,
+                                                    picture: picture.drawn, controlsHidden: controlStore.autoHidden,
+                                                    echo: model.receiver.cursorEcho)
+                    }
+                    // The rails are receiver chrome above both Trackpad renderers and floats.
+                    // Only the strip hit regions take touches.
+                    ReceiverEdgeScrollOverlay(layer: foregroundScrollRails,
+                                              touchExclusions: workspaceControls.map {
+                                                  $0.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+                                              })
+                        .frame(width: canvas.width, height: canvas.height)
+                        .position(x: canvas.midX, y: canvas.midY)
+                    if workspaceVisible, controlStore.preferences.windowSwitcher == .rail {
+                        WindowRailView(model: model.workspace, controlsHidden: controlStore.autoHidden)
                             .padding(effectiveSafeInsets.edgeInsets)
                     }
                     ReceiverControlOverlay(
@@ -660,74 +1059,115 @@ struct ReceiverScreen: View {
                         onCanvasChange: { padCanvas = $0 },
                         surfaceOrigin: canvas.origin,
                         onSessionActions: sessionActionsAvailable ? { openSessionActions() } : nil)
-                    if let kind = inputPrompt.kind {
-                        // Window mode: inside the selected pane, near its bottom, so it's clear which
-                        // window needs control; the pane, its tabs, zoom and pan stay as they are.
-                        let paneAnchor = model.workspace.windowMode ? model.workspace.activePaneRect.map { r -> CGPoint in
-                            let pic = workspacePicture(canvas: canvas).drawn
-                            return CGPoint(x: pic.minX + r.midX * pic.width,
-                                           y: min(pic.minY + r.maxY * pic.height - 34, geo.size.height - effectiveSafeInsets.bottom - 76))
-                        } : nil
-                        let promptCentre = clearOfFolds(
-                            CGPoint(x: paneAnchor?.x ?? canvas.midX,
-                                    y: paneAnchor?.y ?? shownKeyboardRect.map { canvas.minY + $0.maxY - 110 }
-                                        ?? geo.size.height - effectiveSafeInsets.bottom - 76),
-                            size: CGSize(width: 260, height: 44), container: geo.size,
-                            regions: reservedRegions)
-                        InputPromptButton(kind: kind) { requestInputFromPrompt() }
-                            .position(promptCentre)
-                            .transition(slideTransition(from: .bottom))
+                        // Stage Peek's All Apps covers the controls (`StagePeekAllAppsLayering`).
+                        .stepsAside(forAllApps: workspaceVisible && model.workspace.launchpadOpen)
+                    // Prompts and Stage Peek sit above the controls; Rearrange Controls takes
+                    // every touch, so they step away while it's on (nothing reaches the Mac).
+                    Group {
+                        if let kind = inputPrompt.kind, !workspaceEditing, !workspaceOverlayOpen, !showsVideoOffChoice,
+                           !safeCanvas.isNull, !safeCanvas.isEmpty {
+                            // Window mode: inside the selected pane, near its bottom, so it's clear which
+                            // window needs control; the pane, its tabs, zoom and pan stay as they are.
+                            let paneAnchor = workspaceVisible && model.workspace.windowMode ? model.workspace.activePaneRect.map { r -> CGPoint in
+                                let pic = workspacePicture(canvas: canvas).drawn
+                                return CGPoint(x: pic.minX + r.midX * pic.width,
+                                               y: min(pic.minY + r.maxY * pic.height - 34, geo.size.height - effectiveSafeInsets.bottom - 76))
+                            } : nil
+                            let promptWidth = min(280, max(44, safeCanvas.width - 24))
+                            let halfPromptWidth = promptWidth / 2
+                            let promptX = min(max(paneAnchor?.x ?? canvas.midX, safeCanvas.minX + halfPromptWidth),
+                                              safeCanvas.maxX - halfPromptWidth)
+                            let promptCentre = clearOfFolds(
+                                CGPoint(x: promptX,
+                                        y: paneAnchor?.y ?? shownKeyboardRect.map { canvas.minY + $0.maxY - 110 }
+                                            ?? geo.size.height - effectiveSafeInsets.bottom - 76),
+                                size: CGSize(width: promptWidth, height: 44), container: geo.size,
+                                regions: reservedRegions)
+                            InputPromptButton(kind: kind) { _ = requestInputFromPrompt() }
+                                .frame(maxWidth: promptWidth)
+                                .position(promptCentre)
+                                .transition(slideTransition(from: .bottom))
+                        }
+                        if showsVideoOffChoice, !choiceArea.isEmpty {
+                            VideoOffStatus(onTurnOn: turnVideoOnToWindow, onUseTrackpad: {
+                                dismissVideoOffChoice()
+                                if !inputReachesMac { requestInputFromPrompt() }
+                            }, onDismiss: dismissVideoOffChoice)
+                                .frame(maxWidth: min(400, max(0, choiceArea.width - 24)),
+                                       maxHeight: choiceArea.height, alignment: .top)
+                                .position(x: choiceArea.midX, y: choiceArea.midY)
+                                .transition(slideTransition(from: .top))
+                        }
+                        if inputReachesMac, !videoOffStatusShown, controlStore.preferences.inputMode == .direct,
+                           controlStore.preferences.touchStyle == .natural,
+                           !controlStore.preferences.naturalTouchHintShown, !showSettings {
+                            // Narrower than a Duo half, so it fits beside the crease.
+                            let hintWidth: CGFloat = ControlReservedRegion.frames(of: .division, in: reservedRegions)
+                                .isEmpty ? 460 : 400
+                            NaturalTouchHint { controlStore.update { $0.naturalTouchHintShown = true } }
+                                .padding(.horizontal, 16)
+                                .frame(maxWidth: hintWidth)
+                                .position(clearOfFolds(CGPoint(x: canvas.midX, y: canvas.minY + effectiveSafeInsets.top + 60),
+                                                       size: CGSize(width: min(hintWidth, canvas.width), height: 96),
+                                                       container: geo.size, regions: reservedRegions))
+                                .transition(.opacity)
+                        }
+                        if workspaceVisible, controlStore.preferences.windowSwitcher == .stagePeek, model.workspace.available {
+                            // Every mode (Mirror, Extend, Window): an overlay over the unchanged picture.
+                            // Opening, browsing, searching and expanding never change the mode; only
+                            // tapping a window switches (to Window mode, with that window).
+                            StagePeekOverlay(
+                                model: model.workspace,
+                                edge: controlStore.preferences.stagePeekEdge,
+                                frame: canvas,
+                                safe: peekSafe,
+                                avoiding: peekAvoiding,
+                                hapticsEnabled: controlStore.preferences.hapticsEnabled,
+                                naturalScrolling: controlStore.preferences.stagePeekNaturalScrolling,
+                                dock: controlStore.preferences.stagePeekDock,
+                                inputAllowed: inputReachesMac,
+                                onDisplay: { display in
+                                    guard model.receiver.confirmedDisplayMode == .mirror, let display,
+                                          let state = model.receiver.mirrorDisplayState,
+                                          let entry = WorkspaceModel.mirrorEntry(for: display,
+                                              catalog: model.workspace.catalog?.displays ?? [], entries: state.displays)
+                                    else { return }
+                                    model.receiver.requestMirrorDisplaySelection(entry.uuid)
+                                })
+                            .environment(\.controlRequest, InlineControlRequest(state: controlStore.sessionInputState, request: { _ = requestInputFromPrompt() }))
+                        }
+                        if !videoEnabled, controlStore.preferences.windowSwitcher == .stagePeek, model.workspace.available {
+                            StagePeekOverlay(model: model.workspace, edge: controlStore.preferences.stagePeekEdge,
+                                             frame: canvas, safe: peekSafe, avoiding: peekAvoiding,
+                                             hapticsEnabled: controlStore.preferences.hapticsEnabled,
+                                             naturalScrolling: controlStore.preferences.stagePeekNaturalScrolling,
+                                             dock: controlStore.preferences.stagePeekDock, inputAllowed: inputReachesMac,
+                                             onDisplay: { _ in }, trackpad: TrackpadStagePeekConfiguration(
+                                                 open: $trackpadPeekOpen, turnVideoOn: turnVideoOnToWindow))
+                            .environment(\.controlRequest, InlineControlRequest(state: controlStore.sessionInputState, request: { _ = requestInputFromPrompt() }))
+                        }
+                        if workspaceVisible, model.workspace.available, !model.workspace.windowMode, !windowPromptAnswered,
+                           !showSettings, !model.workspace.overviewOpen, !videoOffStatusShown, !model.workspace.launchpadOpen {
+                            // Full-desktop view: offer Window mode once per launch, never forced.
+                            WindowModePrompt(
+                                extending: model.receiver.confirmedDisplayMode == .extend,
+                                onYes: { windowPromptAnswered = true; _ = model.receiver.requestWindowMode() },
+                                onNo: { windowPromptAnswered = true })
+                                .position(clearOfFolds(CGPoint(x: canvas.midX, y: canvas.minY + effectiveSafeInsets.top + 34),
+                                                       size: CGSize(width: 340, height: 44), container: geo.size, regions: reservedRegions))
+                                .transition(slideTransition(from: .top))
+                        }
+                        if workspaceVisible {
+                            WindowOverviewView(model: model.workspace, macName: model.workspace.hostName,
+                                               inputAllowed: inputReachesMac,
+                                               onMirror: { model.receiver.requestDisplayMode(.mirror) },
+                                               onExtend: { model.receiver.requestDisplayMode(.extend) },
+                                               safeInsets: effectiveSafeInsets.edgeInsets)
+                        }
                     }
-                    if inputReachesMac, controlStore.preferences.inputMode == .direct,
-                       controlStore.preferences.touchStyle == .natural,
-                       !controlStore.preferences.naturalTouchHintShown, !showSettings {
-                        // Narrower than a Duo half, so it fits beside the crease.
-                        let hintWidth: CGFloat = ControlReservedRegion.frames(of: .division, in: reservedRegions)
-                            .isEmpty ? 460 : 400
-                        NaturalTouchHint { controlStore.update { $0.naturalTouchHintShown = true } }
-                            .padding(.horizontal, 16)
-                            .frame(maxWidth: hintWidth)
-                            .position(clearOfFolds(CGPoint(x: canvas.midX, y: canvas.minY + effectiveSafeInsets.top + 60),
-                                                   size: CGSize(width: min(hintWidth, canvas.width), height: 96),
-                                                   container: geo.size, regions: reservedRegions))
-                            .transition(.opacity)
-                    }
-                    if controlStore.preferences.windowSwitcher == .stagePeek, model.workspace.available {
-                        // Every mode (Mirror, Extend, Window): an overlay over the unchanged picture.
-                        // Opening, browsing, searching and expanding never change the mode; only
-                        // tapping a window switches (to Window mode, with that window).
-                        StagePeekOverlay(
-                            model: model.workspace,
-                            edge: controlStore.preferences.stagePeekEdge,
-                            frame: canvas,
-                            safe: peekSafe,
-                            avoiding: peekAvoiding,
-                            hapticsEnabled: controlStore.preferences.hapticsEnabled,
-                            naturalScrolling: controlStore.preferences.stagePeekNaturalScrolling,
-                            dock: controlStore.preferences.stagePeekDock,
-                            inputAllowed: inputReachesMac,
-                            onDisplay: { _ in
-                                // Mirror/Extend: the desktop already shows, nothing changes. (Window mode puts
-                                // the desktop in a pane; "View Full Screen" is in a desktop pane's menu.)
-                            })
-                        .environment(\.controlRequest, InlineControlRequest(state: controlStore.sessionInputState, request: { requestInputFromPrompt() }))
-                    }
-                    if model.workspace.available, !model.workspace.windowMode, !windowPromptAnswered,
-                       !showSettings, !model.workspace.overviewOpen {
-                        // Full-desktop view: offer Window mode once per launch, never forced.
-                        WindowModePrompt(
-                            extending: model.receiver.confirmedDisplayMode == .extend,
-                            onYes: { windowPromptAnswered = true; _ = model.receiver.requestWindowMode() },
-                            onNo: { windowPromptAnswered = true })
-                            .position(clearOfFolds(CGPoint(x: canvas.midX, y: canvas.minY + effectiveSafeInsets.top + 34),
-                                                   size: CGSize(width: 340, height: 44), container: geo.size, regions: reservedRegions))
-                            .transition(slideTransition(from: .top))
-                    }
-                    WindowOverviewView(model: model.workspace, macName: model.workspace.hostName,
-                                       inputAllowed: inputReachesMac,
-                                       onMirror: { model.receiver.requestDisplayMode(.mirror) },
-                                       onExtend: { model.receiver.requestDisplayMode(.extend) },
-                                       safeInsets: effectiveSafeInsets.edgeInsets)
+                    #if DEBUG
+                    if Self.chromeFixtureEnabled { chromeFixtureMenu(viewport: geo.size) }
+                    #endif
                     }
                 } else if route == .demo, let demo, let demoControlStore {
                     DemoReceiverScreen(demo: demo, store: demoControlStore, showSettings: $showSettings,
@@ -744,17 +1184,37 @@ struct ReceiverScreen: View {
             .allowsHitTesting(route != .sessionHome)
             .accessibilityHidden(route == .sessionHome)
             .background(ReceiverWindowPanelProbe { points, scale in
+                #if DEBUG
+                traceWindowLayout("windowSize")
+                #endif
                 model.panelSettler.windowChanged(points: points, scale: scale)
             })
-            .onAppear { updateControlLayoutClass() }
+            .onAppear {
+                updateControlLayoutClass()
+                #if DEBUG
+                if Self.chromeFixtureEnabled { updateChromeFixtureViewport(geo.size) }
+                #endif
+            }
+            #if DEBUG
+            .onChange(of: geo.size) { size in
+                if Self.chromeFixtureEnabled { updateChromeFixtureViewport(size) }
+            }
+            #endif
             .onChange(of: horizontalSizeClass) { _ in updateControlLayoutClass() }
             .onChange(of: verticalSizeClass) { _ in updateControlLayoutClass() }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView { onboardingDismissed = true }
             }
+            .sheet(isPresented: $showWhatsNew, onDismiss: whatsNewDismissed) {
+                if let version = whatsNewPending, let release = WhatsNewCatalog.release(version) {
+                    WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
+                        .onAppear { whatsNewSheetVisible = true }
+                }
+            }
         }
         .ignoresSafeArea(edges: fullScreenSurface ? .all : [])
         .statusBarHidden(fullScreenSurface)
+        .overlay(alignment: .bottom) { WorkspaceWindowShowStatus(model: model.workspace) }
         .persistentSystemOverlays(fullScreenSurface ? .hidden : .automatic)
         .overlay {
             if route == .sessionHome {
@@ -774,7 +1234,8 @@ struct ReceiverScreen: View {
                     workspace: model.workspace,
                     actions: ReceiverSessionActionsPolicy.actions(surfaceRetained: showsReceiverSurface,
                                                                   presentation: model.presentation,
-                                                                  canLockMac: model.workspace.canLockMac),
+                                                                  canLockMac: model.workspace.canLockMac,
+                                                                  canRearrangeControls: controlStore.canRearrangeControls),
                     onAction: { chooseSessionAction($0) },
                     onCancel: { dismissSessionActions() })
                 .transition(.opacity)
@@ -782,12 +1243,23 @@ struct ReceiverScreen: View {
         }
         // The session ended or left the screen under the overlay: close it, restore nothing.
         .onChange(of: sessionActionsAvailable) { available in
+            // Rearrange Controls ends with the session; the order is already saved.
+            if !available { controlStore.setRearrangingControls(false) }
             guard !available, sessionActions.isPresented else { return }
             withAnimation(sessionActionsAnimation) { sessionActions.sessionEnded() }
+        }
+        // Done (or the session ending): the keyboard comes back if it was open and still can.
+        .onChange(of: controlStore.rearrangingControls) { on in
+            guard !on else { return }
+            if keyboardBeforeRearrange, keyboardAvailable, inputReachesMac { keyboardActive = true }
+            keyboardBeforeRearrange = false
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
         }
         // Settings (shake) over the overlay: Cancel first, so it isn't still up behind Settings.
         .onChange(of: showSettings) { shown in
             if shown, sessionActions.isPresented { dismissSessionActions() }
+            // Settings never opens over the Rearrange Controls sheet (a shake is ignored then).
+            if shown, controlStore.rearrangingControls { showSettings = false }
         }
         // Auto-hide waits while the overlay is up and starts over when it closes, however it closes.
         .onChange(of: sessionActions.isPresented) { controlStore.setSessionActionsOpen($0) }
@@ -812,13 +1284,19 @@ struct ReceiverScreen: View {
         // remote Mac; a second swipe still opens Control Center, the Home
         // indicator etc. Never while input is off or outside the surface.
         .defersSystemGestures(on: deferredSystemGestureEdges)
-        // iPhone: a sheet. iPad: full screen, so the split view has the
-        // width for its sidebar (a form sheet would collapse it).
-        .sheet(isPresented: controlStore.isPad ? .constant(false) : $showSettings) {
+        // Compact window: a sheet. Roomy window: full screen, so the split view
+        // has the width for its sidebar (a form sheet would collapse it). The
+        // style is decided once, when Settings opens (`settingsStyleLatch`):
+        // a fold while it is open must not dismiss one presentation while
+        // presenting the other.
+        .sheet(isPresented: settingsPresentationStyle == .sheet ? $showSettings : .constant(false)) {
             settingsView
         }
-        .fullScreenCover(isPresented: controlStore.isPad ? $showSettings : .constant(false)) {
+        .fullScreenCover(isPresented: settingsPresentationStyle == .fullScreen ? $showSettings : .constant(false)) {
             settingsView
+        }
+        .onChange(of: showSettings) { shown in
+            settingsStyleLatch = shown ? SettingsPresentationStyle.style(roomy: controlStore.isPad) : nil
         }
         // One sheet for the whole secure pairing ceremony on every transport
         // (LAN, USB, Remote): SAS → waiting for the other device. The Remote
@@ -826,14 +1304,15 @@ struct ReceiverScreen: View {
         .sheet(isPresented: Binding(
             get: {
                 let prompt = model.receiver.pairingPrompt
-                return prompt.pending != nil
-                    || (prompt.confirmedLocally != nil && model.receiver.remotePairingState != .connecting)
+                // After What's New has finished stepping aside for it: never dropped mid-dismissal.
+                return !whatsNewSheetVisible && (prompt.pending != nil
+                    || (prompt.confirmedLocally != nil && model.receiver.remotePairingState != .connecting))
             },
             set: { _ in }),
                onDismiss: { model.receiver.pairingPrompt.notePresentationDismissed() }) {
             PairingConfirmationSheet(prompt: model.receiver.pairingPrompt)
         }
-        .sessionInvitationPrompt(receiver: model.receiver)
+        .sessionInvitationPrompt(receiver: model.receiver, waits: whatsNewSheetVisible)
         .onChange(of: model.receiver.pairingSuccessCount) { count in
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             UIAccessibility.post(notification: .announcement,
@@ -852,19 +1331,41 @@ struct ReceiverScreen: View {
                 .padding(.horizontal, 16)
         }
         .overlay(alignment: .top) {
-            if let on = model.workspace.privacyShieldNotice {
-                Label(on ? "Privacy Shield is on: the Mac's screen is covered" : "Privacy Shield is off: the Mac's screen shows this session",
-                      systemImage: on ? "eye.slash.fill" : "eye")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 52)
-                    .transition(slideTransition(from: .top))
-                    .accessibilityAddTraits(.isStaticText)
+            if let on = model.workspace.privacyShieldNotice, !privacyNoticeDismissed {
+                let dismissNotice = { withAnimation(.easeOut(duration: 0.2)) { privacyNoticeDismissed = true } }
+                HStack(spacing: 8) {
+                    Label(on ? "Privacy Shield is on: the Mac's screen is covered" : "Privacy Shield is off: the Mac's screen shows this session",
+                          systemImage: on ? "eye.slash.fill" : "eye")
+                        .font(.footnote.weight(.semibold))
+                    BannerCloseButton(onDismiss: dismissNotice)
+                }
+                .padding(.leading, 14).padding(.trailing, 4)
+                .background(.regularMaterial, in: Capsule())
+                .dismissibleSessionNotice(onDismiss: dismissNotice)
+                .padding(.top, 52).padding(.horizontal, 16)
+                .transition(slideTransition(from: .top))
             }
         }
+        .task(id: trackpadGuideContext) {
+            guard let inWindow = trackpadGuideContext else { model.receiver.stopTrackpadLayout(); return }
+            while !Task.isCancelled {
+                model.receiver.requestTrackpadLayout(inWindow: inWindow)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .onDisappear { model.receiver.stopTrackpadLayout() }
         .animation(.easeInOut(duration: 0.25), value: model.workspace.privacyShieldNotice)
-        .modifier(WorkspaceAppDropDialogs(model: model.workspace, onRequestControl: { requestInputFromPrompt() }))
+        .onChange(of: model.workspace.privacyShieldNotice) { _ in privacyNoticeDismissed = false }
+        .onChange(of: model.receiver.videoEnabled) { enabled in
+            if enabled { videoOffChoiceDismissed = false }
+        }
+        .task(id: showsVideoOffChoice && route == .receiver && !showSettings && !whatsNewOnScreen) {
+            guard showsVideoOffChoice, route == .receiver, !showSettings, !whatsNewOnScreen else { return }
+            try? await Task.sleep(for: .seconds(voiceOverEnabled ? 30 : 12))
+            guard !Task.isCancelled else { return }
+            dismissVideoOffChoice()
+        }
+        .modifier(WorkspaceAppDropDialogs(model: model.workspace, onRequestControl: { _ = requestInputFromPrompt() }))
         .modifier(WorkspaceDragGuard(model: model.workspace))
         // The Mac's screen is locked: nothing of it shows, over every mode and pane (SECURITY.md).
         .overlay {
@@ -872,15 +1373,18 @@ struct ReceiverScreen: View {
                 MacLockedCover(notice: MacLockedCoverPolicy.coverNotice(model.receiver.macLock),
                                macName: model.workspace.hostName,
                                lockFlow: model.lockScreenFlow,
+                               onSettings: { keyboardActive = false; showSettings = true },
+                               onBackToHome: coverHomeAvailable ? { leaveCoverForHome() } : nil,
                                onShowLockScreen: { model.showLockScreen() },
                                onHideLockScreen: { keyboardActive = false; model.hideLockScreen() },
+                               onCancelLockScreen: { keyboardActive = false; model.cancelLockScreen() },
                                onDisconnect: { model.receiver.disconnect() })
                     .transition(.opacity)
             }
         }
         // The Mac said its own lock screen is up here: the picture shows (fresh frames), plus this.
         .overlay(alignment: .top) {
-            if lockScreenShowing {
+            if lockScreenShowing, route != .sessionHome {
                 LockScreenBanner(keyboardAvailable: keyboardAvailable && inputReachesMac,
                                  onKeyboard: { if keyboardAvailable, inputReachesMac { keyboardActive.toggle() } },
                                  onHide: { keyboardActive = false; model.hideLockScreen() })
@@ -900,6 +1404,11 @@ struct ReceiverScreen: View {
                     .transition(slideTransition(from: .top))
             }
         }
+        // The Mac's displays are asleep: no stale picture, and one explicit way to wake it (#255).
+        .modifier(MacAsleepCoverOverlay(
+            receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,
+            onSettings: { keyboardActive = false; showSettings = true },
+            onBackToHome: coverHomeAvailable ? { leaveCoverForHome() } : nil))
         .onChange(of: model.receiver.displayModeConfirmationGeneration) { _ in
             haptics.play(.confirmation)
             if !model.workspace.windowMode, let mode = model.receiver.confirmedDisplayMode { lastDesktopMode = mode }
@@ -937,12 +1446,12 @@ struct ReceiverScreen: View {
         .animation(.easeInOut(duration: 0.2), value: model.lockScreenInputNotice)
         // Below the force floor → blocking gate. Setter is a no-op: the user
         // cannot dismiss it, only update.
-        .fullScreenCover(item: Binding(get: { requiredUpdate }, set: { _ in })) { update in
+        .fullScreenCover(item: Binding(get: { whatsNewSheetVisible ? nil : requiredUpdate }, set: { _ in })) { update in
             UpdateRequiredView(update: update)
         }
         // At/above the floor but behind the recommended version → soft nag.
         .alert("Update available",
-               isPresented: Binding(get: { recommendedUpdate != nil },
+               isPresented: Binding(get: { recommendedUpdate != nil && !whatsNewSheetVisible },
                                     set: { if !$0 { nagDismissed = true } })) {
             Button("Update") {
                 if let update = recommendedUpdate { UIApplication.shared.open(update.url) }
@@ -956,16 +1465,23 @@ struct ReceiverScreen: View {
         // the only place the choice can be made. "Use Extend" sends the
         // EXISTING `displayModeRequest`; the Mac remains authoritative for
         // the actual mode change.
-        .alert("Mirror isn't available",
-               isPresented: Binding(get: { model.receiver.mirrorUnavailable }, set: { _ in })) {
-            Button("Cancel", role: .cancel) {
-                model.receiver.declineMirrorUnavailableOffer()
-            }
+        .alert("Mirror isn't available yet",
+               isPresented: Binding(get: { model.receiver.mirrorUnavailable && !whatsNewOnScreen }, set: { _ in })) {
             Button("Use Extend") {
                 model.receiver.acceptMirrorUnavailableOffer()
             }
+            // Keeps the session: the Mac goes on watching for its display and
+            // starts Mirror by itself when one is back (#255).
+            Button("Wait", role: .cancel) {
+                model.receiver.waitForMirrorDisplay()
+            }
+            Button("Disconnect", role: .destructive) {
+                model.receiver.declineMirrorUnavailableOffer()
+            }
         } message: {
-            Text("This Mac has no active physical display while its lid is closed. Use Extend to create a virtual display instead?")
+            // Says only what the Mac reported: no usable display. It can be asleep,
+            // still waking or switched off, not only a closed lid (#255).
+            Text("The Mac hasn't reported a usable display. You can wait for it to become available or use Extend.")
         }
         // Distinct from the offer above: this fires when Mirror was
         // requested while ALREADY confirmed extending — the user is
@@ -973,15 +1489,31 @@ struct ReceiverScreen: View {
         // explain. Purely informational (one dismiss button, no wire
         // reply) — the Mac already stayed on Extend on its own.
         .alert("Mirror isn't available",
-               isPresented: Binding(get: { model.receiver.mirrorRejectedWhileExtending }, set: { _ in })) {
+               isPresented: Binding(get: { model.receiver.mirrorRejectedWhileExtending && !whatsNewOnScreen }, set: { _ in })) {
             Button("OK") { model.receiver.dismissMirrorRejection() }
         } message: {
             Text("Mirror requires an active physical display.")
+        }
+        // Asked once per mobile-data episode, never blocking: the stream
+        // keeps running whatever the answer, and the answer stays
+        // changeable in Settings ▸ Display ▸ Use Less Data.
+        .alert("This connection may use mobile data. Save data automatically?",
+               isPresented: Binding(get: { showDataSuggestion && !whatsNewOnScreen }, set: { showDataSuggestion = $0 })) {
+            Button("Yes") { ReceiverAdaptiveState.shared.recordSuggestion(answer: .saveData).save() }
+            Button("No", role: .cancel) { ReceiverAdaptiveState.shared.recordSuggestion(answer: .keepQuality).save() }
+        } message: {
+            Text("You can change this later in Settings ▸ Display ▸ Use Less Data.")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReceiverAdaptiveState.suggestionNotification)) { _ in
+            showDataSuggestion = true
         }
         .task { await versionGate.check() }
         // Merge the connected Mac's compatibility signal into the same gate.
         .onReceive(model.receiver.$peerSignal) { versionGate.applyPeer($0) }
         .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
+            // Not over the Rearrange Controls sheet, which keeps input from the Mac until it has gone,
+            // nor over What's New (a second sheet would wait behind it, or be dropped).
+            guard !controlStore.rearrangingControls, !whatsNewOnScreen else { return }
             haptics.play(.settings)
             showSettings = true
         }
@@ -990,6 +1522,7 @@ struct ReceiverScreen: View {
             switch phase {
             case .active:
                 model.sceneDidActivate()
+                ReceiverModel.publishEffectiveRefresh()
                 // Copied in another app meanwhile? (Reading may make iOS ask; see Settings ▸ Clipboard.)
                 model.workspace.clipboard.checkLocal(automatic: true)
             case .background:
@@ -1046,24 +1579,41 @@ struct ReceiverScreen: View {
                      + "displayState=\(model.receiver.displayState)")
             #endif
             if !allowed { keyboardActive = false }
+            if !allowed { model.workspace.clearTrackpadPeek() }
         }
         .onAppear {
             inputPrompt.setSessionLive(model.receiver.session.allowsLiveInput)
             // Actions the Mac carries out (Stage Manager, Lock Mac) follow its confirmed decision.
             model.workspace.controlState = { [weak controlStore] in controlStore?.sessionInputState ?? .off }
-            model.workspace.requestControl = { requestInputFromPrompt() }
+            model.workspace.requestControl = { _ = requestInputFromPrompt() }
+            model.workspace.requestControlForWindowShow = { requestInputFromPrompt() }
+            model.workspace.withdrawControlForWindowShow = { [weak receiver = model.receiver] in
+                receiver?.requestAllowInput(false)
+            }
+            model.workspace.autoPan = WorkspaceAutoPanWire(controlStore.preferences.autoPan)
         }
+        .onChange(of: controlStore.preferences.autoPan) { model.workspace.autoPan = WorkspaceAutoPanWire($0) }
         .onChange(of: model.receiver.session.allowsLiveInput) { live in
             withAnimation { inputPrompt.setSessionLive(live) }
         }
         .onChange(of: controlStore.sessionInputState) { state in
             withAnimation { inputPrompt.inputStateChanged(state, now: uptime) }
         }
+        // A live session that settles view only offers Request Control once, without waiting
+        // for a blocked touch (#255). The pause lets an Always Allow grant arrive first.
+        .task(id: viewOnlyOfferPending) {
+            guard viewOnlyOfferPending else { return }
+            try? await Task.sleep(nanoseconds: UInt64(ReceiverInputPrompt.viewOnlyOfferDelay * 1_000_000_000))
+            guard !Task.isCancelled, viewOnlyOfferPending else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                _ = inputPrompt.offerForViewOnlySession(userTurnedOff: controlStore.userTurnedOffInput)
+            }
+        }
         // Fades the prompt once its time is up; each new attempt moves the
-        // deadline and restarts this.
+        // deadline and restarts this. An offer that waits for an answer has no deadline.
         .task(id: inputPrompt.visibleUntil) {
             let delay = inputPrompt.visibleUntil - uptime
-            guard inputPrompt.kind != nil else { return }
+            guard inputPrompt.kind != nil, delay.isFinite else { return }
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64((delay + 0.05) * 1_000_000_000)) }
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.35)) { inputPrompt.tick(now: uptime) }
@@ -1071,6 +1621,11 @@ struct ReceiverScreen: View {
         .onChange(of: controlStore.preferences.allowLocalViewNavigation) { allowed in
             if !allowed { controlStore.setMoveViewActive(false) }
         }
+        // Window view and Move View are exclusive: Move View's zoom would pull the pane chrome off the picture (#92).
+        .onChange(of: model.workspace.windowMode) { active in
+            controlStore.setWindowViewActive(active)
+        }
+        .onAppear { controlStore.setWindowViewActive(model.workspace.windowMode) }
         #if DEBUG
         .onAppear {
             Log.info("inputTrace: ReceiverScreen onAppear allowInput=\(controlStore.preferences.allowInput) "
@@ -1125,9 +1680,19 @@ struct ReceiverScreen: View {
             // always wins over whatever this receiver had stored, so there
             // is exactly one source of truth once connected. See
             // `ReceiverControlStore.applySessionInputState`.
-            model.receiver.onAllowInputStateChange = { state in
+            model.receiver.onAllowInputStateChange = { [weak workspace = model.workspace] state in
                 controlStore.applySessionInputState(state)
+                workspace?.windowShowControlChanged(state)
+                if state != .allowed { workspace?.clearTrackpadPeek() }
             }
+            #if DEBUG
+            if Self.chromeFixtureEnabled {
+                // The inner geometry can prepare the simulated session before this
+                // callback is installed. Publish its grant again once it can be observed.
+                model.receiver.applyAllowInputStateChangeUpdate(.allowed)
+                return
+            }
+            #endif
             // Control is the Mac's decision for one session: never restored from a previous
             // launch (the stored preference said Allowed while the Mac would drop the input).
             controlStore.applySessionInputState(.off)
@@ -1142,10 +1707,31 @@ struct ReceiverScreen: View {
             if !hasConnectedBefore && !onboardingDismissed {
                 showOnboarding = true
             }
+            // Decided at launch, before anything marked this device as used (`WhatsNewLaunch`).
+            whatsNewPending = WhatsNewLaunch.pending
+            presentWhatsNewSoon()
+        }
+        .onChange(of: route) { _ in presentWhatsNewSoon() }
+        .onChange(of: showSettings) { _ in presentWhatsNewSoon() }
+        .onChange(of: showOnboarding) { _ in presentWhatsNewSoon() }
+        .onChange(of: sessionPromptWaiting) { _ in presentWhatsNewSoon() }
+        .onChange(of: whatsNewMustYield) { mustYield in
+            if WhatsNewPresentation.mustStepAside(attentionNeeded: mustYield), showWhatsNew {
+                // Never in front of a pairing, an invitation or an update: unread, it comes back
+                // on Home with no session (or at the next launch).
+                whatsNewInterrupted = true
+                whatsNewMayCoverSession = false
+                showWhatsNew = false
+            } else {
+                presentWhatsNewSoon()
+            }
         }
         // Nor kept after the session ends: the next Mac says for itself.
         .onChange(of: model.receiver.connected) { connected in
-            if !connected { controlStore.applySessionInputState(.off) }
+            if !connected {
+                controlStore.applySessionInputState(.off)
+                videoOffChoiceDismissed = false
+            }
         }
         .onChange(of: controlStore.preferences) { preferences in
             model.receiver.setReceiverUIPreferencesForHello(
@@ -1155,6 +1741,180 @@ struct ReceiverScreen: View {
         }
     }
 }
+
+#if DEBUG
+extension ReceiverScreen {
+    fileprivate static let chromeFixtureEnabled =
+        ProcessInfo.processInfo.environment["MEOW_UITEST_RECEIVER_CHROME"] == "1"
+    private static let chromeFixtureTracesPointerButtons = chromeFixtureEnabled
+        && ProcessInfo.processInfo.environment["MEOW_UITEST_POINTER_BUTTONS"] == "1"
+    fileprivate static let chromeFixtureRoomy = chromeFixtureEnabled
+        && ProcessInfo.processInfo.environment["MEOW_UITEST_RECEIVER_ROOMY"] == "1"
+    fileprivate static let chromeFixtureLandscapeSide: LandscapeTraySide? = chromeFixtureEnabled
+        ? ProcessInfo.processInfo.environment["MEOW_UITEST_RECEIVER_LANDSCAPE"].flatMap(LandscapeTraySide.init(rawValue:))
+        : nil
+    private static let chromeFixtureWindow = CatalogWindowItem(
+        id: 310, generation: 1, bundleID: "com.google.Chrome", app: "Google Chrome",
+        title: "Google Chrome", width: 1120, height: 690, minimized: false, active: true)
+    private static let chromeFixtureDefaults = {
+        let suite = "uitest.receiverChrome"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }()
+
+    private func updateChromeFixtureViewport(_ size: CGSize) {
+        guard size.width >= 1, size.height >= 1 else { return }
+        if !model.receiver.session.allowsLiveInput {
+            prepareChromeFixture(viewport: size)
+        } else if model.receiver.videoEnabled {
+            setChromeFixtureVideo(true, viewport: size)
+        }
+    }
+
+    /// Feed the real receiver and workspace UI a session without opening a listener.
+    private func prepareChromeFixture(viewport: CGSize) {
+        let workspace = model.workspace
+        let receiver = model.receiver
+        let features: Set<String> = [WindowWorkspaceWire.welcomeFeature, WindowWorkspaceWire.floatFeature,
+                                     WorkspaceTrackpadWire.feature, WireMessage.scrollAtCursor,
+                                     AppMenuWire.welcomeFeature]
+        workspace.menus.send = { [weak menus = workspace.menus] request in
+            guard request["type"] as? String == WireMessage.menuRequest,
+                  let path = request["path"] as? [Int] else { return false }
+            let items = path.isEmpty ? [AppMenuEntry(index: 1, title: "File"), AppMenuEntry(index: 2, title: "Edit")]
+                : [AppMenuEntry(index: 1, title: "New Window")]
+            let reply = AppMenuReply(tile: request["tile"] as? String, path: path, app: "Google Chrome",
+                                    items: items, ok: true, error: nil, req: request["req"] as? Int)
+            Task { @MainActor in menus?.apply(reply) }
+            return true
+        }
+        workspace.apply(.connected(peerID: "uitest-chrome-mac"))
+        workspace.apply(.features(features))
+        workspace.apply(.catalog(WorkspaceCatalogMessage(host: nil, windows: [Self.chromeFixtureWindow], apps: [], installed: [],
+                                                         unavailable: false, displays: UITestOverviewFixture.displays)))
+        workspace.apply(.mode(window: true))
+        workspace.choose(workspace.displayWindow(UITestOverviewFixture.displays[0]), asNewTile: false)
+        if let desktop = workspace.layout.orderedTileIDs.first { publishChromeFixtureFocus(desktop) }
+        receiver.noteWorkspaceEvent(.features(features))
+        receiver.noteWorkspaceEvent(.mode(window: true))
+        receiver.applyMacProtocolVersionUpdate(WireProtocol.version)
+        receiver.applyAllowInputStateChangeUpdate(.allowed)
+        if Self.chromeFixtureTracesPointerButtons {
+            receiver.onFixturePointerButton = { button in
+                DispatchQueue.main.async { chromeFixturePointerButtons.append(button) }
+            }
+        }
+        setChromeFixtureVideo(true, viewport: viewport)
+        var session = ReceiverSessionState()
+        _ = session.connectionEstablished()
+        receiver.applyUISessionSnapshot(session)
+        receiver.applyConnectedUIMirrorFields(true)
+        controlStore.update {
+            $0.autoHideEnabled = false
+            $0.arrowKeysEnabled = true
+            $0.naturalTouchHintShown = true
+            $0.edgeScrolling = .off
+            if Self.chromeFixtureTracesPointerButtons {
+                $0.inputMode = .direct
+                $0.touchStyle = .natural
+            }
+            if Self.chromeFixtureRoomy {
+                $0.padControlLayout = .strip
+                $0.padMainEdge = .trailing
+                $0.padFunctionEdge = .trailing
+            }
+        }
+    }
+
+    // The Mac's Window stream is composed to the receiver viewport. A fixed
+    // desktop aspect ratio would letterbox the workspace and its Trackpad tab.
+    private func setChromeFixtureVideo(_ enabled: Bool, viewport: CGSize) {
+        model.receiver.applyVideoStateUpdate(width: enabled ? Int(viewport.width.rounded()) : nil,
+                                             height: enabled ? Int(viewport.height.rounded()) : nil,
+                                             enabled: enabled)
+    }
+
+    private func chromeFixtureMenu(viewport: CGSize) -> some View {
+        let workspace = model.workspace
+        return VStack {
+            Menu {
+                Menu("Panes") {
+                    Button("Add Trackpad Tab") { workspace.addTrackpadTab() }
+                    Button("Show Trackpad Tab") { selectChromeFixtureTab(trackpad: true) }
+                    Button("Show Full Desktop") { selectChromeFixtureTab(trackpad: false) }
+                    Button("Add Google Chrome Pane") {
+                        workspace.choose(Self.chromeFixtureWindow, asNewTile: true)
+                        if let tile = workspace.layout.orderedTileIDs.first(where: {
+                            workspace.layout.tiles[$0]?.source?.windowID == Self.chromeFixtureWindow.id
+                        }) {
+                            publishChromeFixtureFocus(tile)
+                        }
+                    }
+                    Button("Float Display Pane") {
+                        if let pane = workspace.layout.orderedTileIDs.last { workspace.floatPane(pane) }
+                    }
+                }
+                Menu("Controls") {
+                    Button("Set Rail Left") { setChromeFixtureRail(.left) }
+                    Button("Set Rail Right") { setChromeFixtureRail(.right) }
+                    Button("Toggle Controls") { controlStore.update { $0.trayCollapsed.toggle() } }
+                    Button("Enable Auto-hide") { controlStore.update { $0.autoHideEnabled = true } }
+                    if Self.chromeFixtureTracesPointerButtons {
+                        Button("Revoke Control") { model.receiver.applyAllowInputStateChangeUpdate(.off) }
+                    }
+                }
+                Button("Toggle Video") {
+                    let enabled = !model.receiver.videoEnabled
+                    videoOffChoiceDismissed = !enabled
+                    setChromeFixtureVideo(enabled, viewport: viewport)
+                }
+            } label: {
+                Image(systemName: "testtube.2")
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .accessibilityLabel("Receiver QA")
+            }
+            .accessibilityIdentifier("receiverChromeFixtureMenu")
+            if Self.chromeFixtureTracesPointerButtons {
+                Text("Pointer button events")
+                    .accessibilityIdentifier("receiverChromeFixturePointerButtons")
+                    .accessibilityValue(chromeFixturePointerButtons.joined(separator: ";"))
+                    .allowsHitTesting(false)
+            }
+            // What decides the tray's Auto-hide, for UI-test logs (Xcode Cloud keeps no screenshots).
+            Text("Auto-hide state")
+                .font(.system(size: 4))
+                .accessibilityIdentifier("receiverChromeFixtureAutoHide")
+                .accessibilityValue(controlStore.autoHideDebugState)
+                .allowsHitTesting(false)
+            Spacer()
+        }
+        .padding(.top, 68)
+    }
+
+    private func selectChromeFixtureTab(trackpad: Bool) {
+        let workspace = model.workspace
+        guard let tile = workspace.layout.tiles.values.first(where: { $0.tabs.contains(where: \.isTrackpad) }),
+              let index = tile.tabs.firstIndex(where: { $0.isTrackpad == trackpad }) else { return }
+        workspace.switchTab(tile.id, to: index)
+        publishChromeFixtureFocus(tile.id)
+    }
+
+    private func publishChromeFixtureFocus(_ tile: String) {
+        model.workspace.apply(.state(WorkspaceStateMessage(host: nil, tiles: [], active: tile,
+                                                          hostFocus: .deliver, rejected: [:])))
+    }
+
+    private func setChromeFixtureRail(_ side: VerticalScrollEdge) {
+        controlStore.update {
+            $0.edgeScrolling = .manual
+            $0.verticalScrollEdge = side
+            $0.horizontalEdgeScrolling = true
+        }
+    }
+}
+#endif
 
 /// UIKit remains authoritative for physical window safe-area insets even
 /// while the streaming SwiftUI tree deliberately renders edge-to-edge.
@@ -1276,6 +2036,14 @@ extension ControlReservedRegion {
     /// positioned in). iOS 27.1 introduced them; earlier systems report none,
     /// which leaves the safe-area/notch fallback as the only input.
     static func active(in proxy: GeometryProxy) -> [ControlReservedRegion] {
+        #if DEBUG
+        // UI-test seam: a synthetic fold while `MEOW_UITEST_FOLD` is set (iOS/UITestFoldSeam.swift).
+        if let fold = UITestFoldSeam.region(in: proxy) { return system(in: proxy) + [fold] }
+        #endif
+        return system(in: proxy)
+    }
+
+    private static func system(in proxy: GeometryProxy) -> [ControlReservedRegion] {
         // `#available` alone cannot keep older SDKs building: the compiler
         // must still resolve `reservedRegions`, which first ships in the
         // iOS 27.1 SDK. The compiler version cannot tell that SDK apart
@@ -1468,7 +2236,27 @@ struct KeptSessionHome {
     let macName: String
     /// The session's interruption, if any, titles the card instead.
     let interruption: ReceiverSessionInterruption?
+    /// Its clipboard sharing, for the card's note (`KeptSessionClipboardNote`).
+    let clipboard: ClipboardModel
     let onResume: () -> Void
+}
+
+/// One line under the kept-session card's title while copies still go to the Mac on their own.
+private struct KeptSessionClipboardNoteView: View {
+    @ObservedObject var clipboard: ClipboardModel
+    let macName: String
+
+    var body: some View {
+        if let text = KeptSessionClipboardNote.text(keptSession: true, canSendToMac: clipboard.canSendToMac,
+                                                    autoSend: clipboard.autoSend, macName: macName) {
+            Label(text, systemImage: "doc.on.clipboard")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("keptSessionClipboardNote")
+        }
+    }
 }
 
 /// The home screen. Three things, top to bottom: who this is and one short
@@ -1524,6 +2312,8 @@ struct IdleView: View {
     var body: some View {
         GeometryReader { proxy in
             Group {
+                // Horizontal class alone on purpose (standard split-view
+                // behaviour); `ReceiverLayoutClass.isRoomy` is for the controls.
                 if horizontalSizeClass == .regular {
                     regularLayout(size: proxy.size)
                 } else if proxy.size.width > proxy.size.height {
@@ -1729,7 +2519,10 @@ struct IdleView: View {
             default: return String(localized: "Ready to connect")
             }
         case .connecting: return String(localized: "Connecting…")
-        case .connected: return String(localized: "Connected")
+        case .connected:
+            // Connected, but Mirror has no display yet and the user chose to wait (#255).
+            return receiver.awaitingMirrorDisplay
+                ? String(localized: "Waiting for the Mac's display…") : String(localized: "Connected")
         case .paused: return String(localized: "Paused")
         case .reconnecting: return String(localized: "Reconnecting…")
         case .reconnectFailed: return String(localized: "Connection lost")
@@ -2175,6 +2968,7 @@ struct IdleView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
             }
+            KeptSessionClipboardNoteView(clipboard: kept.clipboard, macName: kept.macName)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { keptSessionButtons(kept) }
                 VStack(spacing: 8) { keptSessionButtons(kept) }
@@ -2442,9 +3236,17 @@ enum iOSDecodeCeiling {
 
 @MainActor
 final class ReceiverModel: ObservableObject {
+    /// The screen's current effective refresh (Low Power Mode holds
+    /// ProMotion at 60), for hello's `effHz` (#123).
+    static func publishEffectiveRefresh() {
+        ReceiverAdaptiveState.shared.setEffectiveRefresh(ReceiverEffectiveRefresh.resolve(
+            maximumFramesPerSecond: ActiveScene.screen.maximumFramesPerSecond,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled))
+    }
+
     let receiver: StreamReceiver
     /// Window mode: this device's arrangement of Mac windows (PROTOCOL.md 6.10).
-    let workspace = WorkspaceModel()
+    let workspace: WorkspaceModel
     let wakeConnect: WakeConnectCoordinator
     let pictureInPicture: ReceiverPictureInPictureController
     /// Turns this window's size into the panel the Mac's Extend display takes (iPhone Duo,
@@ -2461,8 +3263,15 @@ final class ReceiverModel: ObservableObject {
     // Lives here, not in the view or the receiver, so it outlives the receiver rebuild a mode
     // switch to Full Desktop causes. The Mac decides everything; this only asks and shows.
     @Published private(set) var lockScreenFlow = LockScreenFlow() {
-        didSet { syncLockScreenInputTag() }
+        didSet {
+            syncLockScreenInputTag()
+            scheduleLockScreenTimeoutCheck()
+        }
     }
+    /// While a step waits, the flow's clock is checked once a second, so its timeout runs out even
+    /// when the Mac never answers (#255: no lock state after the switch to Full Desktop left
+    /// "Switching to Full Desktop…" up until the app was closed). Nothing runs while nothing waits.
+    private var lockScreenTimeoutCheck: DispatchWorkItem?
     /// The flow switched from Extend (not Window view) to Mirror: the unlock goes back to Extend.
     private var lockScreenReturnsToExtend = false
     /// Going back to Extend waits for video (the receiver can't ask for Extend while the locked
@@ -2483,6 +3292,31 @@ final class ReceiverModel: ObservableObject {
 
     func hideLockScreen() {
         perform(lockScreenFlow.hide(now: Date()))
+    }
+
+    /// Cancel on the locked cover while a step waits.
+    func cancelLockScreen() {
+        Log.info("lockScreen: cancelled while waiting phase=\(lockScreenFlow.phase)")
+        perform(lockScreenFlow.cancel(now: Date()))
+    }
+
+    private func scheduleLockScreenTimeoutCheck() {
+        guard lockScreenFlow.isWaiting else {
+            lockScreenTimeoutCheck?.cancel()
+            lockScreenTimeoutCheck = nil
+            return
+        }
+        guard lockScreenTimeoutCheck == nil else { return }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lockScreenTimeoutCheck = nil
+            let waiting = self.lockScreenFlow.phase
+            let action = self.lockScreenFlow.tick(now: Date(), connected: self.receiver.connected)
+            if !self.lockScreenFlow.isWaiting { Log.info("lockScreen: timed out waiting phase=\(waiting)") }
+            self.perform(action)
+        }
+        lockScreenTimeoutCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: check)
     }
 
     private func lockScreenInputsChanged() {
@@ -2549,7 +3383,8 @@ final class ReceiverModel: ObservableObject {
         }
     }
 
-    init() {
+    init(workspace: WorkspaceModel = WorkspaceModel()) {
+        self.workspace = workspace
         // maximumFramesPerSecond reports this specific screen's real
         // hardware ceiling (60 on a standard panel, up to 120 on ProMotion)
         // — never assume every iPhone is 120Hz (high-refresh milestone).
@@ -2559,8 +3394,19 @@ final class ReceiverModel: ObservableObject {
                                   maxEncodeWide: iOSDecodeCeiling.maxEncodeWide,
                                   maxEncodeHigh: iOSDecodeCeiling.maxEncodeHigh,
                                   maxFPS: ActiveScene.screen.maximumFramesPerSecond)
+        // Adaptive streaming (#123): "Use less data" and this screen's
+        // effective refresh ride on hello; Low Power Mode changes re-send it.
+        ReceiverAdaptiveState.shared.setSettings(UseLessDataSettings.load(), suggestionsEnabled: true)
+        Self.publishEffectiveRefresh()
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil,
+                                               queue: .main) { _ in
+            Task { @MainActor in ReceiverModel.publishEffectiveRefresh() }
+        }
         wakeConnect = WakeConnectCoordinator(receiver: receiver)
         pictureInPicture = ReceiverPictureInPictureController(displayLayer: receiver.displayLayer)
+        // A one-tap step due while the app resigns active stops at once, before SwiftUI's
+        // scenePhase closes the input surface (`StreamReceiver.applicationIsActive`).
+        receiver.applicationIsActive = { UIApplication.shared.applicationState == .active }
         // Announce the native panel size to the Mac.
         let native = ActiveScene.screen.nativeBounds.size   // portrait pixels
         receiver.setNativePanel(long: Int(max(native.width, native.height)),
@@ -2587,8 +3433,10 @@ final class ReceiverModel: ObservableObject {
         }
         workspace.send = { [weak receiver] message in receiver?.sendWorkspace(message) ?? false }
         workspace.clipboard.platform = IOSClipboardPlatform.shared
-        workspace.requestWindowMode = { [weak receiver] in _ = receiver?.requestWindowMode() }
+        workspace.requestWindowMode = { [weak receiver] in receiver?.requestWindowMode() ?? false }
+        workspace.requestDisplayMode = { [weak receiver] mode in receiver?.requestDisplayMode(mode) ?? false }
         workspace.inputAllowed = { [weak receiver] in receiver?.session.allowsLiveInput ?? false }
+        workspace.trackpadPeekAllowed = { [weak receiver] in receiver?.canBrowseTrackpadStagePeek ?? false }
         workspace.mirroring = { [weak receiver] in receiver?.confirmedDisplayMode == .mirror }
         workspace.extending = { [weak receiver] in receiver?.confirmedDisplayMode == .extend }
         workspace.mirrorChoice = { [weak receiver] in
@@ -2767,8 +3615,10 @@ final class ReceiverModel: ObservableObject {
 
     /// Home in front, the session kept behind it: the Mac keeps its display
     /// and keeps encoding, this device stops showing, playing and sending.
-    func showHomeKeepingSession() {
-        let surfaceRetained = receiver.session.retainsReceiverSurface && receiver.videoSize != .zero
+    func showHomeKeepingSession(fromCover: Bool = false) {
+        let surfaceRetained = SessionCoverPolicy.surfaceRetainedForHome(
+            retainsSurface: receiver.session.retainsReceiverSurface, hasPicture: receiver.videoSize != .zero,
+            fromCover: fromCover)
         var next = presentation
         guard next.showHome(surfaceRetained: surfaceRetained, macPeerID: receiver.connectedMacPeerID) else { return }
         // Nothing stays pressed on the Mac while nobody can see it.
@@ -2891,15 +3741,17 @@ struct VideoLayerView: UIViewRepresentable {
     /// Mac-confirmed capture/encode/transmit state. The UIKit host stays live
     /// while this is false because it is also the mapped input surface.
     let videoEnabled: Bool
-    let showSurfaceGrid: Bool
+    /// An arrow at the picture's edge pointing at a Mac pointer that is out of view.
+    let showCursorLocator: Bool
+    /// Window mode with the controls auto-hidden: the drawn pointer fades once it rests too.
+    var cursorFadesWhenResting = false
+    /// Auto-Pan for this mode's zoomed picture (Mirror or Extend; Window mode panes follow on the Mac).
+    var autoPansCursor = false
+    let keepPointerOnReceiverDisplay: Bool
     let pinchTarget: ReceiverGestureTarget
     let rotateTarget: ReceiverGestureTarget
     let snapRotation: Bool
     let appGestureCommands: AppGestureCommands
-    let safeInsets: ControlSafeInsets
-    let occupiedControlFrames: [CGRect]
-    /// Active fold/division frames — see `VideoOffSurfaceGeometry.usablePiece`.
-    let reservedDivisions: [CGRect]
     let onRotationSnap: () -> Void
     /// Whether Smart Touch hold feedback plays — see `SmartTouchHapticPolicy`.
     let smartTouchHapticsEnabled: Bool
@@ -2910,6 +3762,7 @@ struct VideoLayerView: UIViewRepresentable {
     /// reveal from any receiver-surface interaction, not only a tray touch.
     let onActivityBegan: () -> Void
     let onActivityEnded: () -> Void
+    var onEdgeScrollBegan: (() -> Void)?
     /// Prefer MeowDisplay Gestures — see `ReceiverEditingInteractionPolicy`.
     var preferMeowDisplayGestures = true
     /// Move View: the surface navigates the local viewport instead of
@@ -2929,8 +3782,24 @@ struct VideoLayerView: UIViewRepresentable {
     var workspaceZoomPreview: (() -> WorkspaceLiveZoom?)?
     /// Window mode: a two-finger double-tap resets the pane at this point (normalized to the picture).
     var onWorkspaceViewReset: ((CGPoint) -> Void)?
+    /// Window mode: what the pane at this point (normalized to the picture) shows, for the pointer
+    /// model of a touch starting there (an Overview pane is always a trackpad).
+    var workspacePaneKind: ((CGPoint) -> WorkspaceSource.Kind?)?
+    /// Window mode: Auto-Pan for a finger or mouse held at a pane's edge — the pane under a point
+    /// that may scroll (normalized rect), and the step that scrolls it. See `VideoView.noteEdgePan`.
+    var workspaceEdgePanPane: ((CGPoint) -> (id: String, rect: CGRect)?)?
+    var onWorkspaceEdgePan: ((String, Bool, Bool, CGPoint, CGVector) -> WorkspaceEdgeScrollResult)?
+    /// Window mode: the focused pane is an Overview pane (the Mac's cursor is drawn there, larger).
+    var workspaceOverviewFocused: (() -> Bool)?
+    var workspaceTrackpadSelected = false
     var invertVerticalScroll = true
     var invertHorizontalScroll = true
+    var scrollRailFrames: [ScrollStripEdge: CGRect] = [:]
+    fileprivate var foregroundScrollRails: EdgeScrollRailLayer?
+    var touchDivisions: [CGRect] = []
+    var edgeScrollSensitivity = EdgeScrollSensitivity.defaultValue
+    var scrollMomentumEnabled = true
+    var scrollFeedback: TrackpadScrollFeedback?
     /// See `VideoView.onBlockedInputAttempt`.
     var onBlockedInputAttempt: @MainActor () -> Void = {}
     /// Window mode: three fingers held still open the window overview.
@@ -2942,7 +3811,7 @@ struct VideoLayerView: UIViewRepresentable {
     var onBackToHome: (() -> Void)?
 
     func makeUIView(context: Context) -> VideoView {
-        let view = VideoView()
+        let view = VideoView(foregroundScrollRails: foregroundScrollRails)
         view.backgroundColor = .black
         view.isMultipleTouchEnabled = true
         view.receiver = receiver
@@ -2963,9 +3832,19 @@ struct VideoLayerView: UIViewRepresentable {
         view.workspaceTouch = onWorkspaceTouch
         view.workspaceZoomPreview = workspaceZoomPreview
         view.workspaceViewReset = onWorkspaceViewReset
-        view.setVideoEnabled(videoEnabled, showGrid: showSurfaceGrid)
-        view.setSurfaceContext(safeInsets: safeInsets, occupiedControlFrames: occupiedControlFrames,
-                               reservedDivisions: reservedDivisions)
+        view.workspacePaneKind = workspacePaneKind
+        view.workspaceEdgePanPane = workspaceEdgePanPane
+        view.workspaceEdgePan = onWorkspaceEdgePan
+        view.workspaceOverviewFocused = workspaceOverviewFocused
+        view.setWorkspaceTrackpadSelected(workspaceTrackpadSelected)
+        view.setVideoEnabled(videoEnabled)
+        view.setCursorLocatorEnabled(showCursorLocator)
+        view.setCursorFadesWhenResting(cursorFadesWhenResting)
+        view.setAutoPanEnabled(autoPansCursor)
+        view.keepPointerOnReceiverDisplay = keepPointerOnReceiverDisplay
+        view.setScrollRailFrames(scrollRailFrames)
+        view.touchDivisions = touchDivisions
+        view.setScrollOptions(momentum: scrollMomentumEnabled, sensitivity: edgeScrollSensitivity, feedback: scrollFeedback)
         view.setGesturePreferences(pinchTarget: pinchTarget, rotateTarget: rotateTarget,
                                    snapRotation: snapRotation, appGestureCommands: appGestureCommands,
                                    onRotationSnap: onRotationSnap)
@@ -2973,6 +3852,7 @@ struct VideoLayerView: UIViewRepresentable {
         view.onKeyboardPictureRectChange = onKeyboardPictureRectChange
         view.onActivityBegan = onActivityBegan
         view.onActivityEnded = onActivityEnded
+        view.onEdgeScrollBegan = onEdgeScrollBegan
         view.smartTouchHaptics.isEnabled = smartTouchHapticsEnabled
         view.preferMeowDisplayGestures = preferMeowDisplayGestures
         view.onBlockedInputAttempt = onBlockedInputAttempt
@@ -2991,11 +3871,11 @@ struct VideoLayerView: UIViewRepresentable {
             Log.info("metal renderer active")
             view.metalRenderer = renderer
             view.installVideoLayer(renderer.metalLayer)
-            receiver.onDecodedFrame = { [weak renderer] pixelBuffer, captureMs in
-                renderer?.render(pixelBuffer, captureMs: captureMs)
+            renderer.onPresented = { [weak receiver] presentedTime, generation, captureMs in
+                receiver?.recordPresented(presentedTime: presentedTime, generation: generation, captureMs: captureMs)
             }
-            renderer.onPresented = { [weak receiver] presentedTime, captureMs in
-                receiver?.recordPresented(presentedTime: presentedTime, captureMs: captureMs)
+            receiver.onDecodedFrame = { [weak renderer] pixelBuffer, generation, captureMs in
+                renderer?.render(pixelBuffer, generation: generation, captureMs: captureMs)
             }
         } else {
             receiver.onDecodedFrame = nil   // route frames back to AVSBDL
@@ -3005,6 +3885,7 @@ struct VideoLayerView: UIViewRepresentable {
         view.inputEngine.normalize = { [weak view] point in view?.normalized(point) }
         view.inputEngine.onPencil = { [weak receiver, weak view] phase, x, y, pressure, azimuth, altitude in
             guard view?.remoteInputAllowed == true else { return }
+            view?.endAutoPanEligibility()   // Pencil points where it is: nothing to follow
             // M4 typing-focus anchor: a real pencil touch-down counts as a
             // meaningful primary interaction; hover does not (PRODUCT RULE).
             if phase == "down" { view?.noteAnchorFromNormalized(x: x, y: y) }
@@ -3014,6 +3895,7 @@ struct VideoLayerView: UIViewRepresentable {
         }
         view.inputEngine.onProximity = { [weak receiver, weak view] entering, x, y in
             guard view?.remoteInputAllowed == true else { return }
+            view?.endAutoPanEligibility()
             receiver?.sendProximity(entering: entering, x: x, y: y)
         }
         view.inputEngine.install(on: view)
@@ -3079,6 +3961,9 @@ struct VideoLayerView: UIViewRepresentable {
         receiver.onCursorPaneSize = { [weak view] size in
             view?.setCursorPaneSize(size)
         }
+        receiver.onCursorOffDisplay = { [weak view] point in
+            view?.setCursorOffDisplay(point)
+        }
         // The Mac's focused text caret steers Zoom While Typing while the
         // keyboard is open. Not replayed: a new view starts with the
         // keyboard closed, and the Mac sends the caret as it opens.
@@ -3092,6 +3977,7 @@ struct VideoLayerView: UIViewRepresentable {
             view.setCursorSprite(sprite.image, anchor: sprite.anchor, normSize: sprite.normSize)
         }
         view.setCursorPaneSize(receiver.cursorPaneSize)
+        view.setCursorOffDisplay(receiver.cursorOffDisplay)
         let state = receiver.cursorState
         view.moveCursor(x: state.x, y: state.y, visible: state.visible)
         return view
@@ -3108,13 +3994,23 @@ struct VideoLayerView: UIViewRepresentable {
         uiView.setTouchStyle(touchStyle)
         uiView.setAllowInput(allowInput)
         uiView.setLocalNavigationAllowed(allowLocalViewNavigation)
+        uiView.setVideoEnabled(videoEnabled)
         uiView.setWorkspacePinch(onWorkspacePinch)
         uiView.workspaceTouch = onWorkspaceTouch
         uiView.workspaceZoomPreview = workspaceZoomPreview
         uiView.workspaceViewReset = onWorkspaceViewReset
-        uiView.setVideoEnabled(videoEnabled, showGrid: showSurfaceGrid)
-        uiView.setSurfaceContext(safeInsets: safeInsets, occupiedControlFrames: occupiedControlFrames,
-                                 reservedDivisions: reservedDivisions)
+        uiView.workspacePaneKind = workspacePaneKind
+        uiView.workspaceEdgePanPane = workspaceEdgePanPane
+        uiView.workspaceEdgePan = onWorkspaceEdgePan
+        uiView.workspaceOverviewFocused = workspaceOverviewFocused
+        uiView.setWorkspaceTrackpadSelected(workspaceTrackpadSelected)
+        uiView.setCursorLocatorEnabled(showCursorLocator)
+        uiView.setCursorFadesWhenResting(cursorFadesWhenResting)
+        uiView.setAutoPanEnabled(autoPansCursor)
+        uiView.keepPointerOnReceiverDisplay = keepPointerOnReceiverDisplay
+        uiView.setScrollRailFrames(scrollRailFrames)
+        uiView.touchDivisions = touchDivisions
+        uiView.setScrollOptions(momentum: scrollMomentumEnabled, sensitivity: edgeScrollSensitivity, feedback: scrollFeedback)
         uiView.setGesturePreferences(pinchTarget: pinchTarget, rotateTarget: rotateTarget,
                                      snapRotation: snapRotation, appGestureCommands: appGestureCommands,
                                      onRotationSnap: onRotationSnap)
@@ -3122,6 +4018,7 @@ struct VideoLayerView: UIViewRepresentable {
         uiView.onKeyboardPictureRectChange = onKeyboardPictureRectChange
         uiView.onActivityBegan = onActivityBegan
         uiView.onActivityEnded = onActivityEnded
+        uiView.onEdgeScrollBegan = onEdgeScrollBegan
         uiView.smartTouchHaptics.isEnabled = smartTouchHapticsEnabled
         uiView.preferMeowDisplayGestures = preferMeowDisplayGestures
         uiView.onBlockedInputAttempt = onBlockedInputAttempt
@@ -3179,6 +4076,7 @@ struct VideoLayerView: UIViewRepresentable {
             let r = UILongPressGestureRecognizer(target: self, action: #selector(threeFingerHeld(_:)))
             r.numberOfTouchesRequired = 3
             r.minimumPressDuration = 0.5
+            r.delegate = self
             r.allowableMovement = 12
             // The held touches are cancelled, so they never become a Mac gesture.
             r.cancelsTouchesInView = true
@@ -3197,8 +4095,10 @@ struct VideoLayerView: UIViewRepresentable {
             r.allowedTouchTypes = []   // wheel and trackpad scrolls only, never touches
             return r
         }()
-        private var heldPointerButtons: [ObjectIdentifier: PointerButton] = [:]
+        private var heldPointerButtons: [ObjectIdentifier: (button: PointerButton, windowTrackpad: Bool)] = [:]
+        private var relativeHardwarePointerLocation: CGPoint?
         private var lastPointerScroll = CGPoint.zero
+        private var hardwareScrollOnTrackpad: Bool?
         let hardwareKeyboard = HardwareKeyboardForwarder()
 
         private func normalizedPicturePoint(_ p: CGPoint) -> CGPoint? {
@@ -3213,27 +4113,65 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         @objc private func pointerHovered(_ r: UIHoverGestureRecognizer) {
-            let n = (r.state == .ended || r.state == .cancelled) ? nil : normalizedPicturePoint(r.location(in: self))
+            let location = r.location(in: self)
+            if r.state == .ended || r.state == .cancelled { endEdgePan() }
+            let n = (r.state == .ended || r.state == .cancelled) ? nil : normalizedPicturePoint(location)
+            let windowTrackpad = n.map { workspacePaneKind?($0) == .trackpad } ?? false
+            if !videoEnabled || windowTrackpad {
+                onHardwarePointer?(n)
+                guard allowsInput, heldPointerButtons.isEmpty, r.state == .began || r.state == .changed else {
+                    relativeHardwarePointerLocation = nil
+                    return
+                }
+                moveRelativeHardwarePointer(to: location, windowTrackpad: windowTrackpad)
+                return
+            }
+            relativeHardwarePointerLocation = nil
             onHardwarePointer?(n)
-            guard allowsInput, let n else { return }
+            guard allowsInput, let n else { endEdgePan(); return }
+            endAutoPanEligibility()
             receiver?.sendPointerMove(x: n.x, y: n.y)
+            // Auto-Pan: a mouse or trackpad pointer held at the edge of a zoomed view.
+            noteEdgePan(location) { [weak self] in self?.aimPointer(at: $0) }
         }
 
         @objc private func pointerScrolled(_ r: UIPanGestureRecognizer) {
-            guard allowsInput, let video = receiver?.videoSize, let scale = pointsPerRemotePixel(video: video), scale > 0 else { return }
+            guard allowsInput else { hardwareScrollOnTrackpad = nil; return }
             if r.state == .began {
                 lastPointerScroll = .zero
-                if let n = normalizedPicturePoint(r.location(in: self)) { receiver?.sendPointerMove(x: n.x, y: n.y) }
+                let n = normalizedPicturePoint(r.location(in: self))
+                let windowTrackpad = videoEnabled && (n.map { workspacePaneKind?($0) == .trackpad } ?? false)
+                hardwareScrollOnTrackpad = windowTrackpad
+                if videoEnabled, let n, !windowTrackpad {
+                    endAutoPanEligibility()
+                    receiver?.sendPointerMove(x: n.x, y: n.y)
+                }
             }
+            defer {
+                if r.state == .ended || r.state == .cancelled || r.state == .failed { hardwareScrollOnTrackpad = nil }
+            }
+            guard let windowTrackpad = hardwareScrollOnTrackpad,
+                  let scale = windowTrackpad ? 1 : ordinaryRemoteScrollScale else { return }
             let t = r.translation(in: self)
             let d = CGPoint(x: t.x - lastPointerScroll.x, y: t.y - lastPointerScroll.y)
             lastPointerScroll = t
-            if d != .zero { sendRemoteScroll(dx: d.x / scale, dy: d.y / scale) }
+            if d != .zero { sendRemoteScroll(dx: d.x / scale, dy: d.y / scale, hardwareTrackpad: windowTrackpad) }
         }
 
-        /// Mouse/trackpad clicks (UIApplicationSupportsIndirectInputEvents): real
-        /// pointer presses at the pointer, right button from the button mask,
-        /// the platform's click count; a drag stays a drag. Never the touch pipeline.
+        private func moveRelativeHardwarePointer(to location: CGPoint, windowTrackpad: Bool) {
+            let previous = relativeHardwarePointerLocation
+            relativeHardwarePointerLocation = location
+            guard let previous, previous != location, let receiver else { return }
+            let dx = location.x - previous.x
+            let dy = location.y - previous.y
+            if receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion {
+                receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true, workspaceTrackpad: windowTrackpad)
+            } else if let scale = ordinaryRemoteScrollScale, !windowTrackpad {
+                receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale)
+            }
+        }
+
+        /// Native mouse/trackpad presses have their own route, latched at button down.
         private func handlePointerTouches(_ touches: Set<UITouch>, _ event: UIEvent?) {
             guard let receiver else { return }
             for t in touches {
@@ -3241,27 +4179,56 @@ struct VideoLayerView: UIViewRepresentable {
                 let location = t.location(in: self)
                 switch t.phase {
                 case .began:
-                    let n = normalizedPicturePoint(location)
-                    onHardwarePointer?(n)
-                    guard allowsInput, let n else { continue }
                     let button: PointerButton = event?.buttonMask.contains(.secondary) == true ? .right : .left
-                    receiver.sendPointerMove(x: n.x, y: n.y)
-                    receiver.sendPointerDown(button: button, clickCount: max(t.tapCount, 1))
-                    heldPointerButtons[key] = button
-                case .moved:
-                    guard heldPointerButtons[key] != nil, let n = currentTransform.remotePoint(forView: location) else { continue }
-                    receiver.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
-                default:
-                    if let button = heldPointerButtons.removeValue(forKey: key) {
-                        receiver.sendPointerUp(button: button, clickCount: max(t.tapCount, 1))
+                    let n = normalizedPicturePoint(location)
+                    let windowTrackpad = videoEnabled && (n.map { workspacePaneKind?($0) == .trackpad } ?? false)
+                    onActivityBegan?()
+                    if videoEnabled, !windowTrackpad {
+                        onHardwarePointer?(n)
+                        guard let n else { continue }
+                        guard allowsInput else {
+                            _ = workspaceTouch?(n)
+                            continue
+                        }
+                        endAutoPanEligibility()
+                        receiver.sendPointerMove(x: n.x, y: n.y)
+                        receiver.sendPointerDown(button: button, clickCount: max(t.tapCount, 1),
+                                                 workspacePoint: workspaceTouch == nil ? nil : n)
+                    } else {
+                        if let n, windowTrackpad { _ = workspaceTouch?(n) }
+                        guard allowsInput else { continue }
+                        relativeHardwarePointerLocation = location
+                        receiver.sendPointerDown(button: button, clickCount: max(t.tapCount, 1),
+                                                 trackpad: receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion,
+                                                 workspaceTrackpad: windowTrackpad)
                     }
+                    heldPointerButtons[key] = (button, windowTrackpad)
+                case .moved:
+                    guard allowsInput, let held = heldPointerButtons[key] else { continue }
+                    if !videoEnabled || held.windowTrackpad {
+                        moveRelativeHardwarePointer(to: location, windowTrackpad: held.windowTrackpad)
+                    } else if let n = currentTransform.remotePoint(forView: location) {
+                        endAutoPanEligibility()
+                        receiver.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
+                        // Auto-Pan: a mouse drag held at the edge of a zoomed view.
+                        noteEdgePan(location) { [weak self] in self?.aimPointer(at: $0) }
+                    }
+                default:
+                    endEdgePan()
+                    if let held = heldPointerButtons.removeValue(forKey: key) {
+                        relativeHardwarePointerLocation = nil
+                        receiver.sendPointerUp(button: held.button, clickCount: max(t.tapCount, 1))
+                    }
+                    onActivityEnded?()
                 }
             }
         }
 
         private func releaseHardwareInput() {
-            for button in heldPointerButtons.values { receiver?.sendPointerUp(button: button, clickCount: 1) }
+            for held in heldPointerButtons.values { receiver?.sendPointerUp(button: held.button, clickCount: 1) }
             heldPointerButtons.removeAll()
+            relativeHardwarePointerLocation = nil
+            hardwareScrollOnTrackpad = nil
             hardwareKeyboard.releaseAll()
         }
         var metalRenderer: MetalVideoRenderer?
@@ -3277,16 +4244,14 @@ struct VideoLayerView: UIViewRepresentable {
         // view's black background — no mirrored, blurred letterbox fill.
         private let videoContentView = UIView()
         private var videoLayer: CALayer?
-        private let surfaceLayer = CAShapeLayer()
-        private let surfaceGridLayer = CAShapeLayer()
+        private let scrollStrips = [ScrollStripEdge.left, .right, .top, .bottom].map { EdgeScrollStrip(edge: $0) }
+        private weak var scrollFeedback: TrackpadScrollFeedback?
+        private var scrollMomentumEnabled = true
+        private var edgeScrollSensitivity = EdgeScrollSensitivity.defaultValue
+        private var momentumEdge: ScrollStripEdge?
+        private var touchesBlockedByStrip: Set<ObjectIdentifier> = []
         private var videoEnabled = true
-        private var showSurfaceGrid = true
-        private var surfaceSafeInsets = ControlSafeInsets.zero
-        private var occupiedControlFrames: [CGRect] = []
-        private var reservedDivisions: [CGRect] = []
-        #if DEBUG
-        private var lastLoggedTrackpadRect: CGRect?
-        #endif
+        private var scrollRailFrames: [ScrollStripEdge: CGRect] = [:]
         private var surfaceAdmission = SurfaceTouchAdmission<ObjectIdentifier>()
         private var pinchTarget = ReceiverGestureTarget.viewport
         private var rotateTarget = ReceiverGestureTarget.viewport
@@ -3314,6 +4279,67 @@ struct VideoLayerView: UIViewRepresentable {
                              "bounds": NSNull(), "hidden": NSNull()]
             return layer
         }()
+        /// Off-screen locator (`OffscreenCursorLocator`): an arrow at the edge of the visible
+        /// picture pointing at the Mac pointer while it is out of view: on another display
+        /// (`cursorOffDisplay`, from hidden reports) or zoomed/panned off the visible picture.
+        /// It is not a pointer: a different shape from the Mac's sprite, never drawn together
+        /// with the sprite in view, and it never affects input.
+        private let locatorLayer: CAShapeLayer = {
+            let layer = CAShapeLayer()
+            let s = VideoView.locatorSize.width / 2
+            let path = CGMutablePath()   // points along +x, centred on the origin
+            path.move(to: CGPoint(x: s, y: 0))
+            path.addLine(to: CGPoint(x: -0.8 * s, y: -0.8 * s))
+            path.addLine(to: CGPoint(x: -0.35 * s, y: 0))
+            path.addLine(to: CGPoint(x: -0.8 * s, y: 0.8 * s))
+            path.closeSubpath()
+            layer.path = path
+            layer.fillColor = UIColor.white.cgColor
+            layer.strokeColor = UIColor.black.withAlphaComponent(0.85).cgColor
+            layer.lineWidth = 1.5
+            layer.lineJoin = .round
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.35
+            layer.shadowRadius = 2
+            layer.shadowOffset = .zero
+            layer.isHidden = true
+            layer.zPosition = 11
+            layer.actions = ["position": NSNull(), "transform": NSNull(), "hidden": NSNull()]
+            return layer
+        }()
+        static let locatorSize = CGSize(width: 24, height: 24)
+        /// Re-entry marker (`CursorLocatorTarget.resume`): a hollow ring where this receiver's
+        /// input takes over while the Mac pointer is on another display. A ring, not a sprite
+        /// or an arrow, so it reads as "your touch lands here" and not as the Mac pointer. The
+        /// dark ring under the white one keeps it visible on light and dark pictures; the
+        /// container carries the 60% opacity so the two rings fade together.
+        private let resumeMarkerLayer: CALayer = {
+            let size = VideoView.resumeMarkerSize
+            let container = CALayer()
+            container.bounds = CGRect(origin: .zero, size: size)
+            let path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: size.width, height: size.height)
+                                .insetBy(dx: 2, dy: 2), transform: nil)
+            for (color, width) in [(UIColor.black.withAlphaComponent(0.85), CGFloat(4)), (UIColor.white, CGFloat(2))] {
+                let ring = CAShapeLayer()
+                ring.frame = container.bounds
+                ring.path = path
+                ring.fillColor = nil
+                ring.strokeColor = color.cgColor
+                ring.lineWidth = width
+                container.addSublayer(ring)
+            }
+            container.allowsGroupOpacity = true
+            container.opacity = 0.6
+            container.isHidden = true
+            container.zPosition = 11
+            container.actions = ["position": NSNull(), "hidden": NSNull()]
+            return container
+        }()
+        /// The ring is 14 pt across; the extra 4 pt holds the outline's outer half.
+        static let resumeMarkerSize = CGSize(width: 18, height: 18)
+        private var cursorOffDisplay: CursorLocatorTarget?
+        private var cursorLocatorEnabled = false
+        var keepPointerOnReceiverDisplay = false
         private var cursorNormSize = CGSize.zero
         /// Window mode: the sprite's size from the pane under it (nil: Mirror/Extend).
         private var cursorPaneSize: CursorPaneSize?
@@ -3321,6 +4347,12 @@ struct VideoLayerView: UIViewRepresentable {
         /// two consecutive reports while `cursorPacer` paces it (see `moveCursor`).
         private var cursorNorm = CGPoint(x: 0.5, y: 0.5)
         private var cursorVisible = false
+        /// See `setCursorFadesWhenResting`.
+        private var cursorFadesWhenResting = false
+        private var cursorLastMoved: CFTimeInterval = 0
+        private var cursorRestCheck: DispatchWorkItem?
+        /// How long the pointer stays after its last move while the controls are hidden.
+        private static let cursorRestDelay: CFTimeInterval = 1.5
         private var cursorPacer = CursorPresentationPacer()
         private var cursorLink: CADisplayLink?
         /// On by default. Launching with `-cursorPacing NO` draws each report on arrival, as
@@ -3396,6 +4428,7 @@ struct VideoLayerView: UIViewRepresentable {
         /// actually over, not after each individual finger in a multi-touch
         /// gesture.
         var onActivityEnded: (() -> Void)?
+        var onEdgeScrollBegan: (() -> Void)?
         // Most recent meaningful primary interaction, in normalized
         // remote-display coordinates — the typing-focus anchor. Never
         // updated from multi-finger/system gestures, Pencil hover, the
@@ -3458,8 +4491,8 @@ struct VideoLayerView: UIViewRepresentable {
         private let pointerEngine = PointerGestureEngine()
         private var pointerPollTimer: DispatchWorkItem?
 
-        override init(frame: CGRect) {
-            super.init(frame: frame)
+        fileprivate init(foregroundScrollRails: EdgeScrollRailLayer? = nil) {
+            super.init(frame: .zero)
             // Keyboard notifications fire globally regardless of which
             // responder triggered them — `keyboardRequested` (above) is
             // what keeps this from reacting to somebody else's keyboard.
@@ -3481,21 +4514,48 @@ struct VideoLayerView: UIViewRepresentable {
             videoContentView.backgroundColor = .clear
             videoContentView.isUserInteractionEnabled = false
             addSubview(videoContentView)
-            surfaceLayer.fillColor = UIColor.secondarySystemBackground.cgColor
-            surfaceLayer.strokeColor = UIColor.separator.cgColor
-            surfaceLayer.lineWidth = 1
-            surfaceLayer.isHidden = true
-            surfaceGridLayer.fillColor = UIColor.tertiaryLabel.withAlphaComponent(0.35).cgColor
-            surfaceGridLayer.isHidden = true
-            layer.insertSublayer(surfaceLayer, at: 0)
-            layer.insertSublayer(surfaceGridLayer, above: surfaceLayer)
+            foregroundScrollRails?.install(scrollStrips, over: self)
+            for strip in scrollStrips {
+                let edge = strip.edge
+                if foregroundScrollRails == nil { addSubview(strip) }
+                strip.isHidden = true
+                strip.surface = self
+                strip.mayBegin = { [weak self] in
+                    guard let self else { return false }
+                    return self.allowsInput && self.scrollRailFrames[edge] != nil && self.activeFingerTouchIDs.isEmpty
+                        && !self.inputEngine.hasActivePen && !self.scrollStrips.contains(where: \.isTracking)
+                }
+                strip.onBegan = { [weak self] in
+                    guard let self else { return }
+                    self.cancelScrollMomentum()
+                    self.scrollVelocityTracker.reset()
+                    self.scrollVelocityTracker.record(dx: 0, dy: 0, at: CACurrentMediaTime())
+                    (self.onEdgeScrollBegan ?? self.onActivityBegan)?()
+                }
+                strip.onDelta = { [weak self] delta in
+                    guard let self, self.allowsInput, self.scrollRailFrames[edge] != nil else { return }
+                    let dx = edge.isVertical ? 0 : delta
+                    let dy = edge.isVertical ? delta : 0
+                    self.sendRemoteScroll(dx: dx, dy: dy, atCurrentCursor: true)
+                    self.recordScroll(dx: dx, dy: dy)
+                }
+                strip.onEnded = { [weak self] released in
+                    guard let self else { return false }
+                    if released { self.beginScrollMomentum(edge: edge) }
+                    if self.scrollMomentumSession == nil { self.scrollFeedback?.stop() }
+                    self.onActivityEnded?()
+                    return self.momentumEdge == edge
+                }
+            }
             addGestureRecognizer(threeFingerHoldRecognizer)
             addGestureRecognizer(pointerHoverRecognizer)
             addGestureRecognizer(pointerScrollRecognizer)
             hardwareKeyboard.receiver = { [weak self] in self?.receiver }
             hardwareKeyboard.isActive = { [weak self] in
                 guard let self else { return false }
+                // Typing into the local calculator's notes stays on this device.
                 return self.allowsInput && !self.keyboardRequested && self.window != nil
+                    && !LocalCalculatorTextFocus.isEditing
                     && UIApplication.shared.applicationState == .active
             }
         }
@@ -3625,11 +4685,36 @@ struct VideoLayerView: UIViewRepresentable {
         /// Every remote scroll (two-finger, momentum, Smart Touch/Trackpad)
         /// goes through here, so the per-axis direction applies everywhere
         /// and local viewport panning never does.
-        private func sendRemoteScroll(dx: CGFloat, dy: CGFloat) {
-            let directed = ScrollDirectionPolicy.apply(dx: Double(dx), dy: Double(dy),
+        private func sendRemoteScroll(dx: CGFloat, dy: CGFloat, atCurrentCursor: Bool = false, hardwareTrackpad: Bool? = nil) {
+            // Scale output alone. Sampling and decay stay in touch points,
+            // so raising sensitivity changes distance without extending the coast.
+            let delta = CGVector(dx: dx, dy: dy)
+            let output = atCurrentCursor ? EdgeScrollSensitivity.output(for: delta, gain: edgeScrollSensitivity) : delta
+            let directed = ScrollDirectionPolicy.apply(dx: Double(output.dx), dy: Double(output.dy),
                                                        invertVertical: invertVerticalScroll,
                                                        invertHorizontal: invertHorizontalScroll)
-            receiver?.sendScroll(dx: directed.dx, dy: directed.dy)
+            guard let receiver else { return }
+            let inWindowTrackpad = atCurrentCursor ? workspaceTrackpadSelected : (hardwareTrackpad ?? (sequencePaneKind == .trackpad))
+            let trackpadPoints = hardwareTrackpad.map { $0 || (!receiver.windowModeActive && usesTrackpadPoints(receiver)) }
+                ?? usesTrackpadPoints(receiver)
+            receiver.sendScroll(dx: directed.dx, dy: directed.dy,
+                                trackpad: !atCurrentCursor && trackpadPoints,
+                                confined: keepPointerOnReceiverDisplay, atCurrentCursor: atCurrentCursor,
+                                workspaceTrackpad: inWindowTrackpad)
+        }
+
+        private func usesTrackpadPoints(_ receiver: StreamReceiver) -> Bool {
+            pointerEngine.inputMode == .trackpad && receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion
+                && (!videoEnabled || !receiver.windowModeActive || sequencePaneKind == .trackpad)
+        }
+
+        private var remoteScrollScale: CGFloat? {
+            sequencePaneKind == .trackpad ? 1 : ordinaryRemoteScrollScale
+        }
+
+        private var ordinaryRemoteScrollScale: CGFloat? {
+            guard let receiver else { return nil }
+            return pointsPerRemotePixel(video: receiver.videoSize) ?? (videoEnabled ? nil : 1)
         }
 
         // MARK: - Local View Navigation
@@ -3647,6 +4732,37 @@ struct VideoLayerView: UIViewRepresentable {
         private var blockedSequenceSelectedPane = false
         var workspaceZoomPreview: (() -> WorkspaceLiveZoom?)?
         var workspaceViewReset: ((CGPoint) -> Void)?
+        /// What the pane at a point (normalized to the picture) shows. Leaving Window mode
+        /// (nil) puts the person's own pointer model back.
+        var workspacePaneKind: ((CGPoint) -> WorkspaceSource.Kind?)? {
+            didSet { if workspacePaneKind == nil, sequencePaneKind != nil { sequencePaneKind = nil; applyInputMode() } }
+        }
+        /// The focused pane is an Overview pane: the cursor drawn there has a larger minimum size.
+        var workspaceOverviewFocused: (() -> Bool)?
+        /// The pointer model the person chose (Settings); `pointerEngine` runs the one for the pane
+        /// the current touch sequence started in (`OverviewPaneInput.pointerMode`).
+        private var preferredInputMode: PointerInputMode = .direct
+        /// What the pane the current touch sequence started in shows (nil outside Window mode).
+        private var sequencePaneKind: WorkspaceSource.Kind?
+        private var workspaceTrackpadSelected = false
+
+        func setWorkspaceTrackpadSelected(_ selected: Bool) {
+            guard selected != workspaceTrackpadSelected else { return }
+            workspaceTrackpadSelected = selected
+            cancelScrollMomentum()
+            scrollStrips.forEach { $0.cancelScroll() }
+            if !selected, hardwareScrollOnTrackpad == true || heldPointerButtons.values.contains(where: \.windowTrackpad) {
+                releaseHardwareInput()
+            }
+            if !selected, sequencePaneKind == .trackpad {
+                twoFingerActive = false
+                cancelRecognizer(.twoFingerViewport)
+                scrollVelocityTracker.reset()
+                cancelPointerAndLegacyTouchState()
+                sequencePaneKind = nil
+                applyInputMode()
+            }
+        }
         /// The current two-finger gesture belongs to a tile (decided when it begins).
         private var workspaceGestureOwned = false
         /// Hybrid zoom: a still of the picture, clipped to the pane and scaled by the fingers,
@@ -3666,6 +4782,7 @@ struct VideoLayerView: UIViewRepresentable {
             let entering = workspacePinch == nil && handler != nil
             workspacePinch = handler
             if handler == nil {
+                endEdgePan()
                 workspaceGestureOwned = false
                 removeZoomPreview(animated: false)
                 flushHeldRightTaps()
@@ -3691,14 +4808,15 @@ struct VideoLayerView: UIViewRepresentable {
             let turn = pinch && rotateTarget != .disabled ? recognizer.rotationDelta * 180 / .pi : 0
             switch recognizer.state {
             case .began:
-                // A plain two-finger drag scrolls the Mac while this device controls it, even over a
-                // zoomed or filled pane (owner report 2026-10-31: it only panned). It moves the pane
-                // only in View Only (pan stays local), with Move View on, or as part of a pinch.
-                if WorkspaceTwoFingerPolicy.scrollsMac(isPinch: pinch, inputReachesMac: allowsInput, moveViewActive: moveViewActive) {
+                endEdgePan()   // two fingers take over from a finger held at a pane's edge
+                // An Overview drag may pan from its empty canvas even with control.
+                let start = norm(recognizer.initialMidpoint)
+                if workspacePaneKind?(start) != .overview,
+                   WorkspaceTwoFingerPolicy.scrollsMac(isPinch: pinch, inputReachesMac: allowsInput, moveViewActive: moveViewActive) {
                     workspaceGestureOwned = false
                     return false
                 }
-                workspaceGestureOwned = workspacePinch(true, false, pinch, norm(recognizer.initialMidpoint), norm(recognizer.midpoint),
+                workspaceGestureOwned = workspacePinch(true, false, pinch, start, norm(recognizer.midpoint),
                                                        pinch ? recognizer.scaleRatio : 1, turn, snapRotation)
                 if workspaceGestureOwned { updateZoomPreview(base: base, began: true, ended: false) }
                 return workspaceGestureOwned || pinch   // a pinch never zooms the whole picture in Window mode
@@ -3917,10 +5035,16 @@ struct VideoLayerView: UIViewRepresentable {
 
         private var pictureTouch = ScreenReaderPictureTouch(screenReaderRunning: UIAccessibility.isVoiceOverRunning)
 
+        fileprivate func allowsPictureTouch(at point: CGPoint) -> Bool {
+            pictureTouch.picturePassesTouches && !touchDivisions.contains(where: { $0.contains(point) })
+        }
+
         /// While VoiceOver runs without Direct Touch, touches pass through
         /// this view (nothing here sees them, so nothing reaches the Mac).
+        var touchDivisions: [CGRect] = []
+
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            guard pictureTouch.picturePassesTouches else { return nil }
+            guard allowsPictureTouch(at: point) else { return nil }
             return super.hitTest(point, with: event)
         }
 
@@ -3966,6 +5090,28 @@ struct VideoLayerView: UIViewRepresentable {
                     back()
                     return true
                 })
+            }
+            if allowsInput {
+                if let strip = scrollStrips.first(where: { $0.edge.isVertical && !$0.isHidden }) {
+                    actions.append(UIAccessibilityCustomAction(name: String(localized: "Scroll Up")) { _ in
+                        strip.accessibilityDecrement()
+                        return true
+                    })
+                    actions.append(UIAccessibilityCustomAction(name: String(localized: "Scroll Down")) { _ in
+                        strip.accessibilityIncrement()
+                        return true
+                    })
+                }
+                if let strip = scrollStrips.first(where: { !$0.edge.isVertical && !$0.isHidden }) {
+                    actions.append(UIAccessibilityCustomAction(name: String(localized: "Scroll Left")) { _ in
+                        strip.accessibilityDecrement()
+                        return true
+                    })
+                    actions.append(UIAccessibilityCustomAction(name: String(localized: "Scroll Right")) { _ in
+                        strip.accessibilityIncrement()
+                        return true
+                    })
+                }
             }
             accessibilityCustomActions = actions.isEmpty ? nil : actions
         }
@@ -4034,8 +5180,17 @@ struct VideoLayerView: UIViewRepresentable {
         /// trip the receiver's 5s liveness watchdog. Only do real work when
         /// the mode actually changed.
         func setInputMode(_ mode: PointerInputMode) {
+            preferredInputMode = mode
+            applyInputMode()
+        }
+
+        /// Runs the pointer model for the pane the touch sequence starts in: the person's own,
+        /// except in an Overview pane, which is always a trackpad. Only does work on a change.
+        private func applyInputMode() {
+            let mode = OverviewPaneInput.pointerMode(preferred: preferredInputMode, kind: sequencePaneKind)
             guard mode != pointerEngine.inputMode else { return }
-            dispatchPointerCommands(pointerEngine.setInputMode(mode))
+            endAutoPanEligibility()
+            dispatchPointerCommands(pointerEngine.setInputModeKeepingTap(mode))
             schedulePointerPoll()
         }
 
@@ -4084,31 +5239,38 @@ struct VideoLayerView: UIViewRepresentable {
             allowsInput = allowed
             refreshPictureAccessibility()
             updateInputGate()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updateResumeMarker()
+            CATransaction.commit()
             guard !allowed else { return }
             clearInputStateForPause()
         }
 
-        func setVideoEnabled(_ enabled: Bool, showGrid: Bool) {
-            guard enabled != videoEnabled || showGrid != showSurfaceGrid else { return }
-            if enabled != videoEnabled { clearInputStateForPause() }
+        func setVideoEnabled(_ enabled: Bool) {
+            guard enabled != videoEnabled else { return }
+            clearInputStateForPause()
             videoEnabled = enabled
-            showSurfaceGrid = showGrid
             videoContentView.isHidden = !enabled
-            surfaceLayer.isHidden = enabled
-            surfaceGridLayer.isHidden = enabled || !showGrid
-            backgroundColor = .black
+            backgroundColor = enabled ? .black : UIColor(white: 0.07, alpha: 1)
+            cursorLayer.isHidden = !enabled || !cursorVisible || cursorLayer.contents == nil
             setNeedsLayout()
         }
 
-        func setSurfaceContext(safeInsets: ControlSafeInsets,
-                               occupiedControlFrames: [CGRect],
-                               reservedDivisions: [CGRect]) {
-            guard safeInsets != surfaceSafeInsets || occupiedControlFrames != self.occupiedControlFrames
-                    || reservedDivisions != self.reservedDivisions else { return }
-            surfaceSafeInsets = safeInsets
-            self.occupiedControlFrames = occupiedControlFrames
-            self.reservedDivisions = reservedDivisions
+        func setScrollRailFrames(_ frames: [ScrollStripEdge: CGRect]) {
+            guard frames != scrollRailFrames else { return }
+            scrollRailFrames = frames
+            if let momentumEdge, frames[momentumEdge] == nil { cancelScrollMomentum() }
+            for strip in scrollStrips where frames[strip.edge] == nil { strip.cancelScroll() }
             setNeedsLayout()
+        }
+
+        func setScrollOptions(momentum: Bool, sensitivity: Double, feedback: TrackpadScrollFeedback?) {
+            edgeScrollSensitivity = sensitivity
+            scrollMomentumEnabled = momentum
+            if !momentum, scrollMomentumSession != nil { cancelScrollMomentum() }
+            if scrollFeedback !== feedback { scrollFeedback?.stop(immediately: true) }
+            scrollFeedback = feedback
         }
 
         func setGesturePreferences(pinchTarget: ReceiverGestureTarget,
@@ -4196,7 +5358,9 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         func clearInputStateForPause() {
+            endEdgePan()
             releaseHardwareInput()
+            for strip in scrollStrips { strip.cancelScroll() }
             twoFingerActive = false
             discardPendingDown()
             inputEngine.cancelForDisplayPause()
@@ -4255,9 +5419,11 @@ struct VideoLayerView: UIViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if cursorLayer.superlayer == nil { layer.addSublayer(cursorLayer) }
+            if locatorLayer.superlayer == nil { layer.addSublayer(locatorLayer) }
+            if resumeMarkerLayer.superlayer == nil { layer.addSublayer(resumeMarkerLayer) }
             updateCursorLayout()
-            updateSurfaceLayout()
             CATransaction.commit()
+            layoutScrollStrips()
             // Rotation diagnostics — one line per layout change.
             let video = receiver?.videoSize ?? .zero
             let displayed = currentTransform.displayedRect
@@ -4270,34 +5436,22 @@ struct VideoLayerView: UIViewRepresentable {
             }
         }
 
-        private func updateSurfaceLayout() {
-            surfaceLayer.frame = bounds
-            surfaceGridLayer.frame = bounds
-            let rect = currentTransform.displayedRect.intersection(bounds).insetBy(dx: 0.5, dy: 0.5)
-            guard !videoEnabled, !rect.isNull, rect.width > 1, rect.height > 1 else {
-                surfaceLayer.path = nil
-                surfaceGridLayer.path = nil
-                return
-            }
-            surfaceLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: 12).cgPath
-            guard showSurfaceGrid else {
-                surfaceGridLayer.path = nil
-                return
-            }
-            let dots = UIBezierPath()
-            let spacing: CGFloat = 28
-            let radius: CGFloat = 1.1
-            var y = rect.minY + spacing
-            while y < rect.maxY - spacing / 2 {
-                var x = rect.minX + spacing
-                while x < rect.maxX - spacing / 2 {
-                    dots.append(UIBezierPath(ovalIn: CGRect(x: x - radius, y: y - radius,
-                                                           width: radius * 2, height: radius * 2)))
-                    x += spacing
+        private func layoutScrollStrips() {
+            var visibilityChanged = false
+            for strip in scrollStrips {
+                let clipped = scrollRailFrames[strip.edge]?.intersection(bounds) ?? .zero
+                let frame = clipped.isNull ? .zero : clipped
+                if frame != strip.frame {
+                    if momentumEdge == strip.edge { cancelScrollMomentum() }
+                    strip.cancelScroll()
+                    strip.frame = frame
                 }
-                y += spacing
+                if strip.isHidden != frame.isEmpty {
+                    strip.isHidden = frame.isEmpty
+                    visibilityChanged = true
+                }
             }
-            surfaceGridLayer.path = dots.cgPath
+            if visibilityChanged { refreshPictureAccessibility() }
         }
 
         private func updateCurrentTransform() {
@@ -4407,42 +5561,15 @@ struct VideoLayerView: UIViewRepresentable {
         /// `presentationBase` moves, so there is exactly one place that
         /// decides between `.normal`/`.keyboardOpen`.
         private func unzoomedBaseTransform() -> RemoteViewportTransform {
-            guard let video = receiver?.videoSize, video != .zero,
-                  bounds.width > 0, bounds.height > 0 else {
-                return .invalid
-            }
+            guard !bounds.isEmpty else { return .invalid }
             if !videoEnabled {
-                let portrait = bounds.height > bounds.width
-                let rect = VideoOffSurfaceGeometry.interactionRect(
-                    container: bounds,
-                    safeInsets: surfaceSafeInsets,
-                    occupiedControlFrames: occupiedControlFrames,
-                    portrait: portrait,
-                    inputMode: pointerEngine.inputMode,
-                    remoteAspectSize: video,
-                    divisions: reservedDivisions)
-                #if DEBUG
-                // TRACKPAD REGRESSION forensics: this is the ONE call site
-                // that decides between Trackpad's tall free-form portrait
-                // rect and Direct Touch's aspect-locked one (see
-                // `VideoOffSurfaceGeometry.interactionRect`'s `inputMode ==
-                // .direct` branch). Logging every input here on the next
-                // physical retest tells us immediately whether a wide/
-                // landscape rect in Portrait+Video-Off+Trackpad comes from
-                // `inputMode` unexpectedly reading `.direct`, from
-                // `portrait` being wrong, or from `occupiedControlFrames`
-                // being stale/empty — this file's own logic was audited and
-                // reads correctly for the intended Trackpad case.
-                if rect != lastLoggedTrackpadRect {
-                    lastLoggedTrackpadRect = rect
-                    Log.info("trackpadGeometry: portrait=\(portrait) inputMode=\(pointerEngine.inputMode) "
-                        + "bounds=\(bounds) occupied=\(occupiedControlFrames.count) rect=\(rect)")
-                }
-                #endif
+                let visible = bounds.intersection(keyboardVisibleRect ?? bounds)
+                guard !visible.isNull, !visible.isEmpty else { return .invalid }
                 return RemoteViewportTransform(
                     remoteCrop: CGRect(x: 0, y: 0, width: 1, height: 1),
-                    displayedRect: rect)
+                    displayedRect: visible)
             }
+            guard let video = receiver?.videoSize, video != .zero else { return .invalid }
             if let keyboardVisibleRect, lockScreenShowing {
                 lastCaretBase = nil
                 return RemoteViewportCalculator.lockScreenKeyboardOpen(
@@ -4524,12 +5651,242 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private func drawCursor(at point: CGPoint) {
+            let moved = point != cursorNorm
+            if moved { noteCursorMoved() }
             cursorNorm = point
+            // The view moves first (when it follows), so the pointer is laid out once, where it lands.
+            if moved { followCursorIfNeeded() }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            cursorLayer.isHidden = !cursorVisible || cursorLayer.contents == nil
+            cursorLayer.isHidden = !videoEnabled || !cursorVisible || cursorLayer.contents == nil
             updateCursorLayout()
             CATransaction.commit()
+        }
+
+        // MARK: Auto-Pan (Mirror, Extend)
+
+        private var autoPanEnabled = false
+        /// When this device last moved the Mac pointer relatively (Trackpad mode, or Direct
+        /// Touch's precision move). The picture follows the pointer only then: never for a
+        /// pointer someone moves at the Mac. A finger or hardware pointer that points where it
+        /// is scrolls the picture at the edge instead (`noteEdgePan`).
+        private var lastRelativePointerMove: CFTimeInterval = -.infinity
+        /// Covers the reports still on their way after the fingers stop.
+        private static let autoPanFollowWindow: CFTimeInterval = 0.75
+
+        func setAutoPanEnabled(_ enabled: Bool) { autoPanEnabled = enabled }
+
+        private static func isRightAngle(_ radians: CGFloat) -> Bool {
+            guard radians.isFinite else { return false }
+            let quarters = radians / (.pi / 2)
+            return abs(quarters - quarters.rounded()) < 1e-3
+        }
+
+        /// Absolute input (a finger, a pointer over the picture, a scroll that places the
+        /// pointer) puts the pointer where it points: nothing for the view to follow.
+        func endAutoPanEligibility() { lastRelativePointerMove = -.infinity }
+
+        // MARK: Auto-Pan for a finger or mouse (Mirror, Extend, Window mode)
+
+        /// Window mode: the pane under a point (normalized to the picture) whose view may scroll
+        /// (zoomed in or filled, and allowed by the Auto-Pan setting): its id and normalized rect.
+        var workspaceEdgePanPane: ((CGPoint) -> (id: String, rect: CGRect)?)?
+        /// Window mode: moves that pane's view (pane, began, ended, point, step), normalized to the
+        /// picture.
+        var workspaceEdgePan: ((String, Bool, Bool, CGPoint, CGVector) -> WorkspaceEdgeScrollResult)?
+        private var edgePan = EdgeAutoScroll()
+        private var edgePanLink: CADisplayLink?
+        private var edgePanLastTick: CFTimeInterval?
+        /// Puts the Mac pointer back under the held point once the picture has moved under it.
+        private var edgePanAim: ((CGPoint) -> Void)?
+        /// Window mode: the pane being scrolled (normalized rect), and whether its scroll began.
+        private var edgePanPane: CGRect?
+        private var edgePanPaneID: String?
+        private var edgePanPaneBegan = false
+
+        /// A finger or mouse pointer that points where it is moved the Mac pointer to `viewPoint`.
+        /// Held in the edge band of a zoomed view it moved toward, the picture scrolls
+        /// (`EdgeAutoScroll`) and `aim` puts the Mac pointer back under it, so a drag carries on
+        /// onto what scrolls into view. A tap, a press that stays put, local controls (they never
+        /// reach this view) and fitted pictures never scroll.
+        private func noteEdgePan(_ viewPoint: CGPoint, aim: @escaping (CGPoint) -> Void) {
+            guard edgePanInputAllowed else { endEdgePan(); return }
+            // A pointer that left the pane it was scrolling (a mouse moving on) starts over in
+            // whatever pane it is over now.
+            if edgePan.isTracking, edgePanPane != nil,
+               let area = edgePanRegion()?.area, !area.insetBy(dx: -1, dy: -1).contains(viewPoint) {
+                endEdgePan()
+            }
+            if !edgePan.isTracking {
+                if let pick = workspaceEdgePanPane {
+                    let base = unzoomedBaseTransform().displayedRect
+                    guard base.width > 0, base.height > 0,
+                          let pane = pick(CGPoint(x: (viewPoint.x - base.minX) / base.width,
+                                                  y: (viewPoint.y - base.minY) / base.height)) else { return }
+                    edgePanPane = pane.rect
+                    edgePanPaneID = pane.id
+                } else {
+                    guard localEdgePanAllowed else { return }
+                    edgePanPane = nil
+                }
+            }
+            edgePan.note(viewPoint)
+            edgePanAim = aim
+            if let region = edgePanRegion(), edgePan.velocity(in: region.visible, within: region.area) != nil {
+                startEdgePanLink()
+            }
+        }
+
+        /// The finger lifted, the mouse left, or input stopped: the scroll ends where it is.
+        func endEdgePan() {
+            stopEdgePanLink()
+            if edgePanPaneBegan, let id = edgePanPaneID, let p = edgePan.point, let n = edgePanPicturePoint(p) {
+                _ = workspaceEdgePan?(id, false, true, n, .zero)
+            }
+            edgePan.end()
+            edgePanAim = nil
+            edgePanPane = nil
+            edgePanPaneID = nil
+            edgePanPaneBegan = false
+        }
+
+        private var edgePanInputAllowed: Bool {
+            allowsInput && videoEnabled && !moveViewActive && !twoFingerActive && !workspaceGestureOwned
+                && !manualViewportGestureActive
+        }
+
+        /// Mirror and Extend: this mode's Auto-Pan is on and the picture is zoomed in by hand at
+        /// a right angle (a free angle leaves empty corners inside its box).
+        private var localEdgePanAllowed: Bool {
+            autoPanEnabled && workspacePinch == nil && manualZoom.scale > ManualViewportState.minScale + 1e-3
+                && Self.isRightAngle(manualZoom.rotationRadians) && currentTransform.isValid
+        }
+
+        private func edgePanPicturePoint(_ p: CGPoint) -> CGPoint? {
+            let base = unzoomedBaseTransform().displayedRect
+            guard base.width > 0, base.height > 0 else { return nil }
+            return CGPoint(x: (p.x - base.minX) / base.width, y: (p.y - base.minY) / base.height)
+        }
+
+        /// Where the band is measured (`visible`) and where the pointer may be (`area`): the
+        /// screen inside its safe area (above an open keyboard) in Mirror and Extend; the pane in
+        /// Window mode.
+        private func edgePanRegion() -> (visible: CGRect, area: CGRect)? {
+            var visible = bounds.inset(by: safeAreaInsets)
+            if let keyboard = keyboardVisibleRect { visible = visible.intersection(keyboard) }
+            if let pane = edgePanPane {
+                let base = unzoomedBaseTransform().displayedRect
+                let rect = CGRect(x: base.minX + pane.minX * base.width, y: base.minY + pane.minY * base.height,
+                                  width: pane.width * base.width, height: pane.height * base.height)
+                let shown = rect.intersection(visible)
+                guard !shown.isNull, !shown.isEmpty else { return nil }
+                return (shown, rect)
+            }
+            guard !visible.isNull, !visible.isEmpty else { return nil }
+            return (visible, bounds)
+        }
+
+        private func startEdgePanLink() {
+            guard edgePanLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(tickEdgePan(_:)))
+            let maximum = Float(window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximum), maximum: maximum, preferred: maximum)
+            link.add(to: .main, forMode: .common)
+            edgePanLink = link
+            edgePanLastTick = nil
+        }
+
+        private func stopEdgePanLink() {
+            edgePanLink?.invalidate()
+            edgePanLink = nil
+            edgePanLastTick = nil
+        }
+
+        @objc private func tickEdgePan(_ link: CADisplayLink) {
+            let now = link.timestamp
+            // A stalled frame never jumps the picture.
+            let dt = CGFloat(min(max(now - (edgePanLastTick ?? now), 0), 1.0 / 20))
+            edgePanLastTick = now
+            guard edgePanInputAllowed, edgePanPane != nil || localEdgePanAllowed,
+                  let p = edgePan.point, let region = edgePanRegion(),
+                  let v = edgePan.velocity(in: region.visible, within: region.area) else {
+                // Out of the band: wait for the pointer to come back (the gesture goes on).
+                stopEdgePanLink()
+                return
+            }
+            guard dt > 0 else { return }
+            let step = CGVector(dx: v.dx * dt, dy: v.dy * dt)
+            if edgePanPane != nil {
+                let base = unzoomedBaseTransform().displayedRect
+                guard let id = edgePanPaneID, let n = edgePanPicturePoint(p), base.width > 0, base.height > 0 else {
+                    endEdgePan()
+                    return
+                }
+                let result = workspaceEdgePan?(id, !edgePanPaneBegan, false, n,
+                                               CGVector(dx: step.dx / base.width, dy: step.dy / base.height)) ?? .refused
+                switch result {
+                case .refused:
+                    endEdgePan()
+                    return
+                case .unchanged:
+                    // The picture's end: rest until the pointer moves again (`noteEdgePan`).
+                    edgePanPaneBegan = true
+                    stopEdgePanLink()
+                    return
+                case .moved:
+                    edgePanPaneBegan = true
+                }
+            } else {
+                let base = presentationBase()
+                guard base.isValid else { return }
+                var next = manualZoom
+                next.panX += step.dx
+                next.panY += step.dy
+                next = next.clamped(against: base.displayedRect)
+                // The picture's end: rest until the pointer moves again (`noteEdgePan`).
+                guard next != manualZoom else { stopEdgePanLink(); return }
+                manualZoom = next
+                setNeedsLayout()
+                layoutIfNeeded()
+            }
+            edgePanAim?(p)
+        }
+
+        /// The Mac pointer to the picture under `viewPoint` (a finger or mouse held there).
+        private func aimPointer(at viewPoint: CGPoint) {
+            guard allowsInput, videoEnabled, let n = normalized(viewPoint) else { return }
+            receiver?.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
+        }
+
+        /// Auto-Pan (`EdgeAutoPan`): keeps the drawn Mac pointer inside the screen's edges while
+        /// this device moves it across a picture zoomed in by hand, as the Overview pane does.
+        /// Moves only the local view (nothing goes to the Mac), only while more of the picture
+        /// lies past that edge, and never during a pinch or Move View.
+        private func followCursorIfNeeded() {
+            guard autoPanEnabled, videoEnabled, workspacePinch == nil, cursorOffDisplay == nil, cursorVisible,
+                  manualZoom.scale > ManualViewportState.minScale + 1e-3,
+                  // A picture turned to a free angle has empty corners inside its box.
+                  Self.isRightAngle(manualZoom.rotationRadians),
+                  CACurrentMediaTime() - lastRelativePointerMove < Self.autoPanFollowWindow,
+                  !manualViewportGestureActive, currentTransform.isValid else { return }
+            let base = presentationBase()
+            guard base.isValid else { return }
+            var visible = bounds.inset(by: safeAreaInsets)
+            // Above the docked keyboard while it is open.
+            if let keyboard = keyboardVisibleRect { visible = visible.intersection(keyboard) }
+            guard !visible.isNull, !visible.isEmpty else { return }
+            let content = EdgeAutoPan.boundingBox(of: currentTransform.displayedRect,
+                                                  radians: currentTransform.rotationRadians)
+            let cursor = currentTransform.viewPoint(forRemote: cursorNorm)
+            guard let move = EdgeAutoPan.shift(cursor: cursor, visible: visible, content: content) else { return }
+            var next = manualZoom
+            next.panX += move.dx
+            next.panY += move.dy
+            next = next.clamped(against: base.displayedRect)
+            guard next != manualZoom else { return }
+            manualZoom = next
+            setNeedsLayout()
+            layoutIfNeeded()
         }
 
         private func startCursorLink() {
@@ -4566,7 +5923,11 @@ struct VideoLayerView: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             // Off screen: stop pacing and show the newest report when the view returns.
-            guard window == nil, cursorLink != nil else { return }
+            guard window == nil else { return }
+            for strip in scrollStrips { strip.cancelScroll() }
+            cancelScrollMomentum()
+            endEdgePan()   // its display link holds this view
+            guard cursorLink != nil else { return }
             stopCursorLink()
             cursorPacer.settle()
             if let newest = cursorPacer.newest { drawCursor(at: newest) }
@@ -4595,7 +5956,7 @@ struct VideoLayerView: UIViewRepresentable {
             cursorLayer.contents = image
             cursorLayer.anchorPoint = anchor
             cursorNormSize = normSize
-            cursorLayer.isHidden = !cursorVisible
+            cursorLayer.isHidden = !videoEnabled || !cursorVisible
             updateCursorLayout()
             CATransaction.commit()
             #if DEBUG
@@ -4626,6 +5987,120 @@ struct VideoLayerView: UIViewRepresentable {
         /// (correctly) landing outside the clipped view when the Mac
         /// cursor itself is currently outside the visible crop.
         private func updateCursorLayout() {
+            layoutCursorSprite()
+            updateCursorLocator()
+        }
+
+        func setCursorOffDisplay(_ point: CursorLocatorTarget?) {
+            guard point != cursorOffDisplay else { return }
+            cursorOffDisplay = point
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updateCursorLocator()
+            CATransaction.commit()
+        }
+
+        /// Window mode: when the controls tray fades, the drawn pointer fades with it once it has
+        /// rested for `cursorRestDelay`, and comes back as soon as the Mac reports a move.
+        func setCursorFadesWhenResting(_ fades: Bool) {
+            guard fades != cursorFadesWhenResting else { return }
+            cursorFadesWhenResting = fades
+            updateCursorRestingOpacity()
+        }
+
+        private func noteCursorMoved() {
+            cursorLastMoved = CACurrentMediaTime()
+            guard cursorFadesWhenResting else { return }
+            updateCursorRestingOpacity()
+        }
+
+        private func updateCursorRestingOpacity() {
+            cursorRestCheck?.cancel()
+            cursorRestCheck = nil
+            let rested = CACurrentMediaTime() - cursorLastMoved
+            let fade = cursorFadesWhenResting && rested >= Self.cursorRestDelay
+            let target: Float = fade ? 0 : 1
+            if cursorLayer.opacity != target {
+                let animation = CABasicAnimation(keyPath: "opacity")
+                animation.fromValue = cursorLayer.presentation()?.opacity ?? cursorLayer.opacity
+                animation.toValue = target
+                animation.duration = fade ? 0.28 : 0.12
+                animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                cursorLayer.opacity = target
+                cursorLayer.add(animation, forKey: "restingOpacity")
+            }
+            if cursorFadesWhenResting, !fade {
+                let check = DispatchWorkItem { [weak self] in self?.updateCursorRestingOpacity() }
+                cursorRestCheck = check
+                DispatchQueue.main.asyncAfter(deadline: .now() + (Self.cursorRestDelay - rested) + 0.02, execute: check)
+            }
+        }
+
+        func setCursorLocatorEnabled(_ enabled: Bool) {
+            guard enabled != cursorLocatorEnabled else { return }
+            cursorLocatorEnabled = enabled
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updateCursorLocator()
+            CATransaction.commit()
+        }
+
+        /// Shows the locator while the Mac pointer is known and out of the visible picture.
+        /// No animation, so it never pulses or slides (Reduce Motion needs nothing extra).
+        private func updateCursorLocator() {
+            updateLocatorArrow()
+            updateResumeMarker()
+        }
+
+        /// Shows the re-entry ring while the Mac pointer is on another display and a touch
+        /// would take over at a known spot: only when the locator is on and input reaches the
+        /// Mac (view-only has no spot to take over). It goes with the report, so it is gone
+        /// once the pointer is back.
+        private func updateResumeMarker() {
+            guard videoEnabled, cursorLocatorEnabled, allowsInput, currentTransform.isValid,
+                  let resume = cursorOffDisplay?.resume else {
+                resumeMarkerLayer.isHidden = true
+                return
+            }
+            let p = currentTransform.viewPoint(forRemote: resume)
+            guard p.x.isFinite, p.y.isFinite else {
+                resumeMarkerLayer.isHidden = true
+                return
+            }
+            resumeMarkerLayer.position = p
+            resumeMarkerLayer.isHidden = false
+        }
+
+        private func updateLocatorArrow() {
+            // Where the pointer is: on another display, or the drawn one (maybe out of view).
+            let target = cursorOffDisplay?.point ?? (cursorVisible && cursorLayer.contents != nil ? cursorNorm : nil)
+            guard videoEnabled, cursorLocatorEnabled, currentTransform.isValid, let target else {
+                locatorLayer.isHidden = true
+                return
+            }
+            var visible = currentTransform.displayedRect.intersection(bounds.inset(by: safeAreaInsets))
+            if let pane = cursorOffDisplay?.pane {
+                // Window mode, over no pane: point from the active pane's picture.
+                let a = currentTransform.viewPoint(forRemote: pane.origin)
+                let b = currentTransform.viewPoint(forRemote: CGPoint(x: pane.maxX, y: pane.maxY))
+                visible = visible.intersection(CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                                      width: abs(b.x - a.x), height: abs(b.y - a.y)))
+            }
+            visible = visible.insetBy(dx: 4, dy: 4)
+            guard !visible.isNull, !visible.isEmpty,
+                  let placement = OffscreenCursorLocator.placement(
+                      cursor: currentTransform.viewPoint(forRemote: target), content: visible,
+                      indicatorSize: Self.locatorSize) else {
+                locatorLayer.isHidden = true
+                return
+            }
+            locatorLayer.position = placement.center
+            locatorLayer.setAffineTransform(CGAffineTransform(rotationAngle: placement.angle)
+                .scaledBy(x: placement.scale, y: placement.scale))
+            locatorLayer.isHidden = false
+        }
+
+        private func layoutCursorSprite() {
             guard currentTransform.isValid else { return }
             let displayedRect = currentTransform.displayedRect
             let crop = currentTransform.remoteCrop
@@ -4638,7 +6113,8 @@ struct VideoLayerView: UIViewRepresentable {
                 // shape in a pane of any shape; bounded so it stays visible in a small pane and
                 // doesn't swamp a zoomed one. Turned with the pane.
                 size = CGSize(width: pane.normSize.width * scaleX, height: pane.normSize.height * scaleY)
-                size = PaneCursorSizing.bounded(size)
+                // In the focused Overview pane (where the Mac puts its cursor) at least a real pointer's size.
+                size = PaneCursorSizing.bounded(size, inOverview: workspaceOverviewFocused?() ?? false)
                 paneTurn = CGFloat(pane.rotation) * .pi / 180
             } else {
                 guard cursorNormSize != .zero else { return }
@@ -4964,9 +6440,10 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private func beginScroll(at midpoint: CGPoint) {
-            guard let video = receiver?.videoSize, video != .zero else { return }
+            guard remoteScrollScale != nil else { return }
             cancelScrollMomentum()   // touching again immediately cancels any active momentum
             scrollVelocityTracker.reset()
+            scrollVelocityTracker.record(dx: 0, dy: 0, at: CACurrentMediaTime())
             twoFingerActive = true
             lastPan = .zero
             // macOS delivers scroll to whatever sits under the cursor, and
@@ -4986,8 +6463,7 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private func continueScroll(_ recognizer: TwoFingerViewportGestureRecognizer) {
-            guard twoFingerActive, let video = receiver?.videoSize, video != .zero,
-                  let scale = pointsPerRemotePixel(video: video) else { return }
+            guard twoFingerActive, let scale = remoteScrollScale else { return }
             // Cumulative translation since the gesture started, matching
             // `UIPanGestureRecognizer.translation(in:)`'s convention (this
             // recognizer isn't one, so it's derived from the midpoint here
@@ -5001,35 +6477,52 @@ struct VideoLayerView: UIViewRepresentable {
             // Recorded in view points (pre-scale), matching the domain
             // `cancelScrollMomentum`/`beginScrollMomentum` convert from —
             // see `tickScrollMomentum`.
-            scrollVelocityTracker.record(dx: stepX, dy: stepY, at: CACurrentMediaTime())
+            recordScroll(dx: stepX, dy: stepY)
             lastPan = t
         }
 
         /// Starts a decaying momentum phase from the velocity estimated
         /// over the just-ended scroll's recent samples — a no-op if the
         /// release was too slow to clear `ScrollMomentumConfig.minReleaseVelocity`.
-        private func beginScrollMomentum() {
+        private func recordScroll(dx: CGFloat, dy: CGFloat) {
+            let time = CACurrentMediaTime()
+            scrollVelocityTracker.record(dx: dx, dy: dy, at: time)
+            if let scrollFeedback {
+                scrollFeedback.update(scrollVelocityTracker.releaseVelocity(at: time) ?? .zero)
+            }
+        }
+
+        private func beginScrollMomentum(edge: ScrollStripEdge? = nil) {
             let releaseTime = CACurrentMediaTime()
             defer { scrollVelocityTracker.reset() }
-            guard let velocity = scrollVelocityTracker.releaseVelocity(at: releaseTime),
-                  let session = ScrollMomentumSession(initialVelocity: velocity, at: releaseTime) else { return }
+            guard scrollMomentumEnabled, allowsInput,
+                  edge.map({ scrollRailFrames[$0] != nil }) ?? true,
+                  let velocity = scrollVelocityTracker.releaseVelocity(at: releaseTime),
+                  let session = ScrollMomentumSession(initialVelocity: velocity, at: releaseTime) else {
+                scrollFeedback?.stop()
+                return
+            }
+            momentumEdge = edge
             scrollMomentumSession = session
             scrollMomentumDisplayLink?.invalidate()
             let link = CADisplayLink(target: self, selector: #selector(tickScrollMomentum))
+            // Remote input needs no more packets than the standard UIKit refresh cadence.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             scrollMomentumDisplayLink = link
         }
 
         @objc private func tickScrollMomentum() {
-            guard let session = scrollMomentumSession, let video = receiver?.videoSize, video != .zero,
-                  let scale = pointsPerRemotePixel(video: video) else {
+            let scale: CGFloat? = momentumEdge == nil ? remoteScrollScale : 1
+            guard allowsInput, let session = scrollMomentumSession, let scale else {
                 cancelScrollMomentum()
                 return
             }
             let (delta, alive) = session.tick(now: CACurrentMediaTime())
             if delta.dx != 0 || delta.dy != 0 {
-                sendRemoteScroll(dx: delta.dx / scale, dy: delta.dy / scale)
+                sendRemoteScroll(dx: delta.dx / scale, dy: delta.dy / scale, atCurrentCursor: momentumEdge != nil)
             }
+            scrollFeedback?.update(session.velocity, tracking: false)
             if !alive { cancelScrollMomentum() }
         }
 
@@ -5042,6 +6535,12 @@ struct VideoLayerView: UIViewRepresentable {
             scrollMomentumDisplayLink?.invalidate()
             scrollMomentumDisplayLink = nil
             scrollMomentumSession = nil
+            let finishedEdge = momentumEdge
+            momentumEdge = nil
+            if let finishedEdge {
+                scrollStrips.first { $0.edge == finishedEdge }?.momentumEnded()
+            }
+            scrollFeedback?.stop()
         }
 
         /// Toggles between the normal 1x viewport and the most recent
@@ -5137,7 +6636,8 @@ struct VideoLayerView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
-            if !videoEnabled && !currentTransform.containsViewPoint(touch.location(in: self)) {
+            if (touch.type == .direct && (touch.view is EdgeScrollStrip || scrollStrips.contains(where: \.isTracking))) ||
+                (!videoEnabled && !currentTransform.containsViewPoint(touch.location(in: self))) {
                 return false
             }
             if gestureRecognizer === threeFingerPanRecognizer
@@ -5278,6 +6778,7 @@ struct VideoLayerView: UIViewRepresentable {
             // M4 typing-focus anchor: the primary single-finger press is
             // the "meaningful primary interaction" (PRODUCT/FOCUS rules).
             noteAnchorIfOnDisplay(viewPoint: pendingDownPoint, normalized: CGPoint(x: p.x, y: p.y))
+            endAutoPanEligibility()
             receiver?.sendTouch(phase: "began", x: p.x, y: p.y)
         }
 
@@ -5393,6 +6894,8 @@ struct VideoLayerView: UIViewRepresentable {
                 if sample.phase == .began, pointerEngine.mode == .idle { scrollVelocityTracker.reset() }
                 let commands = pointerEngine.handle(sample)
                 dispatchPointerCommands(commands)
+                followFingerToEdge(enginePhase, viewPoint: viewPoint, normalized: norm, commands: commands,
+                                   fingers: event?.allTouches?.filter { isFinger($0) }.count ?? 1)
                 // The single-finger primary press is the M4 typing-focus
                 // anchor, same as the legacy path's `commitPendingDown`.
                 if (phase == "began" || phase == "moved"), let n = norm,
@@ -5401,6 +6904,36 @@ struct VideoLayerView: UIViewRepresentable {
                 }
             }
             schedulePointerPoll()
+        }
+
+        /// Auto-Pan for a finger that drags the pointer or places it under itself (Classic and
+        /// Natural Touch, press-and-hold, click-and-drag): `noteEdgePan`. Only while the pointer
+        /// is under the finger; a scroll, a precision (relative) move or a second finger ends it.
+        private func followFingerToEdge(_ phase: PointerTouchSample.Phase, viewPoint: CGPoint, normalized: CGPoint?,
+                                        commands: [PointerCommand], fingers: Int) {
+            switch phase {
+            case .ended, .cancelled:
+                endEdgePan()
+                return
+            default: break
+            }
+            guard fingers == 1 else { endEdgePan(); return }
+            var placed: CGPoint?
+            var other = false
+            for command in commands {
+                switch command {
+                case .moveAbsolute(let x, let y): placed = CGPoint(x: x, y: y)
+                case .moveRelative, .scroll, .probeScrollTarget: other = true
+                default: break
+                }
+            }
+            if other { endEdgePan(); return }
+            guard let placed else { return }
+            // The pointer went somewhere other than under the finger (an edge hold, a clamp past
+            // the picture): nothing to keep under it.
+            guard let normalized, abs(placed.x - normalized.x) < 1e-3, abs(placed.y - normalized.y) < 1e-3
+            else { endEdgePan(); return }
+            noteEdgePan(viewPoint) { [weak self] in self?.aimPointer(at: $0) }
         }
 
         private func flushHeldRightTaps() {
@@ -5441,21 +6974,30 @@ struct VideoLayerView: UIViewRepresentable {
             }
             #endif
             guard !commands.isEmpty, let receiver else { return }
-            // Only `.moveRelative` needs a valid video size (to convert
-            // through the viewport scale) — button down/up MUST still post
-            // even if it's momentarily unknown, so this isn't a guard on
-            // the whole function (a dropped mouseUp would leave the Mac
-            // with a stuck button).
-            let video = receiver.videoSize
+            let trackpad = usesTrackpadPoints(receiver)
             for command in commands {
                 switch command {
                 case .moveAbsolute(let x, let y):
-                    receiver.sendPointerMove(x: x, y: y)
+                    endAutoPanEligibility()
+                    if videoEnabled { receiver.sendPointerMove(x: x, y: y) }
                 case .moveRelative(let dx, let dy):
-                    guard let scale = pointsPerRemotePixel(video: video) else { continue }
-                    receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale)
+                    // Auto-Pan follows every relative move this device makes: Trackpad mode's
+                    // pointer and Direct Touch's precision move alike.
+                    lastRelativePointerMove = CACurrentMediaTime()
+                    if trackpad {
+                        receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true,
+                                                         confined: keepPointerOnReceiverDisplay,
+                                                         workspaceTrackpad: sequencePaneKind == .trackpad)
+                    } else if let scale = remoteScrollScale {
+                        // Over a Window-mode pane a relative move goes in canvas pixels (no
+                        // trackpadPoints); `autoPan` lets that pane's view follow it.
+                        receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale,
+                                                         autoPan: receiver.windowModeActive)
+                    }
                 case .mouseDown(let button, let clickCount):
-                    receiver.sendPointerDown(button: button, clickCount: clickCount)
+                    receiver.sendPointerDown(button: button, clickCount: clickCount, trackpad: trackpad,
+                                             confined: keepPointerOnReceiverDisplay,
+                                             workspaceTrackpad: sequencePaneKind == .trackpad)
                     if button == .right {
                         // Preempt the legacy scroll/pinch recognizer from
                         // also claiming these same two touches — see
@@ -5472,9 +7014,9 @@ struct VideoLayerView: UIViewRepresentable {
                 case .scroll(let dx, let dy):
                     // Same units, direction, and momentum sampling as the
                     // two-finger scroll path (`continueScroll`).
-                    guard let scale = pointsPerRemotePixel(video: video) else { continue }
+                    guard let scale = remoteScrollScale else { continue }
                     sendRemoteScroll(dx: CGFloat(dx) / scale, dy: CGFloat(dy) / scale)
-                    scrollVelocityTracker.record(dx: CGFloat(dx), dy: CGFloat(dy), at: CACurrentMediaTime())
+                    recordScroll(dx: CGFloat(dx), dy: CGFloat(dy))
                 case .scrollEnded(let momentum):
                     if momentum {
                         beginScrollMomentum()
@@ -5512,6 +7054,7 @@ struct VideoLayerView: UIViewRepresentable {
             guard let touch = touches.first,
                   let norm = normalized(touch.location(in: self)) else { return }
             lastNorm = norm
+            endAutoPanEligibility()
             // Pre-pv3-pencil-wire fallback: "began" is this path's down.
             if phase == "began" { noteAnchorFromNormalized(x: norm.x, y: norm.y) }
             if phase == "moved", let event {
@@ -5562,7 +7105,7 @@ struct VideoLayerView: UIViewRepresentable {
             let allFingers = routedTouches.filter { isFinger($0) }
             let usePencilWire = receiver?.macSupportsPencilWire ?? false
 
-            if !pencil.isEmpty {
+            if videoEnabled, !pencil.isEmpty {
                 if usePencilWire {
                     inputEngine.handle(pencil, event: event, ended: ended)
                 } else {
@@ -5612,26 +7155,44 @@ struct VideoLayerView: UIViewRepresentable {
             if !finger.isEmpty && !inputEngine.hasActivePen {
                 if receiver?.macSupportsPointerWire ?? false {
                     handlePointerFingerTouches(phase, finger, event)
-                } else {
+                } else if videoEnabled {
                     send(phase, finger, event)
                 }
             }
         }
 
+        private func surfaceTouches(_ touches: Set<UITouch>, phase: UITouch.Phase) -> Set<UITouch> {
+            if phase == .began, scrollStrips.contains(where: \.isTracking) {
+                touchesBlockedByStrip.formUnion(touches.map(ObjectIdentifier.init))
+            }
+            let allowed = touches.filter { !touchesBlockedByStrip.contains(ObjectIdentifier($0)) }
+            if phase == .ended || phase == .cancelled {
+                touchesBlockedByStrip.subtract(touches.map(ObjectIdentifier.init))
+            }
+            return allowed
+        }
+
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             let pointer = touches.filter { $0.type == .indirectPointer }
             if !pointer.isEmpty { handlePointerTouches(pointer, event) }
-            let touches = touches.subtracting(pointer)
+            let touches = surfaceTouches(touches.subtracting(pointer), phase: .began)
             guard !touches.isEmpty else { return }
-            if let workspaceTouch, let first = touches.first {
+            if workspaceTouch != nil || workspacePaneKind != nil, let first = touches.first {
                 // The pane under the finger as drawn, mid-slide too, so the
                 // pane this selects is the one the click lands in.
                 let base = manualZoom.isIdentity ? presentedTransform().displayedRect
                     : unzoomedBaseTransform().displayedRect
                 if base.width > 0, base.height > 0 {
                     let p = first.location(in: self)
-                    if workspaceTouch(CGPoint(x: (p.x - base.minX) / base.width, y: (p.y - base.minY) / base.height)) {
+                    let n = CGPoint(x: (p.x - base.minX) / base.width, y: (p.y - base.minY) / base.height)
+                    if let workspaceTouch, workspaceTouch(n) {
                         blockedSequenceSelectedPane = true
+                    }
+                    // A new touch sequence takes the pointer model of the pane it starts in
+                    // (an Overview pane: always a trackpad); later fingers join it unchanged.
+                    if activeFingerTouchIDs.isEmpty, !touches.contains(where: isPencil) {
+                        sequencePaneKind = workspacePaneKind?(n)
+                        applyInputMode()
                     }
                 }
             }
@@ -5656,7 +7217,7 @@ struct VideoLayerView: UIViewRepresentable {
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
             let pointer = touches.filter { $0.type == .indirectPointer }
             if !pointer.isEmpty { handlePointerTouches(pointer, event) }
-            let touches = touches.subtracting(pointer)
+            let touches = surfaceTouches(touches.subtracting(pointer), phase: .moved)
             guard !touches.isEmpty else { return }
             if moveViewActive || touches.contains(where: { navigationTouches[ObjectIdentifier($0)] != nil }) {
                 routeNavigationTouches(touches, ended: false)
@@ -5667,7 +7228,7 @@ struct VideoLayerView: UIViewRepresentable {
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             let pointer = touches.filter { $0.type == .indirectPointer }
             if !pointer.isEmpty { handlePointerTouches(pointer, event) }
-            let touches = touches.subtracting(pointer)
+            let touches = surfaceTouches(touches.subtracting(pointer), phase: .ended)
             guard !touches.isEmpty else { return }
             trackBlockedSequence(touches, began: false, ended: true)
             if moveViewActive || touches.contains(where: { navigationTouches[ObjectIdentifier($0)] != nil }) {
@@ -5684,7 +7245,7 @@ struct VideoLayerView: UIViewRepresentable {
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             let pointer = touches.filter { $0.type == .indirectPointer }
             if !pointer.isEmpty { handlePointerTouches(pointer, event) }
-            let touches = touches.subtracting(pointer)
+            let touches = surfaceTouches(touches.subtracting(pointer), phase: .cancelled)
             guard !touches.isEmpty else { return }
             trackBlockedSequence(touches, began: false, ended: true)
             if moveViewActive || touches.contains(where: { navigationTouches[ObjectIdentifier($0)] != nil }) {
@@ -6141,7 +7702,24 @@ enum ActiveScene {
     }
 
     /// Falls back to the main screen only before any scene has connected.
+    /// Right for screen properties (refresh rate, native panel); a layout
+    /// or a size that follows the app's window uses `window` instead.
     static var screen: UIScreen { windowScene?.screen ?? UIScreen.main }
+
+    /// The app's window in the active scene. A fold, Stage Manager or Slide
+    /// Over resize it mid-session without changing the screen.
+    static var window: UIWindow? {
+        let scene = windowScene
+        return scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+    }
+
+    /// The window's size in pixels: its bounds at its own display scale,
+    /// never the screen's. `nil` before a window exists.
+    static var windowPixels: CGSize? {
+        guard let window else { return nil }
+        let scale = window.traitCollection.displayScale > 0 ? window.traitCollection.displayScale : screen.scale
+        return CGSize(width: window.bounds.width * scale, height: window.bounds.height * scale)
+    }
 }
 
 /// Full-desktop view: a small yes/no offer to switch to Window view.
@@ -6254,6 +7832,548 @@ private struct InputPromptButton: View {
     }
 }
 
+/// The one-time choice at the start of a video-off episode.
+private struct VideoOffStatus: View {
+    let onTurnOn: () -> Void
+    let onUseTrackpad: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Label("Video is off", systemImage: "video.slash.fill")
+                    .font(.headline)
+                Spacer(minLength: 8)
+                BannerCloseButton(onDismiss: onDismiss)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    turnOn.fixedSize(horizontal: true, vertical: false)
+                    useTrackpad.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(spacing: 6) {
+                    turnOn
+                    useTrackpad
+                }
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
+        .padding(.top, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("videoOffStatus")
+        .dismissibleSessionNotice(onDismiss: onDismiss)
+    }
+
+    private var turnOn: some View {
+        Button("Turn Video On", action: onTurnOn)
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("videoOffTurnOn")
+    }
+
+    private var useTrackpad: some View {
+        Button("Use as Trackpad", action: onUseTrackpad)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("videoOffUseTrackpad")
+    }
+}
+
+private struct BannerCloseButton: View {
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .font(.footnote.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Dismiss")
+    }
+}
+
+private extension View {
+    func dismissibleSessionNotice(onDismiss: @escaping () -> Void) -> some View {
+        simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+            let distance = drag.translation
+            if distance.height < -30 || abs(distance.width) > 45 { onDismiss() }
+        })
+        .accessibilityAction(named: Text("Dismiss"), onDismiss)
+    }
+}
+
+/// The Mac's pointer and screen arrangement are presentation-only. Receiver touches
+/// on this area still go directly to the relative-input surface behind it.
+@MainActor final class TrackpadScrollFeedback: ObservableObject {
+    @Published private(set) var velocity = CGVector.zero
+    private var idle: Task<Void, Never>?
+
+    func update(_ sample: CGVector, tracking: Bool = true) {
+        guard !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled else {
+            stop(immediately: true)
+            return
+        }
+        idle?.cancel()
+        if sample != velocity { velocity = sample }
+        if tracking, sample != .zero {
+            idle = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(ScrollMomentumConfig.velocitySampleWindow))
+                guard !Task.isCancelled else { return }
+                self?.stop()
+            }
+        }
+    }
+
+    func stop(immediately: Bool = false) {
+        idle?.cancel()
+        idle = nil
+        guard velocity != .zero else { return }
+        withAnimation(immediately ? nil : .easeOut(duration: ScrollMomentumConfig.velocitySampleWindow)) {
+            velocity = .zero
+        }
+    }
+}
+
+private struct TrackpadSurfaceDecoration: View {
+    let showDots: Bool
+    let showBorder: Bool
+    /// A quiet trail under each finger (`TrackpadTouchTrail`), only while touches reach the Mac.
+    var touchTrail = false
+    let dotAreas: [CGRect]
+    let guideArea: CGRect
+    let displays: [TrackpadDisplayGeometry]
+    let cursor: TrackpadCursorPresentation
+    @ObservedObject var feedback: TrackpadScrollFeedback
+    @StateObject private var trail = TrackpadTouchTrail()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            let areas = dotAreas.filter { $0.width > 1 && $0.height > 1 }
+            let guide = guideArea
+            let shapes = outlineShapes(areas, origin: frame.origin)
+            let result = TrackpadDisplayGuideGeometry.layout(
+                displays: displays.map(\.bounds), cursor: nil, in: guide.size)
+            let outlines = result.outlines.map { $0.offsetBy(dx: guide.minX, dy: guide.minY) }
+            let trailOn = touchTrail && !reduceMotion
+            ZStack(alignment: .topLeading) {
+                if showDots {
+                    // Masked to the pad's own outline: no dot shows past its border or its
+                    // rounded corners.
+                    TrackpadDots(areas: areas, outlines: outlines,
+                                 velocity: reduceMotion ? .zero : feedback.velocity)
+                        .mask(TrackpadAreasShape(shapes: shapes).fill(style: FillStyle(eoFill: false)))
+                }
+                if trailOn {
+                    TrackpadTouchTrailView(trail: trail, origin: frame.origin)
+                        .mask(TrackpadAreasShape(shapes: shapes).fill(style: FillStyle(eoFill: false)))
+                }
+                if showBorder { border(shapes) }
+                guideOutlines(outlines)
+                ForEach(Array(zip(displays, outlines)), id: \.0.id) { display, outline in
+                    if let name = display.name, outline.width >= 52, outline.height >= 24 {
+                        Text(verbatim: name)
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .foregroundStyle(.white.opacity(0.30))
+                            .frame(width: outline.width - 12, alignment: .leading)
+                            .position(x: outline.midX, y: outline.minY + 11)
+                    }
+                }
+                if !displays.isEmpty, !guide.isEmpty { TrackpadCursorMarker(cursor: cursor, displays: displays, area: guide) }
+            }
+            .background {
+                if trailOn { TrackpadTouchTrailWatch(trail: trail).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            // Local to the watcher (it fills this view): checked on each touch, so a pane that
+            // moved or first laid out at zero size never leaves a stale frame behind.
+            .onAppear { trail.regions = areas }
+            .onChange(of: areas) { trail.regions = $0 }
+        }
+    }
+
+    /// Each area's outline, drawn in place: on the display's own edges where it reaches them,
+    /// curving with the glass in a screen corner, twelve points everywhere else.
+    private func outlineShapes(_ areas: [CGRect], origin: CGPoint) -> [(area: CGRect, shape: PaneOutlineShape)] {
+        let screen = PaneOutlineShape.screenBounds
+        let screenRadius = PaneOutlineShape.screenCornerRadius
+        return areas.map { area in
+            (area, PaneOutlineShape.following(screen: screen, screenRadius: screenRadius,
+                                              rect: area.offsetBy(dx: origin.x, dy: origin.y), inner: 12))
+        }
+    }
+
+    private func border(_ shapes: [(area: CGRect, shape: PaneOutlineShape)]) -> some View {
+        Canvas { context, _ in
+            for (area, shape) in shapes {
+                context.stroke(shape.inset(by: 0.75).path(in: area),
+                               with: .color(Color(uiColor: .separator)), lineWidth: 1.5)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func guideOutlines(_ outlines: [CGRect]) -> some View {
+        Canvas { context, _ in
+            for outline in outlines {
+                context.stroke(Path(roundedRect: outline, cornerRadius: 3),
+                               with: .color(.white.opacity(0.18)), lineWidth: 1)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The pad's areas as one shape (each with its own outline's corners), for masking.
+private struct TrackpadAreasShape: Shape {
+    let shapes: [(area: CGRect, shape: PaneOutlineShape)]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for (area, shape) in shapes { path.addPath(shape.path(in: area)) }
+        return path
+    }
+}
+
+/// Cursor samples invalidate only the marker while the dot grid and video keep their own cadence.
+private struct TrackpadCursorMarker: View {
+    @ObservedObject var cursor: TrackpadCursorPresentation
+    let displays: [TrackpadDisplayGeometry]
+    let area: CGRect
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let result = TrackpadDisplayGuideGeometry.layout(
+            displays: displays.map(\.bounds), cursor: cursor.location, in: area.size)
+        if let marker = result.cursor, let point = cursor.location,
+           let target = displays.first(where: { $0.bounds.contains(point) }) {
+            let topology = displays.flatMap { display in
+                [CGFloat(display.id), display.bounds.minX, display.bounds.minY,
+                 display.bounds.width, display.bounds.height]
+            }
+            Circle().fill(.white.opacity(0.65))
+                .frame(width: 6, height: 6)
+                .position(x: area.minX + marker.x, y: area.minY + marker.y)
+                .animation(reduceMotion ? nil : .linear(duration: TrackpadLayoutWire.sampleInterval), value: marker)
+                .id(topology + [CGFloat(target.id), area.minX, area.minY, area.width, area.height])
+        }
+    }
+}
+
+private nonisolated struct TrackpadDots: View, Animatable {
+    let areas: [CGRect]
+    let outlines: [CGRect]
+    var velocity: CGVector
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(velocity.dx, velocity.dy) }
+        set { velocity = .init(dx: newValue.first, dy: newValue.second) }
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            let radius = TrackpadDisplayGuideGeometry.dotRadius
+            // Limit the longest dimension to 1.6× the resting dot, even at fast flick speed.
+            let speed = hypot(velocity.dx, velocity.dy)
+            let fullStretch = min(1, speed / (ScrollMomentumConfig.maxReleaseVelocity / 4))
+            let maximumRadius = TrackpadDisplayGuideGeometry.stretchedDotRadius
+            let longRadius = radius + (maximumRadius - radius) * fullStretch
+            let ellipse = Path(ellipseIn: CGRect(x: -longRadius, y: -radius,
+                                                width: 2 * longRadius, height: 2 * radius))
+                .applying(CGAffineTransform(rotationAngle: atan2(velocity.dy, velocity.dx)))
+            var dots = Path()
+            for area in areas {
+                for center in TrackpadDisplayGuideGeometry.dotCenters(in: area, excluding: outlines) {
+                    dots.addPath(ellipse, transform: CGAffineTransform(translationX: center.x, y: center.y))
+                }
+            }
+            context.fill(dots, with: .color(.white.opacity(0.28)))
+        }
+    }
+}
+
+#if DEBUG
+/// An offline fixture for the actual Video Off presentation. The only state
+/// it changes is local to the fixture; there is no connection or input.
+private struct UITestTrackpadFixture: View {
+    static var displayCount: Int? {
+        ProcessInfo.processInfo.environment["MEOW_UITEST_TRACKPAD_DISPLAYS"].flatMap(Int.init)
+    }
+
+    let displayCount: Int
+    @State private var showChoice = true
+    @State private var videoOn = false
+    @State private var feedback = TrackpadScrollFeedback()
+    private let scrollMode = ProcessInfo.processInfo.environment["MEOW_UITEST_EDGE_SCROLL"]
+
+    var body: some View {
+        let displays = Array([
+            TrackpadDisplayGeometry(id: 1, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982), name: "Built-in Display"),
+            TrackpadDisplayGeometry(id: 2, bounds: CGRect(x: 1530, y: -260, width: 1920, height: 1080), name: "Studio Display"),
+        ].prefix(max(0, displayCount)))
+        ZStack(alignment: .top) {
+            Color(white: 0.07).ignoresSafeArea()
+                .accessibilityHidden(true)
+            if videoOn {
+                Text("Video on").accessibilityIdentifier("uitestTrackpadVideoOn")
+            } else {
+                GeometryReader { proxy in
+                    let area = CGRect(origin: .zero, size: proxy.size)
+                    let divisions = ControlReservedRegion.frames(of: .division, in: ControlReservedRegion.active(in: proxy))
+                    ZStack {
+                        if let scrollMode {
+                            UITestEdgeScrollSurface(area: area, divisions: divisions, mode: scrollMode, feedback: feedback)
+                        }
+                        TrackpadSurfaceDecoration(
+                            showDots: ProcessInfo.processInfo.environment["MEOW_UITEST_TRACKPAD_DOTS"] != "0",
+                            showBorder: true,
+                            dotAreas: VideoOffSurfaceGeometry.usablePieces(of: area, removing: divisions),
+                            guideArea: VideoOffSurfaceGeometry.usablePiece(of: area, removing: divisions),
+                            displays: displays, cursor: TrackpadCursorPresentation(location: displays.last.map {
+                                CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)
+                            }), feedback: feedback)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                if showChoice, scrollMode == nil {
+                    VideoOffStatus(onTurnOn: { videoOn = true }, onUseTrackpad: dismiss, onDismiss: dismiss)
+                        .frame(maxWidth: 400)
+                        .padding(.horizontal, 12)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preferredColorScheme(.dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("uitestTrackpadSurface")
+    }
+
+    private func dismiss() { showChoice = false }
+}
+
+private struct UITestEdgeScrollSurface: UIViewRepresentable {
+    let area: CGRect
+    let divisions: [CGRect]
+    let mode: String
+    let feedback: TrackpadScrollFeedback
+
+    func makeUIView(context: Context) -> VideoLayerView.VideoView {
+        let view = VideoLayerView.VideoView()
+        view.setVideoEnabled(false)
+        view.isAccessibilityElement = false
+        return view
+    }
+
+    func updateUIView(_ view: VideoLayerView.VideoView, context: Context) {
+        let preferences = ReceiverControlPreferences()
+        let edges: [ScrollStripEdge] = mode == "hidden" ? [] : preferences.activeScrollEdges(trackpad: mode != "video")
+        view.setScrollRailFrames(EdgeScrollStripGeometry.frames(edges: edges, in: area, avoiding: divisions))
+        view.setScrollOptions(momentum: true, sensitivity: EdgeScrollSensitivity.defaultValue, feedback: feedback)
+    }
+}
+#endif
+
+private struct ReceiverEdgeScrollOverlay: UIViewRepresentable {
+    let layer: EdgeScrollRailLayer
+    let touchExclusions: [CGRect]
+
+    func makeUIView(context: Context) -> EdgeScrollRailLayer { layer }
+    func updateUIView(_ view: EdgeScrollRailLayer, context: Context) {
+        view.touchExclusions = touchExclusions
+    }
+}
+
+/// Hit-test just the strips. Non-touch events pass through to the workspace;
+/// the video view still handles any hardware touches forwarded by a strip.
+private final class EdgeScrollRailLayer: UIView {
+    private weak var surface: VideoLayerView.VideoView?
+    var touchExclusions: [CGRect] = []
+
+    func install(_ strips: [EdgeScrollStrip], over surface: VideoLayerView.VideoView) {
+        self.surface = surface
+        subviews.forEach { $0.removeFromSuperview() }
+        strips.forEach { addSubview($0) }
+    }
+
+    override var next: UIResponder? { surface ?? super.next }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let event, event.type != .touches { return nil }
+        // Pane buttons can take their own touches without resizing the rail.
+        guard !touchExclusions.contains(where: { $0.contains(point) }) else { return nil }
+        // The strips count as picture touches even though they now live above it.
+        // VoiceOver's adjustable actions remain independent of direct hit testing.
+        guard let hit = super.hitTest(point, with: event), hit !== self,
+              let surface, surface.window === window,
+              surface.allowsPictureTouch(at: convert(point, to: surface)) else { return nil }
+        return hit
+    }
+}
+
+/// Touch ownership stays with the strip from contact to release.
+private final class EdgeScrollStrip: UIView {
+    let edge: ScrollStripEdge
+    weak var surface: VideoLayerView.VideoView?
+    var mayBegin: (() -> Bool)?
+    var onBegan: (() -> Void)?
+    var onDelta: ((CGFloat) -> Void)?
+    var onEnded: ((Bool) -> Bool)?
+    private weak var activeTouch: UITouch?
+    private var position: CGFloat = 0
+    private var interaction = EdgeScrollInteraction()
+    private var holdTask: Task<Void, Never>?
+    private let rail = UIView()
+    private let contact = UIView()
+    var isTracking: Bool { activeTouch != nil }
+
+    init(edge: ScrollStripEdge) {
+        self.edge = edge
+        super.init(frame: .zero)
+        rail.backgroundColor = .white
+        rail.layer.shadowColor = UIColor.black.cgColor
+        rail.layer.shadowOpacity = 0.45
+        rail.layer.shadowRadius = 1
+        rail.layer.shadowOffset = .zero
+        rail.isUserInteractionEnabled = false
+        contact.backgroundColor = .white
+        contact.isUserInteractionEnabled = false
+        addSubview(rail)
+        rail.addSubview(contact)
+        isAccessibilityElement = true
+        accessibilityLabel = edge.isVertical ? String(localized: "Vertical Scrollbar") : String(localized: "Horizontal Scrollbar")
+        accessibilityIdentifier = edge.isVertical ? "edgeScrollVertical" : "edgeScrollHorizontal"
+        accessibilityTraits = .adjustable
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("unsupported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateAppearance()
+    }
+
+    private func updateAppearance(animated: Bool = false) {
+        let expanded = interaction.isExpanded
+        accessibilityValue = expanded ? String(localized: "Expanded") : nil
+        let frames = EdgeScrollStripGeometry.visualFrames(edge: edge, size: bounds.size,
+                                                           expanded: expanded, position: position)
+        let update = {
+            self.rail.frame = frames.rail
+            self.rail.layer.cornerRadius = min(frames.rail.width, frames.rail.height) / 2
+            self.rail.backgroundColor = UIColor.white.withAlphaComponent(expanded ? 0.62 : 0.27)
+            self.contact.frame = frames.contact
+            self.contact.layer.cornerRadius = min(frames.contact.width, frames.contact.height) / 2
+            self.contact.alpha = self.isTracking ? 0.85 : 0
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.88,
+                           initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: update)
+        } else {
+            update()
+        }
+    }
+
+    private func location(of touch: UITouch) -> CGFloat {
+        let point = touch.location(in: self)
+        return edge.isVertical ? point.y : point.x
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let otherTouches = touches.filter { $0.type != .direct }
+        if !otherTouches.isEmpty { super.touchesBegan(otherTouches, with: event) }
+        guard activeTouch == nil, let touch = touches.first(where: { $0.type == .direct }),
+              mayBegin?() != false,
+              event?.allTouches?.contains(where: {
+                  $0.view === surface && $0.phase != .ended && $0.phase != .cancelled
+              }) != true else { return }
+        activeTouch = touch
+        position = location(of: touch)
+        holdTask?.cancel()
+        holdTask = nil
+        interaction.begin()
+        onBegan?()
+        updateAppearance(animated: true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let otherTouches = touches.filter { $0.type != .direct }
+        if !otherTouches.isEmpty { super.touchesMoved(otherTouches, with: event) }
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        let next = location(of: touch)
+        let delta = next - position
+        position = next
+        updateAppearance()
+        if delta != 0 { onDelta?(delta) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let otherTouches = touches.filter { $0.type != .direct }
+        if !otherTouches.isEmpty { super.touchesEnded(otherTouches, with: event) }
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        finish(released: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let otherTouches = touches.filter { $0.type != .direct }
+        if !otherTouches.isEmpty { super.touchesCancelled(otherTouches, with: event) }
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        finish(released: false)
+    }
+
+    override func accessibilityIncrement() { accessibilityScrollStep(-40) }
+    override func accessibilityDecrement() { accessibilityScrollStep(40) }
+
+    private func accessibilityScrollStep(_ delta: CGFloat) {
+        guard mayBegin?() != false else { return }
+        holdTask?.cancel()
+        holdTask = nil
+        interaction.begin()
+        onBegan?()
+        onDelta?(delta)
+        finish(released: false)
+    }
+
+    func cancelScroll() {
+        let wasTracking = isTracking
+        activeTouch = nil
+        holdTask?.cancel()
+        holdTask = nil
+        interaction.reset()
+        updateAppearance()
+        if wasTracking { _ = onEnded?(false) }
+    }
+
+    func momentumEnded() {
+        interaction.momentumEnded(now: CACurrentMediaTime())
+        scheduleIdle()
+    }
+
+    private func finish(released: Bool) {
+        activeTouch = nil
+        let coasting = onEnded?(released) ?? false
+        interaction.end(coasting: coasting, now: CACurrentMediaTime())
+        updateAppearance(animated: true)
+        scheduleIdle()
+    }
+
+    private func scheduleIdle() {
+        guard let holdUntil = interaction.holdUntil else { return }
+        holdTask?.cancel()
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, holdUntil - CACurrentMediaTime())))
+            guard let self, !Task.isCancelled else { return }
+            self.holdTask = nil
+            self.interaction.settle(now: CACurrentMediaTime())
+            self.updateAppearance(animated: true)
+        }
+    }
+}
 
 /// One-time note after Natural Touch became the default: what changed and
 /// where Classic is. Shown once; dismissed by the button or after a while.

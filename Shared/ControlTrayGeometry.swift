@@ -297,26 +297,226 @@ enum VideoOffSurfaceGeometry {
     /// deterministic); `controlGap` separates it from the fold. Without an
     /// intersecting division the rectangle is returned unchanged.
     static func usablePiece(of available: CGRect, removing divisions: [CGRect]) -> CGRect {
-        let splitters = divisions
-            .map { $0.insetBy(dx: -controlGap, dy: -controlGap).intersection(available) }
-            .filter { !$0.isNull && !$0.isEmpty }
-        guard !splitters.isEmpty else { return available }
-        let columns = ControlPlacementArea.segments(
-            of: available, removing: splitters.filter { $0.height >= $0.width }, horizontal: true)
-        let rows = ControlPlacementArea.segments(
-            of: available, removing: splitters.filter { $0.height < $0.width }, horizontal: false)
-        let pieces = columns.flatMap { column in
-            rows.map { column.intersection($0) }
-        }.filter { !$0.isNull && !$0.isEmpty }
         func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
-        return pieces.reduce(nil as CGRect?) { best, piece in
+        return usablePieces(of: available, removing: divisions).reduce(nil as CGRect?) { best, piece in
             guard let best else { return piece }
             return area(piece) >= area(best) ? piece : best
         } ?? .zero
     }
+
+    /// Noninteractive surface decoration may occupy both usable sides of a fold.
+    static func usablePieces(of available: CGRect, removing divisions: [CGRect]) -> [CGRect] {
+        guard !available.isNull, !available.isEmpty else { return [] }
+        let splitters = divisions
+            .map { $0.insetBy(dx: -controlGap, dy: -controlGap).intersection(available) }
+            .filter { !$0.isNull && !$0.isEmpty }
+        guard !splitters.isEmpty else { return [available] }
+        let columns = ControlPlacementArea.segments(
+            of: available, removing: splitters.filter { $0.height >= $0.width }, horizontal: true)
+        let rows = ControlPlacementArea.segments(
+            of: available, removing: splitters.filter { $0.height < $0.width }, horizontal: false)
+        return columns.flatMap { column in
+            rows.map { column.intersection($0) }
+        }.filter { !$0.isNull && !$0.isEmpty }
+    }
+
+    /// A table fold puts short-lived actions on the stable lower half when they fit there.
+    static func choicePiece(of available: CGRect, removing divisions: [CGRect]) -> CGRect {
+        if let fold = divisions.first(where: { $0.width > $0.height && $0.intersects(available) }),
+           let lower = usablePieces(of: available, removing: divisions)
+            .filter({ $0.minY >= fold.maxY && $0.height >= 180 })
+            .max(by: { $0.width < $1.width }) {
+            return lower
+        }
+        return usablePiece(of: available, removing: divisions)
+    }
+}
+
+enum TrackpadDisplayGuideGeometry {
+    static let dotRadius: CGFloat = 1.1
+    static let stretchedDotRadius: CGFloat = dotRadius * 1.6
+
+    static func dotCenters(in surface: CGRect, excluding outlines: [CGRect]) -> [CGPoint] {
+        let spacing: CGFloat = 28
+        guard !surface.isNull, !surface.isEmpty, surface.width.isFinite, surface.height.isFinite else { return [] }
+        let excluded = outlines.map { $0.insetBy(dx: -stretchedDotRadius, dy: -stretchedDotRadius) }
+        return stride(from: surface.minY + spacing / 2, to: surface.maxY, by: spacing).flatMap { y in
+            stride(from: surface.minX + spacing / 2, to: surface.maxX, by: spacing).compactMap { x in
+                let point = CGPoint(x: x, y: y)
+                return excluded.contains(where: { $0.contains(point) }) ? nil : point
+            }
+        }
+    }
+
+    struct Layout {
+        let outlines: [CGRect]
+        let cursor: CGPoint?
+    }
+
+    static func layout(displays: [CGRect], cursor: CGPoint?, in size: CGSize) -> Layout {
+        let displays = displays.filter {
+            $0.width > 0 && $0.height > 0 &&
+                $0.minX.isFinite && $0.maxX.isFinite && $0.minY.isFinite && $0.maxY.isFinite
+        }
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+              let first = displays.first else { return Layout(outlines: [], cursor: nil) }
+
+        func contains(_ rect: CGRect, _ point: CGPoint) -> Bool {
+            (rect.minX...rect.maxX).contains(point.x) && (rect.minY...rect.maxY).contains(point.y)
+        }
+        let knownCursor = cursor.flatMap { point in
+            displays.contains(where: { contains($0, point) }) ? point : nil
+        }
+        if displays.count == 1 {
+            let marker = knownCursor.map {
+                CGPoint(x: ($0.x - first.minX) / first.width * size.width,
+                        y: ($0.y - first.minY) / first.height * size.height)
+            }
+            return Layout(outlines: [], cursor: marker)
+        }
+
+        let desktop = displays.reduce(first) { $0.union($1) }
+        let margin = min(12, size.width / 4, size.height / 4)
+        let scale = min((size.width - 2 * margin) / desktop.width, (size.height - 2 * margin) / desktop.height)
+        let fitOrigin = CGPoint(x: (size.width - desktop.width * scale) / 2,
+                                y: (size.height - desktop.height * scale) / 2)
+        func map(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: fitOrigin.x + (point.x - desktop.minX) * scale,
+                    y: fitOrigin.y + (point.y - desktop.minY) * scale)
+        }
+        return Layout(outlines: displays.map {
+            CGRect(origin: map($0.origin), size: CGSize(width: $0.width * scale, height: $0.height * scale))
+        }, cursor: knownCursor.map(map))
+    }
+}
+
+enum EdgeScrollStripGeometry {
+    /// A corner occlusion can inflate UIKit's safe inset for a whole side.
+    /// Recover that side for the rails when the system reports its exact
+    /// footprint. The caller still supplies the occlusion as an obstacle.
+    static func placementArea(canvas: CGRect, safeArea: CGRect, occlusions: [CGRect]) -> CGRect {
+        guard !safeArea.isNull, !safeArea.isEmpty else { return safeArea }
+        let tolerance: CGFloat = 1
+        let leftHasLocalOcclusion = occlusions.contains {
+            $0.intersects(canvas) && $0.minX <= canvas.minX + tolerance
+                && abs($0.maxX - safeArea.minX) <= tolerance
+        }
+        let rightHasLocalOcclusion = occlusions.contains {
+            $0.intersects(canvas) && $0.maxX >= canvas.maxX - tolerance
+                && abs($0.minX - safeArea.maxX) <= tolerance
+        }
+        let minX = leftHasLocalOcclusion ? canvas.minX : safeArea.minX
+        let maxX = rightHasLocalOcclusion ? canvas.maxX : safeArea.maxX
+        return CGRect(x: minX, y: safeArea.minY, width: maxX - minX, height: safeArea.height)
+    }
+
+    /// Rails fit around existing controls and system geometry. A perpendicular
+    /// rail gives way at the shared corner.
+    static func frames(edges: [ScrollStripEdge], in safeArea: CGRect,
+                       avoiding obstacles: [CGRect]) -> [ScrollStripEdge: CGRect] {
+        var occupied = obstacles
+        var rails: [ScrollStripEdge: CGRect] = [:]
+        for edge in edges {
+            guard let rail = frame(on: edge, in: safeArea, avoiding: occupied) else { continue }
+            rails[edge] = rail
+            occupied.append(rail)
+        }
+        return rails
+    }
+
+    /// The contact marker is in the rail's own coordinates and stays inset
+    /// from its capsule ends. Expansion keeps the screen-facing edge fixed.
+    static func visualFrames(edge: ScrollStripEdge, size: CGSize, expanded: Bool,
+                             position: CGFloat) -> (rail: CGRect, contact: CGRect) {
+        let length = edge.isVertical ? size.height : size.width
+        let cross = edge.isVertical ? size.width : size.height
+        let thickness = min(expanded ? 13 : 3, max(0, cross - 8))
+        let outerOrigin = min(4, cross / 2)
+        let origin = edge == .left || edge == .top ? outerOrigin : cross - outerOrigin - thickness
+        let inset: CGFloat = 1
+        let contactLength = min(72, max(0, length - 2 * inset))
+        let start = max(inset, min(length - contactLength - inset, position - contactLength / 2))
+        let contactThickness = max(0, thickness - 2 * inset)
+        if edge.isVertical {
+            return (CGRect(x: origin, y: 0, width: thickness, height: length),
+                    CGRect(x: inset, y: start, width: contactThickness, height: contactLength))
+        }
+        return (CGRect(x: 0, y: origin, width: length, height: thickness),
+                CGRect(x: start, y: inset, width: contactLength, height: contactThickness))
+    }
+
+    static func frame(on edge: ScrollStripEdge, in safeArea: CGRect, avoiding obstacles: [CGRect]) -> CGRect? {
+        func transpose(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width)
+        }
+        func reflect(_ rect: CGRect) -> CGRect {
+            CGRect(x: -rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
+        }
+        func toRightEdge(_ rect: CGRect) -> CGRect {
+            let vertical = edge.isVertical ? rect : transpose(rect)
+            return edge == .left || edge == .top ? reflect(vertical) : vertical
+        }
+        guard !safeArea.isEmpty, !safeArea.isNull,
+              let segment = frame(in: toRightEdge(safeArea),
+                                  avoiding: obstacles.filter { !$0.isEmpty && !$0.isNull }.map(toRightEdge),
+                                  preferredLength: edge.isVertical ? nil : safeArea.width * 0.6)
+        else { return nil }
+        let vertical = edge == .left || edge == .top ? reflect(segment) : segment
+        return edge.isVertical ? vertical : transpose(vertical)
+    }
+
+    /// Find the longest uninterrupted strip in the nearest usable column.
+    /// A horizontal rail can move past the control rows to find better travel.
+    static func frame(in safeArea: CGRect, avoiding obstacles: [CGRect], preferredLength: CGFloat? = nil) -> CGRect? {
+        let edgeGap: CGFloat = 8
+        let targetWidth: CGFloat = 32
+        let minimumHeight: CGFloat = 44
+        guard !safeArea.isNull, safeArea.width >= targetWidth + 2 * edgeGap,
+              safeArea.height >= minimumHeight + 2 * edgeGap else { return nil }
+        let clearances = obstacles
+            .filter { !$0.isNull && !$0.isEmpty }
+            .map { $0.insetBy(dx: -4, dy: -4) }
+        let outerEdge = safeArea.maxX - edgeGap
+        let innerLimit = max(safeArea.midX, safeArea.maxX - 120, safeArea.minX + edgeGap + targetWidth)
+        // A vertical tray may occupy the entire outer column in landscape.
+        // In that case use the nearest free column beside it on the right.
+        let rightEdges = [outerEdge] + clearances.map(\.minX)
+            .filter { $0 >= innerLimit && $0 < outerEdge }.sorted(by: >)
+        var longest: CGRect?
+        for rightEdge in rightEdges {
+            let rail = CGRect(x: rightEdge - targetWidth, y: safeArea.minY + edgeGap,
+                              width: targetWidth, height: safeArea.height - 2 * edgeGap)
+            let crossing = clearances.filter { !$0.intersection(rail).isEmpty }
+            guard let segment = ControlPlacementArea.segments(of: rail, removing: crossing, horizontal: false)
+                .max(by: { $0.height < $1.height }), segment.height >= minimumHeight else { continue }
+            if segment.height >= (preferredLength ?? minimumHeight) { return segment }
+            if segment.height > (longest?.height ?? 0) { longest = segment }
+        }
+        return longest
+    }
 }
 
 enum ControlTrayGeometry {
+    struct ShortcutPaletteGrid {
+        let rows: Int
+        let columns: Int
+        let portrait: Bool
+
+        func row(for index: Int) -> Int {
+            portrait ? index / columns : index % rows
+        }
+    }
+
+    /// At most eight keys along one line; nine wraps on compact phones in
+    /// either orientation. Rendering and sizing share the same shape.
+    static func shortcutPaletteGrid(count: Int, portrait: Bool) -> ShortcutPaletteGrid {
+        let count = max(count, 1)
+        let lines = count > 8 ? 2 : 1
+        let along = Int(ceil(Double(count) / Double(lines)))
+        return ShortcutPaletteGrid(rows: portrait ? lines : along,
+                                   columns: portrait ? along : lines, portrait: portrait)
+    }
+
     /// Base placement always uses the raw/full container — or, while an
     /// active division splits it, the usable piece at the effective outer
     /// edge (`ControlPlacementArea`). `avoidNotch` affects only the final
@@ -588,16 +788,31 @@ extension ControlTrayGeometry {
         }
 
         var frames: [CGRect]
+        // The pieces a portrait row is split across when a vertical fold
+        // crosses a row too wide for the piece it would otherwise fill.
+        var rowPieces: [CGRect] = []
         if portrait {
             let sizes = groupSizes.map(bounded)
             let totalWidth = sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * groupGap
-            var x = visible.midX - totalWidth / 2
             let rowHeight = sizes.map(\.height).max() ?? 0
             let y = mainTrayFrame.minY - spacing - rowHeight
-            frames = sizes.map { size in
-                let frame = CGRect(x: x, y: y, width: size.width, height: size.height)
-                x += size.width + groupGap
-                return frame
+            let wanted = groupSizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, groupSizes.count - 1)) * groupGap
+            let split = wanted > visible.width - margin * 2
+                ? ControlFoldGeometry.groupRow(
+                    sizes: zip(groupSizes, sizes).map { CGSize(width: $0.width, height: $1.height) },
+                    groupGap: groupGap, y: y, height: rowHeight, container: fullVisible,
+                    divisions: ControlReservedRegion.frames(of: .division, in: reservedRegions), margin: margin)
+                : nil
+            if let split {
+                frames = split.frames
+                rowPieces = split.pieces
+            } else {
+                var x = visible.midX - totalWidth / 2
+                frames = sizes.map { size in
+                    let frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+                    x += size.width + groupGap
+                    return frame
+                }
             }
         } else if bottomRow, groupSizes.count > 1 {
             // Landscape with `bottomRow`: the first group keeps the top corner and every other
@@ -680,10 +895,17 @@ extension ControlTrayGeometry {
         // group back onto the tray it just cleared. Each frame is processed
         // independently, therefore only an actually-colliding group moves.
         let protectedFrames = !portrait && position == .sameSide ? [mainTrayFrame] : []
+        // `visible`, or — for a row split around a fold — the piece holding the frame.
+        func home(of frame: CGRect) -> CGRect {
+            guard let piece = rowPieces.first(where: { frame.midX >= $0.minX && frame.midX <= $0.maxX }) else {
+                return visible
+            }
+            return CGRect(x: piece.minX, y: visible.minY, width: piece.width, height: visible.height)
+        }
         frames = frames.map {
             displaced($0, avoiding: collisionFrame,
                       alsoAvoiding: protectedFrames,
-                      within: visible.insetBy(dx: margin, dy: margin),
+                      within: home(of: $0).insetBy(dx: margin, dy: margin),
                       axis: portrait ? .horizontal : .vertical, spacing: spacing)
         }
         frames = frames.map {
@@ -691,14 +913,36 @@ extension ControlTrayGeometry {
                                 portrait: portrait, notchSide: notchSide)
         }
         let obstacles = reservedObstacles(reservedRegions, avoidNotch: avoidNotch)
-        return frames.map { frame in
+        var placed = frames.map { frame in
             var result = frame
-            result.origin.x = clamp(result.origin.x, min: visible.minX + margin, max: visible.maxX - margin - result.width)
+            let piece = home(of: frame)
+            result.origin.x = clamp(result.origin.x, min: piece.minX + margin, max: piece.maxX - margin - result.width)
             result.origin.y = clamp(result.origin.y, min: visible.minY + margin, max: visible.maxY - margin - result.height)
             return avoidingReservedRegions(result, obstacles: obstacles,
                                            within: fullVisible.insetBy(dx: margin, dy: margin),
                                            alsoAvoiding: [mainTrayFrame] + (collisionFrame.map { [$0] } ?? []))
         }
+        // A notch can push the outer bottom group into the next group after
+        // the row has been laid out. Keep its corrected anchor and move only
+        // the overlapping neighbour inward if the row has room.
+        guard avoidNotch, !portrait, bottomRow, placed.count > 2 else { return placed }
+        let side = position == .sameSide ? mainSide : mainSide.opposite
+        let available = visible.insetBy(dx: margin, dy: margin)
+        let protected = obstacles + unsafeRegions(in: container, safeInsets: safeInsets, notchSide: notchSide)
+            + [mainTrayFrame, placed[0]] + (collisionFrame.map { [$0] } ?? [])
+        for index in 2..<placed.count {
+            let previous = placed[index - 1]
+            let frame = placed[index]
+            guard frame.intersects(previous) else { continue }
+            let dx = side == .leading ? previous.maxX + groupGap - frame.minX
+                : previous.minX - groupGap - frame.maxX
+            let adjusted = frame.offsetBy(dx: dx, dy: 0)
+            if available.contains(adjusted),
+               protected.allSatisfy({ !$0.intersects(adjusted) }) {
+                placed[index] = adjusted
+            }
+        }
+        return placed
     }
 
     /// Nudges `frame` clear of `avoid` along `axis` — up/down in portrait
@@ -772,6 +1016,82 @@ enum WorkspaceOverlayPlacement {
         return r.isNull || r.isEmpty ? picture : r
     }
 
+    /// Use the first usable part of a pane's top row for its tabs.
+    static func paneTitleRow(pane: CGRect, safe: CGRect?, avoiding controls: [CGRect]) -> CGRect {
+        let area = usable(picture: pane, safe: safe)
+        let row = CGRect(x: area.minX, y: area.minY, width: area.width, height: min(area.height, paneTitleHeight))
+        // The top row's first clear run, else one lower in the pane, below the controls in the
+        // way (`WorkspacePaneReach`): the tabs are never left under a tray while room is left.
+        func rect(_ r: CGRect) -> WorkspaceRect { WorkspaceRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height)) }
+        let safeRect = safe.flatMap { s -> WorkspaceRect? in
+            let i = pane.intersection(s)
+            return i.isNull || i.isEmpty ? nil : rect(s)
+        }
+        if let r = WorkspacePaneReach.titleRow(pane: rect(pane), safe: safeRect,
+                                               avoiding: controls.filter { !$0.isNull && !$0.isEmpty }.map(rect)) {
+            return CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
+        }
+        return row
+    }
+
+    /// The pane menu bar's own row, used when it doesn't fit beside the tabs: from just below
+    /// the title row (`titleRow`) down, the first run inside the pane where the whole bar fits
+    /// clear of the controls: at least `minimumWidth` wide (what the bar needs to be drawn) and
+    /// `footprint` tall (its top inset and menu button, or titles only), never reaching past the
+    /// pane. Where no run fits, the row it always had (like the tabs, which also stay in their
+    /// top row when no clear one is left) if the whole bar fits in the pane there; else nil, no
+    /// bar in this pane (its tabs, and a double tap on them for full screen, still work).
+    static func paneMenuRow(pane: CGRect, titleRow: CGRect, safe: CGRect?, avoiding controls: [CGRect],
+                            minimumWidth: CGFloat, footprint: CGFloat = paneMenuFootprint) -> CGRect? {
+        let area = usable(picture: pane, safe: safe)
+        let top = titleRow.minY + paneMenuRowOffset
+        let fallback = CGRect(x: titleRow.minX, y: top, width: titleRow.width, height: paneTitleHeight)
+        let blocks = controls.filter { !$0.isNull && !$0.isEmpty }.map { $0.insetBy(dx: -gap, dy: -gap) }
+        var y = max(top, area.minY)
+        for _ in 0...blocks.count {
+            guard y + footprint <= area.maxY else { break }
+            let band = CGRect(x: area.minX, y: y, width: area.width, height: footprint)
+            let hits = blocks.filter { $0.intersects(band) }.sorted { $0.minX < $1.minX }
+            var x = area.minX
+            for hit in hits + [CGRect(x: area.maxX, y: y, width: 0, height: footprint)] {
+                // The same test the bar draws by (`PaneMenuBar`): exactly its minimum width.
+                if min(hit.minX, area.maxX) - x >= minimumWidth {
+                    return CGRect(x: x, y: y, width: min(hit.minX, area.maxX) - x, height: paneTitleHeight)
+                }
+                x = max(x, hit.maxX)
+            }
+            guard let next = hits.map(\.maxY).filter({ $0 > y }).min() else { break }
+            y = next
+        }
+        return fallback.minY + footprint <= area.maxY && fallback.width >= minimumWidth ? fallback : nil
+    }
+
+    /// Where the pane menu bar goes: beside the tabs (`labelsEnd` on), when `barWidth` fits
+    /// there and its 44 pt menu button stays inside the pane; else its own row
+    /// (`paneMenuRow`); nil when neither fits (no bar in this pane).
+    static func paneMenuBar(pane: CGRect, titleRow: CGRect, labelsEnd: CGFloat, safe: CGRect?,
+                            avoiding controls: [CGRect], barWidth: CGFloat, minimumWidth: CGFloat,
+                            footprint: CGFloat = paneMenuFootprint) -> (row: CGRect, besideTitle: Bool)? {
+        let area = usable(picture: pane, safe: safe)
+        if PaneMenuBarPlacement.fitsBesideTitle(labelsEnd: labelsEnd, pane: titleRow, barWidth: barWidth),
+           titleRow.minY + footprint <= area.maxY {
+            return (CGRect(x: labelsEnd - 2, y: titleRow.minY, width: titleRow.maxX - labelsEnd + 2,
+                           height: titleRow.height), true)
+        }
+        return paneMenuRow(pane: pane, titleRow: titleRow, safe: safe, avoiding: controls,
+                           minimumWidth: minimumWidth, footprint: footprint).map { ($0, false) }
+    }
+
+    /// The menu bar's row starts this far below the title row's top (its bar at 36, as before).
+    static let paneMenuRowOffset: CGFloat = 31
+    /// The menu bar is drawn this far down its row.
+    static let paneMenuBarInset: CGFloat = 5
+    /// What the menu bar takes below its row's top with its own menu button: its inset and the
+    /// 44 pt button. A titles-only bar takes its inset and its 28 pt height
+    /// (`paneMenuTitlesFootprint`); each placement is given the one it draws.
+    static let paneMenuFootprint: CGFloat = paneMenuBarInset + 44
+    static let paneMenuTitlesFootprint: CGFloat = paneMenuBarInset + 28
+
     /// The placement chip ("Pane · Circle to switch"): centred at the top of the picture, below
     /// the notch, the Dynamic Island and the status bar. Where it would cover a pane's title or a
     /// float's title pill it slides beside them along that row, or steps down below them.
@@ -815,7 +1135,8 @@ enum WorkspaceOverlayPlacement {
     /// area, never off the float; the float itself stays where it is. Past the picture's top or
     /// side (gliding into or out of an edge) it keeps the place it has at that edge and moves
     /// with the float, instead of sliding along it.
-    static func floatPill(content: CGRect, size: CGSize, safe: CGRect?, picture: CGRect) -> CGRect {
+    static func floatPill(content: CGRect, size: CGSize, safe: CGRect?, picture: CGRect,
+                          avoiding rails: [CGRect] = []) -> CGRect {
         // Placed as on the same float just inside the picture, then moved back with it.
         let dx = max(picture.minX - content.minX, 0) + min(picture.maxX - content.maxX, 0)
         let dy = max(picture.minY - content.minY, 0)
@@ -827,7 +1148,14 @@ enum WorkspaceOverlayPlacement {
             if c.x - hw < safe.minX { c.x = min(safe.minX + hw, inside.maxX) }
             if c.x + hw > safe.maxX { c.x = max(safe.maxX - hw, inside.minX) }
         }
-        return CGRect(x: c.x - dx - size.width / 2, y: c.y - dy - size.height / 2, width: size.width, height: size.height)
+        let pill = CGRect(x: c.x - dx - size.width / 2, y: c.y - dy - size.height / 2, width: size.width, height: size.height)
+        return floatPillClearingRails(pill, safe: safe, picture: picture, rails: rails)
+    }
+
+    static func floatPillClearingRails(_ pill: CGRect, safe: CGRect?, picture: CGRect,
+                                       rails: [CGRect]) -> CGRect {
+        ControlTrayGeometry.avoidingReservedRegions(pill, obstacles: rails,
+                                                   within: usable(picture: picture, safe: safe))
     }
 
     /// The centre of a float's grabber (a 28 pt tall touch area under the window): just below it,
@@ -869,5 +1197,32 @@ enum WorkspaceOverlayPlacement {
             y = below
         }
         return CGRect(x: centred, y: top, width: w, height: h)
+    }
+}
+
+/// How an outline drawn on the phone's screen meets the screen's rounded corners: it lies on the
+/// display's own edges, and a corner that sits in a corner of the screen takes the display's
+/// radius, so the line follows the glass all the way round instead of being cut off by it. Every
+/// other corner keeps `inner`. With no rounded screen (`screenRadius` 0) every corner keeps `inner`.
+enum ScreenCornerRounding {
+    struct Radii: Equatable {
+        var topLeading: CGFloat
+        var topTrailing: CGFloat
+        var bottomTrailing: CGFloat
+        var bottomLeading: CGFloat
+    }
+
+    /// `rect` and `screen` in the same (global) coordinates.
+    static func radii(rect: CGRect, screen: CGRect?, screenRadius: CGFloat, inner: CGFloat,
+                      tolerance: CGFloat = 2) -> Radii {
+        guard screenRadius > 0, let screen else {
+            return Radii(topLeading: inner, topTrailing: inner, bottomTrailing: inner, bottomLeading: inner)
+        }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < tolerance }
+        let left = near(rect.minX, screen.minX), right = near(rect.maxX, screen.maxX)
+        let top = near(rect.minY, screen.minY), bottom = near(rect.maxY, screen.maxY)
+        func corner(_ outer: Bool) -> CGFloat { outer ? screenRadius : inner }
+        return Radii(topLeading: corner(left && top), topTrailing: corner(right && top),
+                     bottomTrailing: corner(right && bottom), bottomLeading: corner(left && bottom))
     }
 }

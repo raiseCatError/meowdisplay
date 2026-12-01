@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum ControlModifier: String, Codable, CaseIterable, Hashable, Identifiable {
@@ -353,6 +354,10 @@ struct ControlProfile: Codable, Equatable, Identifiable {
     var slot: ControlProfileSlot
     var trayItems: [TrayItemConfiguration]
     var palettes: [ChordPalette]
+    /// The Main Tray's order in landscape once it was rearranged there
+    /// (Rearrange Controls); nil keeps `trayItems`' order. Visibility
+    /// always comes from `trayItems`.
+    var landscapeTrayOrder: [ControlTrayItem]? = nil
     var id: String { slot.rawValue }
 
     var visibleTrayItems: [ControlTrayItem] {
@@ -405,6 +410,8 @@ extension ControlProfile {
                 shortcut("undo", "Undo", "Z", 29, command),
                 shortcut("select-all", "Select All", "A", 4, command),
                 shortcut("close", "Close", "W", 26, command),
+                shortcut("quit", "Quit App", "Q", 20, command),
+                shortcut("new-tab", "New Tab", "T", 23, command),
                 shortcut("spotlight", "Spotlight", "Space", 44, command),
             ]),
             ChordPalette(chord: commandOption, actions: [
@@ -428,6 +435,67 @@ extension ControlProfile {
     private static func shortcut(_ id: String, _ title: String, _ key: String,
                                  _ usage: Int, _ chord: ModifierChord) -> ShortcutItem {
         ShortcutItem(id: id, title: title, displayKey: key, usage: usage, modifiers: chord)
+    }
+
+    /// The Command palette exactly as it shipped before ⌘T New Tab was added
+    /// (schema 21). Frozen on purpose rather than derived from `canonical`,
+    /// which keeps moving: it is only used to recognise a palette the user
+    /// never edited.
+    private static let commandPaletteBeforeNewTab: [ShortcutItem] = {
+        let command = ModifierChord([.command])
+        return [
+            shortcut("copy", "Copy", "C", 6, command),
+            shortcut("paste", "Paste", "V", 25, command),
+            shortcut("cut", "Cut", "X", 27, command),
+            shortcut("undo", "Undo", "Z", 29, command),
+            shortcut("select-all", "Select All", "A", 4, command),
+            shortcut("close", "Close", "W", 26, command),
+            shortcut("spotlight", "Spotlight", "Space", 44, command),
+        ]
+    }()
+
+    /// Frozen schema-22 default. Never derive an old default from today's
+    /// canonical palette: exact equality protects every user customization.
+    private static let commandPaletteBeforeQuit: [ShortcutItem] = {
+        let command = ModifierChord([.command])
+        return [
+            shortcut("copy", "Copy", "C", 6, command),
+            shortcut("paste", "Paste", "V", 25, command),
+            shortcut("cut", "Cut", "X", 27, command),
+            shortcut("undo", "Undo", "Z", 29, command),
+            shortcut("select-all", "Select All", "A", 4, command),
+            shortcut("close", "Close", "W", 26, command),
+            shortcut("new-tab", "New Tab", "T", 23, command),
+            shortcut("spotlight", "Spotlight", "Space", 44, command),
+        ]
+    }()
+
+    func addingQuitToUntouchedCommandPalette() -> ControlProfile {
+        let command = ModifierChord([.command])
+        guard let index = palettes.firstIndex(where: { $0.chord == command }),
+              palettes[index].actions == Self.commandPaletteBeforeQuit,
+              let closeIndex = palettes[index].actions.firstIndex(where: { $0.id == "close" }),
+              let quit = Self.canonical(slot: slot).actions(for: command).first(where: { $0.id == "quit" })
+        else { return self }
+        var result = self
+        result.palettes[index].actions.insert(quit, at: closeIndex + 1)
+        return result
+    }
+
+    /// Schema 22: adds ⌘T New Tab (right after Close) to a Command palette
+    /// that still equals the previous canonical one. Any palette the user
+    /// reordered, trimmed, extended or restyled is returned unchanged, and so
+    /// is one that already holds the item.
+    func addingNewTabToUntouchedCommandPalette() -> ControlProfile {
+        let command = ModifierChord([.command])
+        guard let index = palettes.firstIndex(where: { $0.chord == command }),
+              palettes[index].actions == Self.commandPaletteBeforeNewTab,
+              let closeIndex = palettes[index].actions.firstIndex(where: { $0.id == "close" }),
+              let newTab = Self.canonical(slot: slot).actions(for: command).first(where: { $0.id == "new-tab" })
+        else { return self }
+        var result = self
+        result.palettes[index].actions.insert(newTab, at: closeIndex + 1)
+        return result
     }
 }
 
@@ -566,6 +634,12 @@ func appGestureCommandDisplayText(for shortcut: KeyboardShortcut) -> String {
 /// without the architecture assuming there are ever exactly two of them or
 /// what they contain. Ordinary `Int`s rather than a named enum for the same
 /// reason: adding a new one is just a new integer, not a schema change.
+/// One Function Tray button's place in an orientation's own order.
+struct FunctionTrayOrderEntry: Codable, Equatable {
+    var id: String
+    var group: Int
+}
+
 struct FunctionTrayItemConfiguration: Codable, Equatable, Identifiable {
     var item: ShortcutItem
     var isVisible: Bool
@@ -597,6 +671,10 @@ struct FunctionTrayItemConfiguration: Codable, Equatable, Identifiable {
 struct FunctionTrayProfile: Codable, Equatable, Identifiable {
     var slot: ControlProfileSlot
     var items: [FunctionTrayItemConfiguration]
+    /// The Function Tray's order and clusters in landscape once it was
+    /// rearranged there (Rearrange Controls); nil keeps `items`' own.
+    /// Visibility, names and faces always come from `items`.
+    var landscapeOrder: [FunctionTrayOrderEntry]? = nil
     var id: String { slot.rawValue }
 
     var visibleItems: [ShortcutItem] {
@@ -637,7 +715,11 @@ struct FunctionTrayProfile: Codable, Equatable, Identifiable {
     /// customized — saving any other receiver setting writes the trays too —
     /// so it takes today's default instead, new visible actions included.
     func resolvingCanonicalMetadata() -> FunctionTrayProfile {
-        if isEarlierReleaseDefault { return Self.canonical(slot: slot) }
+        if isEarlierReleaseDefault {
+            var fresh = Self.canonical(slot: slot)
+            fresh.landscapeOrder = landscapeOrder
+            return fresh
+        }
         let canonical = Self.canonical(slot: slot).items
         let canonicalByID = Dictionary(uniqueKeysWithValues: canonical.map { ($0.id, $0.item) })
         let savedIDs = Set(items.map(\.id))
@@ -652,7 +734,7 @@ struct FunctionTrayProfile: Codable, Equatable, Identifiable {
         let added = canonical.filter { !savedIDs.contains($0.id) }.map {
             FunctionTrayItemConfiguration(item: $0.item, isVisible: false, group: $0.group)
         }
-        return FunctionTrayProfile(slot: slot, items: resolved + added)
+        return FunctionTrayProfile(slot: slot, items: resolved + added, landscapeOrder: landscapeOrder)
     }
 
     /// Every slot's starting tray in an earlier release, by the user-owned
@@ -825,8 +907,49 @@ enum LandscapeTrayCorner: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum EdgeScrolling: String, Codable, CaseIterable {
+    case automatic, off, manual
+
+    var title: String {
+        switch self {
+        case .automatic: String(localized: "Automatic")
+        case .off: String(localized: "Off")
+        case .manual: String(localized: "Manual")
+        }
+    }
+}
+
+enum ScrollStripEdge {
+    case left, right, top, bottom
+
+    var isVertical: Bool { self == .left || self == .right }
+}
+
+enum VerticalScrollEdge: String, Codable {
+    case left, right
+}
+
+enum HorizontalScrollEdge: String, Codable {
+    case top, bottom
+}
+
+enum EdgeScrollSensitivity {
+    static let defaultValue = 1.5
+    static let range = 0.5...3.0
+
+    static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultValue }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    static func output(for delta: CGVector, gain: Double) -> CGVector {
+        let multiplier = CGFloat(clamped(gain))
+        return CGVector(dx: delta.dx * multiplier, dy: delta.dy * multiplier)
+    }
+}
+
 struct ReceiverControlPreferences: Codable, Equatable {
-    static let schemaVersion = 21
+    static let schemaVersion = 27
 
     var version = schemaVersion
     var trayEnabled = true
@@ -926,6 +1049,42 @@ struct ReceiverControlPreferences: Codable, Equatable {
     /// Purely visual decoration for the mapped interaction surface shown
     /// while video production is off. It never participates in hit-testing.
     var showSurfaceGrid = true
+    // An explicit choice. The QA preview previously defaulted its display guide on.
+    var trackpadDisplayLayoutOptIn = false
+    // Keeps Off intact when an older build reads these preferences.
+    private var showRightScrollStrip = true
+    var edgeScrolling = EdgeScrolling.automatic {
+        didSet { showRightScrollStrip = edgeScrolling != .off }
+    }
+    var verticalEdgeScrolling = true
+    var verticalScrollEdge = VerticalScrollEdge.right
+    var horizontalEdgeScrolling = false
+    var horizontalScrollEdge = HorizontalScrollEdge.bottom
+    var edgeScrollSensitivity = EdgeScrollSensitivity.defaultValue
+    var scrollMomentumEnabled = true
+    var scrollMotionFeedback = false
+    var showTrackpadBorder = true
+    /// A short trail follows each finger on the Trackpad. Drawing only; it never changes input.
+    var trackpadTouchTrail = true
+
+    func activeScrollEdges(trackpad: Bool) -> [ScrollStripEdge] {
+        switch edgeScrolling {
+        case .automatic: return trackpad ? [.right, .bottom] : [.right]
+        case .off: return []
+        case .manual:
+            var edges: [ScrollStripEdge] = []
+            if verticalEdgeScrolling { edges.append(verticalScrollEdge == .left ? .left : .right) }
+            if horizontalEdgeScrolling { edges.append(horizontalScrollEdge == .top ? .top : .bottom) }
+            return edges
+        }
+    }
+    /// An arrow at the edge of the picture pointing at the Mac pointer while it is somewhere
+    /// this receiver isn't showing (another display, or zoomed or panned out of view). It
+    /// never stands for the pointer itself and never affects input.
+    var showCursorLocator = false
+    /// Constrain Trackpad motion while showing a single display. The video-off
+    /// Trackpad always acts on the desktop.
+    var keepPointerOnReceiverDisplay = false
     var pinchTarget = ReceiverGestureTarget.viewport
     /// Defaults to Disabled (schema 16): an accidental twist while pinching
     /// should never tilt the Mac display. Viewport rotation stays one
@@ -994,11 +1153,18 @@ struct ReceiverControlPreferences: Codable, Equatable {
     var customLayouts: [CustomControlLayout] = []
     var activeCustomLayoutID: String?
     /// The receiver-local Calculator's button (iPhone, and the iPad Strip
-    /// and Overlay), added from the Function Tray editor. Off until the
-    /// person adds it; a Custom layout places its own. Not a Function Tray
-    /// item: it sends nothing to the Mac, so it lives beside the profiles
-    /// rather than in them, and older builds see only a key they ignore.
+    /// and Overlay). Off by default: the person adds it from the Function
+    /// Tray editor; a Custom layout places its own. A saved choice always
+    /// stands. Not a Function Tray item: it sends nothing to the Mac, so it
+    /// lives beside the profiles rather than in them, and older builds see
+    /// only a key they ignore.
     var showsCalculatorButton = false
+    /// Written as 1 and never read: pre-release 2.2 builds (round 6 and earlier) turned the
+    /// button on once when it was missing, so a rollback to one keeps an Off choice.
+    private(set) var calculatorDefaultRevision = 1
+    /// Auto-Pan (`AutoPanPreference`): On by default. Settings saved before it existed read as
+    /// On; older builds ignore the key.
+    var autoPan = AutoPanPreference.standard
 
     init(profiles: [ControlProfile] = ControlProfileSlot.allCases.map { ControlProfile.canonical(slot: $0) },
          functionTrayProfiles: [FunctionTrayProfile] = ControlProfileSlot.allCases.map { FunctionTrayProfile.canonical(slot: $0) }) {
@@ -1077,6 +1243,23 @@ struct ReceiverControlPreferences: Codable, Equatable {
         // "old settings migrate to ON" requirement).
         avoidNotch = try value(.avoidNotch, fallback.avoidNotch)
         showSurfaceGrid = try value(.showSurfaceGrid, fallback.showSurfaceGrid)
+        trackpadDisplayLayoutOptIn = try value(.trackpadDisplayLayoutOptIn, fallback.trackpadDisplayLayoutOptIn)
+        let legacyStrip = try value(.showRightScrollStrip, fallback.showRightScrollStrip)
+        edgeScrolling = (try? value(.edgeScrolling, legacyStrip ? fallback.edgeScrolling : .off))
+            ?? fallback.edgeScrolling
+        showRightScrollStrip = edgeScrolling != .off
+        verticalEdgeScrolling = try value(.verticalEdgeScrolling, fallback.verticalEdgeScrolling)
+        verticalScrollEdge = (try? value(.verticalScrollEdge, fallback.verticalScrollEdge)) ?? fallback.verticalScrollEdge
+        horizontalEdgeScrolling = try value(.horizontalEdgeScrolling, fallback.horizontalEdgeScrolling)
+        horizontalScrollEdge = (try? value(.horizontalScrollEdge, fallback.horizontalScrollEdge)) ?? fallback.horizontalScrollEdge
+        let sensitivity = (try? value(.edgeScrollSensitivity, fallback.edgeScrollSensitivity)) ?? fallback.edgeScrollSensitivity
+        edgeScrollSensitivity = EdgeScrollSensitivity.clamped(sensitivity)
+        scrollMomentumEnabled = try value(.scrollMomentumEnabled, fallback.scrollMomentumEnabled)
+        scrollMotionFeedback = try value(.scrollMotionFeedback, fallback.scrollMotionFeedback)
+        showTrackpadBorder = try value(.showTrackpadBorder, fallback.showTrackpadBorder)
+        trackpadTouchTrail = (try? value(.trackpadTouchTrail, fallback.trackpadTouchTrail)) ?? fallback.trackpadTouchTrail
+        showCursorLocator = (try? value(.showCursorLocator, fallback.showCursorLocator)) ?? fallback.showCursorLocator
+        keepPointerOnReceiverDisplay = try value(.keepPointerOnReceiverDisplay, fallback.keepPointerOnReceiverDisplay)
         pinchTarget = try value(.pinchTarget, fallback.pinchTarget)
         rotateTarget = try value(.rotateTarget, fallback.rotateTarget)
         snapRotation = try value(.snapRotation, fallback.snapRotation)
@@ -1126,8 +1309,10 @@ struct ReceiverControlPreferences: Codable, Equatable {
         customLayouts = Array((try value(.customLayouts, LossyDecodableArray<CustomControlLayout>()))
             .elements.prefix(CustomControlLayout.maximumCount))
         activeCustomLayoutID = try container.decodeIfPresent(String.self, forKey: .activeCustomLayoutID)
-        // Absent (added 2026-11-05): not shown. Nothing to migrate.
+        // The saved choice stands, including one made while pre-release
+        // 2.2 builds showed the button by default.
         showsCalculatorButton = try value(.showsCalculatorButton, fallback.showsCalculatorButton)
+        autoPan = (try? value(.autoPan, fallback.autoPan)) ?? fallback.autoPan
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -1180,6 +1365,10 @@ struct ReceiverControlPreferencesRepository {
     let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// Whether anything has ever been saved here. Decided before the first
+    /// `save`, so it tells a first run from a returning user.
+    var hasSavedPreferences: Bool { defaults.data(forKey: Self.defaultsKey) != nil }
 
     /// `initial` is what a device starts with while nothing usable is saved
     /// (see `ReceiverControlPreferences.initial(isPad:)`).
@@ -1337,6 +1526,31 @@ struct ReceiverControlPreferencesRepository {
             if initial.inputMode == .trackpad { value.inputMode = .trackpad }
             value.version = 21
         }
+        // Schema 22 adds ⌘T New Tab to the canonical Command palette. Saved
+        // profiles are stored whole, so the new default only reaches a
+        // palette that still equals the previous canonical one; an edited
+        // palette is never touched, and the version bump keeps a New Tab the
+        // user later deletes from coming back.
+        if value.version < 22 {
+            value.profiles = value.profiles.map { $0.addingNewTabToUntouchedCommandPalette() }
+            value.version = 22
+        }
+        // Only untouched schema-22 defaults gain Quit. The version records
+        // this one-time decision so a later user deletion stays deleted.
+        if value.version < 23 {
+            value.profiles = value.profiles.map { $0.addingQuitToUntouchedCommandPalette() }
+            value.version = 23
+        }
+        if value.version < 24 {
+            // Every older save encoded the previous default. A stored true
+            // cannot establish an opt-in, so offer the setting off once.
+            value.showCursorLocator = false
+            value.version = 24
+        }
+        if value.version < 26 { value.version = 26 }
+        // 27: Auto-Pan (`autoPan`). Nothing to migrate (absent reads as On); the number lets
+        // an older build that saves keep it (`keepingNewerFields`).
+        if value.version < 27 { value.version = 27 }
         // Old Function Tray profiles predate `ShortcutItem.systemImage`.
         // Resolve current canonical metadata by ID without rewriting the
         // user's visibility, order, or group choices; a tray still at an

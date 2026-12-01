@@ -23,12 +23,20 @@ struct SettingsView: View {
     var clipboard: ClipboardModel?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var selection: MobileSettingsCategory?
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @State private var query = ""
     /// The setting a search result pointed at; its page scrolls to it and
     /// tints it briefly.
     @State private var highlight: String?
+
+    /// An unfolded iPhone uses the same category list as its cover screen.
+    /// Ordinary wide landscape keeps the standard split-view behavior.
+    private var navigationWidth: UserInterfaceSizeClass? {
+        if !controlStore.supportsPadControls, verticalSizeClass == .regular { return .compact }
+        return horizontalSizeClass
+    }
 
     private static var debugBuild: Bool {
         #if DEBUG
@@ -80,6 +88,7 @@ struct SettingsView: View {
             .id(selection)
         }
         .navigationSplitViewStyle(.balanced)
+        .environment(\.horizontalSizeClass, navigationWidth)
         // Settings owns its system chrome: the receiver surface behind it
         // hides the status bar and home indicator, and a presentation that
         // inherited that would lay its navigation bar out under the top
@@ -90,7 +99,7 @@ struct SettingsView: View {
         .persistentSystemOverlays(.automatic)
         .onAppear {
             if selection == nil {
-                selection = MobileSettingsCategory.initialSelection(regularWidth: horizontalSizeClass == .regular)
+                selection = MobileSettingsCategory.initialSelection(regularWidth: navigationWidth == .regular)
             }
         }
         .task(id: highlight) {
@@ -168,7 +177,7 @@ struct SettingsView: View {
         case .permissions:
             PermissionsSettingsPage()
         case .diagnostics:
-            DiagnosticsSettingsPage()
+            DiagnosticsSettingsPage(receiver: receiver)
         case .about:
             AboutSettingsPage(defaults: DemoSession.preferenceDefaults(demoActive: demo != nil))
         case .developer:
@@ -234,6 +243,24 @@ private struct SettingsAnchor: ViewModifier {
 extension View {
     /// Marks a row as the target of the search item with this id.
     func settingsAnchor(_ id: String) -> some View { modifier(SettingsAnchor(id: id)) }
+}
+
+extension View {
+    /// A segmented picker, until the text is large enough that its segments would clip or
+    /// truncate (the accessibility sizes): then a menu, whose row shows the whole title and value.
+    func adaptivePickerStyle() -> some View { modifier(AdaptivePickerStyle()) }
+}
+
+private struct AdaptivePickerStyle: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if typeSize.isAccessibilitySize {
+            content.pickerStyle(.menu)
+        } else {
+            content.pickerStyle(.segmented)
+        }
+    }
 }
 
 /// Settings' sidebar is its navigation, so it never collapses away.
@@ -330,6 +357,8 @@ private struct DisplaySettingsPage: View {
     @ObservedObject var controlStore: ReceiverControlStore
     @ObservedObject var pictureInPicture: ReceiverPictureInPictureController
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(UseLessDataSettings.preferenceKey) private var useLessData = NetworkCost.DataPreference.auto.rawValue
+    @AppStorage(UseLessDataSettings.answerKey) private var useLessDataAnswer = NetworkCost.MeteredAnswer.unanswered.rawValue
 
     var body: some View {
         SettingsForm {
@@ -337,14 +366,32 @@ private struct DisplaySettingsPage: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Video", isOn: Binding(
                         get: { receiver.videoEnabled },
-                        set: { receiver.requestVideoEnabled($0) }))
+                        set: { receiver.requestVideoEnabled($0, preserveCaptureMode: true) }))
                         .disabled(!receiver.connected || !receiver.macSupportsVideoControl)
-                    SettingNote("Turning video off keeps the connection, keyboard, controls, and selected input mode active.")
+                    SettingNote("Turning video off makes the receiver a trackpad. Turn Video on to return to your display or window layout.")
                 }
                 .settingsAnchor("video")
-                displayModeRows
+                if receiver.videoEnabled { displayModeRows }
                 Toggle("Show Surface Grid", isOn: preferenceBinding(controlStore, \.showSurfaceGrid))
-                    .settingsAnchor("surfaceGrid")
+                    .settingsAnchor("trackpadDots")
+                Toggle("Trackpad Border", isOn: preferenceBinding(controlStore, \.showTrackpadBorder))
+                Toggle("Touch Trail", isOn: preferenceBinding(controlStore, \.trackpadTouchTrail))
+                    .settingsAnchor("trackpadTouchTrail")
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Show Display Layout on Trackpad", isOn: preferenceBinding(controlStore, \.trackpadDisplayLayoutOptIn))
+                    SettingNote("Shows the Mac pointer and display outlines with video off. Surface dots stay outside the outlines.")
+                }
+                .settingsAnchor("trackpadDisplayLayout")
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Show Off-Screen Cursor Indicator", isOn: preferenceBinding(controlStore, \.showCursorLocator))
+                    SettingNote("When the Mac pointer is somewhere you can't see, such as another display, an arrow at the edge points to it.")
+                }
+                .settingsAnchor("cursorLocator")
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Keep Pointer on Receiver Display", isOn: preferenceBinding(controlStore, \.keepPointerOnReceiverDisplay))
+                    SettingNote("Applies to Trackpad while showing a single display. With video off, Trackpad can move across the Mac desktop.")
+                }
+                .settingsAnchor("keepPointerOnReceiverDisplay")
             }
             Section {
                 VStack(alignment: .leading, spacing: 4) {
@@ -370,6 +417,7 @@ private struct DisplaySettingsPage: View {
             }
             streamingProfileSection
             maxFPSSection
+            useLessDataSection
         }
         .navigationTitle(MobileSettingsCategory.display.title)
     }
@@ -495,6 +543,25 @@ private struct DisplaySettingsPage: View {
                     }))
                 .disabled(!receiver.connected || receiver.pendingExtendShape != nil)
             }
+            // Shown only for a Mac that reported `desktopSize` in its last
+            // `extendShapeState` (an older Mac would ignore the request).
+            if receiver.macReportsDesktopSize {
+                Picker("Display Scaling", selection: Binding(
+                    get: { current.desktopSize },
+                    set: { size in
+                        var preference = current
+                        preference.desktopSize = size
+                        receiver.requestExtendShape(preference)
+                    })) {
+                    ForEach(ExtendDesktopSize.allCases) { size in
+                        Text(size.title).tag(size)
+                    }
+                }
+                .disabled(!receiver.connected || receiver.pendingExtendShape != nil)
+                Text(String(localized: "Makes text and controls larger on the extended desktop on this device. macOS System Settings can't change this display's resolution; MeowDisplay manages it."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if receiver.pendingExtendShape != nil {
                 LabeledContent("Updating Extend shape…") { ProgressView() }
             }
@@ -556,7 +623,7 @@ private struct DisplaySettingsPage: View {
                         Text(priority.label).tag(priority)
                     }
                 }
-                .pickerStyle(.segmented)
+                .adaptivePickerStyle()
                 .labelsHidden()
             }
             .disabled(macAutomatic)
@@ -613,6 +680,36 @@ private struct DisplaySettingsPage: View {
             } footer: {
                 Text("Caps how fast this Mac streams to this device, on top of its normal profile/display limits.")
             }
+        }
+    }
+
+    /// "Use less data" (#123): Automatic / On / Off, and in Automatic the
+    /// remembered answer for mobile data, which stays reversible here. Sent
+    /// to the Mac in hello; it never stops a stream, only lowers quality on
+    /// this device's stream while the Mac's Streaming Mode is Automatic.
+    @ViewBuilder
+    private var useLessDataSection: some View {
+        let preference = NetworkCost.DataPreference(rawValue: useLessData) ?? .auto
+        Section {
+            Picker("Use Less Data", selection: Binding(
+                get: { preference },
+                set: { useLessData = $0.rawValue; ReceiverAdaptiveState.shared.setSettings(UseLessDataSettings.load()) })) {
+                Text("Automatic").tag(NetworkCost.DataPreference.auto)
+                Text("On").tag(NetworkCost.DataPreference.on)
+                Text("Off").tag(NetworkCost.DataPreference.off)
+            }
+            .settingsAnchor("useLessData")
+            if preference == .auto {
+                Picker("On Mobile Data", selection: Binding(
+                    get: { NetworkCost.MeteredAnswer(rawValue: useLessDataAnswer) ?? .unanswered },
+                    set: { useLessDataAnswer = $0.rawValue; ReceiverAdaptiveState.shared.setSettings(UseLessDataSettings.load()) })) {
+                    Text("Ask").tag(NetworkCost.MeteredAnswer.unanswered)
+                    Text("Save Data").tag(NetworkCost.MeteredAnswer.saveData)
+                    Text("Full Quality").tag(NetworkCost.MeteredAnswer.keepQuality)
+                }
+            }
+        } footer: {
+            Text("Automatic saves data in Low Data Mode (on this device or the Mac), and on mobile data if you choose Save Data. Full Quality on mobile data still saves in Low Data Mode. Off always streams at full quality, even in Low Data Mode. Saving data lowers resolution, bitrate and frame rate for this device only. The stream never stops. Applies while the Mac's Streaming Mode is Automatic.")
         }
     }
 
@@ -690,7 +787,7 @@ private struct InputSettingsPage: View {
                 Picker("Input Mode", selection: preferenceBinding(controlStore, \.inputMode)) {
                     ForEach(PointerInputMode.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .adaptivePickerStyle()
                 .settingsAnchor("inputMode")
                 Text(controlStore.preferences.inputMode.explanation)
                     .font(.footnote)
@@ -699,7 +796,7 @@ private struct InputSettingsPage: View {
                     Picker("Touch Style", selection: preferenceBinding(controlStore, \.touchStyle)) {
                         ForEach(DirectTouchStyle.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .adaptivePickerStyle()
                     .settingsAnchor("touchStyle")
                     .accessibilityIdentifier("touchStylePicker")
                     Text(controlStore.preferences.touchStyle == .natural
@@ -742,6 +839,37 @@ private struct InputSettingsPage: View {
                 Toggle("Natural Vertical Scrolling", isOn: preferenceBinding(controlStore, \.invertVerticalScroll))
                     .settingsAnchor("scrollDirection")
                 Toggle("Natural Horizontal Scrolling", isOn: preferenceBinding(controlStore, \.invertHorizontalScroll))
+                Picker("Edge Scrolling", selection: preferenceBinding(controlStore, \.edgeScrolling)) {
+                    ForEach(EdgeScrolling.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .settingsAnchor("rightScrollStrip")
+                if controlStore.preferences.edgeScrolling == .manual {
+                    Toggle("Vertical Scrollbar", isOn: preferenceBinding(controlStore, \.verticalEdgeScrolling))
+                    if controlStore.preferences.verticalEdgeScrolling {
+                        Picker("Vertical Position", selection: preferenceBinding(controlStore, \.verticalScrollEdge)) {
+                            Text("Left").tag(VerticalScrollEdge.left)
+                            Text("Right").tag(VerticalScrollEdge.right)
+                        }
+                    }
+                    Toggle("Horizontal Scrollbar", isOn: preferenceBinding(controlStore, \.horizontalEdgeScrolling))
+                    if controlStore.preferences.horizontalEdgeScrolling {
+                        Picker("Horizontal Position", selection: preferenceBinding(controlStore, \.horizontalScrollEdge)) {
+                            Text("Top").tag(HorizontalScrollEdge.top)
+                            Text("Bottom").tag(HorizontalScrollEdge.bottom)
+                        }
+                    }
+                }
+                Slider(value: preferenceBinding(controlStore, \.edgeScrollSensitivity),
+                       in: EdgeScrollSensitivity.range, step: 0.1) {
+                    Text("Edge Scroll Sensitivity")
+                } minimumValueLabel: {
+                    Text("Slow")
+                } maximumValueLabel: {
+                    Text("Fast")
+                }
+                .settingsAnchor("edgeScrollSensitivity")
+                Toggle("Scroll Momentum", isOn: preferenceBinding(controlStore, \.scrollMomentumEnabled))
+                Toggle("Scroll Motion Feedback", isOn: preferenceBinding(controlStore, \.scrollMotionFeedback))
             } header: {
                 Text("Scrolling")
             } footer: {
@@ -843,6 +971,7 @@ private struct GestureSettingsPage: View {
                     Text("Pan, zoom and rotate your own view of the Mac — until an edge of your Mac reaches the middle of the screen. This never sends anything to the Mac, so it works even in View Only. Two-finger scrolling always goes to the Mac.")
                 }
             }
+            AutoPanSettingsSection(controlStore: controlStore)
         }
         .navigationTitle(MobileSettingsCategory.gestures.title)
     }
@@ -854,12 +983,59 @@ private struct GestureSettingsPage: View {
             Picker(title, selection: preferenceBinding(controlStore, keyPath)) {
                 ForEach(ReceiverGestureTarget.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .adaptivePickerStyle()
             .labelsHidden()
             if controlStore.preferences[keyPath: keyPath] == .app {
                 SettingNote("Experimental app command mode")
             }
         }
+    }
+}
+
+/// Auto-Pan: On, Off, or Custom with a switch for each view. Manual panning and zooming
+/// never depend on it.
+private struct AutoPanSettingsSection: View {
+    @ObservedObject var controlStore: ReceiverControlStore
+
+    private var preference: AutoPanPreference { controlStore.preferences.autoPan }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Auto-Pan")
+                Picker("Auto-Pan", selection: Binding(
+                    get: { preference.mode },
+                    set: { mode in controlStore.update { $0.autoPan.mode = mode } })) {
+                    Text("On", comment: "Auto-Pan: every view").tag(AutoPanPreference.Mode.on)
+                    Text("Off", comment: "Auto-Pan: no view").tag(AutoPanPreference.Mode.off)
+                    Text("Custom", comment: "Auto-Pan: chosen views").tag(AutoPanPreference.Mode.custom)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .settingsAnchor("autoPan")
+            if preference.mode == .custom {
+                surfaceToggle(.mirror, "Mirror")
+                surfaceToggle(.extend, "Extend")
+                surfaceToggle(.panes, "Window Mode Panes")
+                surfaceToggle(.overview, "Display Overview")
+                surfaceToggle(.floats, "Floating Windows")
+            }
+        } header: {
+            Text("Auto-Pan")
+        } footer: {
+            Text("When you take the Mac pointer to the edge of a zoomed-in view, the view moves so you can keep going. It follows a pointer you move in Trackpad mode or with precision movement, and scrolls while a finger, mouse or trackpad pointer is held at the edge. It only moves while there is more of the Mac to show, and only for the pointer you move from this device. Window Mode Panes covers window and Full Desktop panes. Apple Pencil never moves the view. Panning and zooming by hand always work.")
+        }
+    }
+
+    private func surfaceToggle(_ surface: AutoPanSurface, _ title: LocalizedStringKey) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { preference.custom.contains(surface) },
+            set: { on in
+                controlStore.update {
+                    if on { $0.autoPan.custom.insert(surface) } else { $0.autoPan.custom.remove(surface) }
+                }
+            }))
     }
 }
 
@@ -906,7 +1082,7 @@ private struct ControlSettingsPage: View {
                     Picker("Hold Response", selection: preferenceBinding(controlStore, \.modifierHoldResponse)) {
                         ForEach(ModifierHoldResponse.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .adaptivePickerStyle()
                     SettingNote("How long to touch ⌘ ⌥ ⌃ ⇧ before their shortcuts appear. A quick tap still latches the key; sliding opens the shortcuts at once. Standard is the default.")
                 }
                 .settingsAnchor("holdResponse")
@@ -915,12 +1091,23 @@ private struct ControlSettingsPage: View {
                         ForEach(LandscapeTraySide.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityIdentifier("landscapeTraySidePicker")
                     .settingsAnchor("trayPlacement")
+                }
+                // One preference for both layouts: the compact arrow button and
+                // the roomy Arrow Keys control.
+                if visibility.showsArrowKeys {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle("Show Arrow Keys", isOn: preferenceBinding(controlStore, \.arrowKeysEnabled))
-                        SettingNote("Tap the arrow button for ↑ ← ↓ →, or swipe it for one press.")
+                        if controlStore.isPad {
+                            SettingNote("Shows the Arrow Keys control on the Strip, Overlay or a Custom layout. Tap it for ↑ ← ↓ →.")
+                        } else {
+                            SettingNote("Tap the arrow button for ↑ ← ↓ →, or swipe it for one press.")
+                        }
                     }
                     .settingsAnchor("arrowKeys")
+                }
+                if visibility.showsPhoneTrayPlacement {
                     if controlStore.preferences.arrowKeysEnabled {
                         Picker("Arrow Keys Side", selection: preferenceBinding(controlStore, \.arrowKeysSide)) {
                             ForEach(LandscapeTraySide.allCases) { Text($0.title).tag($0) }
@@ -944,7 +1131,7 @@ private struct ControlSettingsPage: View {
                 Picker("Window Switcher", selection: preferenceBinding(controlStore, \.windowSwitcher)) {
                     ForEach(WindowSwitcherStyle.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .adaptivePickerStyle()
                 .settingsAnchor("windowSwitcher")
                 .accessibilityIdentifier("windowSwitcherPicker")
                 if controlStore.preferences.windowSwitcher == .stagePeek {
@@ -1024,7 +1211,7 @@ private struct ControlSettingsPage: View {
                     Picker("Function Tray Position", selection: preferenceBinding(controlStore, \.functionTrayPosition)) {
                         ForEach(FunctionTrayPosition.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .adaptivePickerStyle()
                 }
                 Picker("Function Profile", selection: Binding(
                     get: { controlStore.preferences.activeFunctionTrayProfile },
@@ -1086,7 +1273,7 @@ private struct ControlSettingsPage: View {
         } header: {
             Text("Standard Controls")
         } footer: {
-            Text("Shown on the Strip and Overlay rail, grouped as system actions, then keys, then view controls. Settings always stays on the rail. Move View also needs Allow Local View Navigation.")
+            Text("Shown on the Strip and Overlay rail, grouped as system actions, then keys, then view controls. Settings always stays on the rail. Move View also needs Allow Local View Navigation, and Arrow Keys needs Show Arrow Keys.")
         }
         .settingsAnchor("standardControls")
     }
@@ -1109,6 +1296,8 @@ private struct ControlSettingsPage: View {
                 ForEach(PadControlLayoutMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
+            // A segmented picker shows no label, so UI tests find it by this identifier.
+            .accessibilityIdentifier("controlLayoutPicker")
             .settingsAnchor("controlLayout")
             if visibility.showsEdgePickers {
                 Picker("Main Controls", selection: preferenceBinding(controlStore, \.padMainEdge)) {
@@ -1242,12 +1431,21 @@ private struct ConnectionSettingsPage: View {
     @ObservedObject var receiver: StreamReceiver
     @Environment(\.keepSessionOnHome) private var keepSessionOnHome
 
+    /// The route the established connection is on now (`StreamReceiver.connectionPath`).
+    private var activeConnection: ActiveConnectionStatus {
+        ActiveConnectionStatus.current(connected: receiver.connected,
+                                       connecting: receiver.session.phase == .connecting || receiver.session.phase == .reconnecting,
+                                       path: receiver.connectionPath)
+    }
+
     var body: some View {
         SettingsForm {
             Section("Status") {
                 LabeledContent("Connection",
-                               value: receiver.connected ? receiver.status : receiver.canonicalPhaseTitle)
+                               value: receiver.canonicalPhaseTitle)
                                    .settingsAnchor("connectionStatus")
+                ActiveConnectionRow(status: activeConnection)
+                    .settingsAnchor("activeConnection")
                 if receiver.videoSize != .zero {
                     LabeledContent("Stream",
                                    value: "\(Int(receiver.videoSize.width))×\(Int(receiver.videoSize.height)) @ \(receiver.fps) fps")
@@ -1281,6 +1479,27 @@ private struct ConnectionSettingsPage: View {
             }
         }
         .navigationTitle(MobileSettingsCategory.connections.title)
+    }
+}
+
+/// Active Connection: AWDL, LAN, USB, Thunderbolt or Remote, with a line on what it is. Read
+/// only; it follows the live path as it changes.
+private struct ActiveConnectionRow: View {
+    let status: ActiveConnectionStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            LabeledContent {
+                Label(status.label, systemImage: status.symbol)
+            } label: {
+                Text("Active Connection", comment: "Settings: the route the connection is on now")
+            }
+            if let detail = status.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("activeConnection")
     }
 }
 
@@ -1435,8 +1654,10 @@ private struct PermissionsSettingsPage: View {
 // MARK: - Diagnostics
 
 private struct DiagnosticsSettingsPage: View {
+    let receiver: StreamReceiver
     @AppStorage("showAnalytics") private var showAnalytics = false
     @AppStorage("metalRenderer") private var metalRenderer = false
+    @AppStorage(StreamDiagnosticsSwitch.defaultsKey) private var streamDiagnostics = false
 
     var body: some View {
         SettingsForm {
@@ -1469,7 +1690,21 @@ private struct DiagnosticsSettingsPage: View {
             } footer: {
                 Text("The overlay shows FPS, bitrate, frame timing, stalls, and latency graphs at the bottom of the screen while streaming. The experimental Metal renderer decodes and presents frames manually — it adds decode and true on-glass latency metrics to the overlay, but in our measurements the system video layer displays frames faster. Leave it off unless you're debugging.")
             }
+            Section {
+                Toggle("Streaming Diagnostics", isOn: $streamDiagnostics)
+                    .onChange(of: streamDiagnostics) { on in StreamDiagnosticsSwitch.shared.set(on) }
+                if streamDiagnostics {
+                    NavigationLink {
+                        StreamDiagnosticsDetailView(receiver: receiver)
+                    } label: {
+                        Label("Stages and Verdict", systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                }
+            } footer: {
+                Text("Measures each stage of the stream on this \(deviceKind) and names the stage that limits it when the evidence is clear. Off by default. Exports hold aggregate numbers only and are shared only when you choose to.")
+            }
         }
+        .onAppear { StreamDiagnosticsSwitch.shared.set(streamDiagnostics) }
         .navigationTitle(MobileSettingsCategory.diagnostics.title)
     }
 }
@@ -1490,6 +1725,13 @@ private struct AboutSettingsPage: View {
         _catModeTapCount = AppStorage(wrappedValue: 0, CatMode.tapCountDefaultsKey, store: defaults)
     }
     @State private var showCatModeUnlockedAlert = false
+    @State private var showWhatsNew = false
+
+    /// This release's notes, or the newest there are.
+    private var whatsNewRelease: WhatsNewRelease? {
+        WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion)
+            .flatMap(WhatsNewCatalog.release) ?? WhatsNewCatalog.latest
+    }
 
     private var catModeEnabled: Bool {
         CatMode.resolveEnabled(requestedEnabled: catModeEnabledStorage, unlocked: catModeUnlocked)
@@ -1505,6 +1747,22 @@ private struct AboutSettingsPage: View {
                     // before unlock.
                     .contentShape(Rectangle())
                     .onTapGesture { registerCatModeTap() }
+                if let release = whatsNewRelease {
+                    Button {
+                        showWhatsNew = true
+                    } label: {
+                        Label("What's New", systemImage: "sparkles")
+                    }
+                    .settingsAnchor("whatsNew")
+                    .sheet(isPresented: $showWhatsNew, onDismiss: {
+                        // Read here: Home doesn't show this release again.
+                        if release.version == WhatsNewPolicy.releaseKey(marketingVersion: WhatsNewStore.bundleMarketingVersion) {
+                            WhatsNewStore().markSeen(release.version)
+                        }
+                    }) {
+                        WhatsNewView(release: release, platform: WhatsNewPlatform.current) { showWhatsNew = false }
+                    }
+                }
                 if let review = AppStore.writeReviewURL {
                     // Opens the App Store's review page. Nothing is asked for
                     // in the app and nothing remembers whether you rated.

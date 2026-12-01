@@ -39,6 +39,16 @@ schemes:
     test:
       targets:
         - OpenSidecariOSUITests
+  # Xcode Cloud's iPhone Duo run (docs/ci/xcode-cloud-duo.md): the classes the GitHub ios-duo
+  # job runs, with no live Mac. A scheme of its own, so the others and their runs are unchanged.
+  OpenSidecariOSDuo:
+    build:
+      targets:
+        OpenSidecariOS: all
+    test:
+      testPlans:
+        - path: iOSUITests/DuoUITests.xctestplan
+          defaultPlan: true
   OpenSidecarMacReceiver:
     build:
       targets:
@@ -202,6 +212,7 @@ targets:
     sources:
       - MacTests
       - Mac/DisplayArrangement.swift
+      - Mac/ExtendPhysicalSize.swift
       - Mac/CoalescingFetch.swift
       - Mac/MissionControlMonitor.swift
       - Shared/StagePeekDockLayout.swift
@@ -245,6 +256,7 @@ targets:
       - Mac/CanonicalRuntimeStatus.swift
       - Mac/PendingConnectPolicy.swift
       - Mac/KeepMacAvailable.swift
+      - Mac/ClosedLidAvailability.swift
       - Mac/SettingsCategory.swift
       - Mac/ForgetDeviceAction.swift
       - Mac/ReceiverInputAuthorizationStore.swift
@@ -262,6 +274,10 @@ targets:
       - Mac/ExplicitConnectAdmission.swift
       - Shared/WakeConnectAttempt.swift
       - Shared/ConnectionRoute.swift
+      - Shared/ConnectionPathDescription.swift
+      - Shared/ConnectionPathEvidence+NWPath.swift
+      - Shared/HostToHostCableInterfaces.swift
+      - Shared/CableCandidateSelection.swift
       - Shared/RemoteEndpointStore.swift
       - Shared/RemoteEndpointValidation.swift
       - Shared/RemoteConnectRequestPolicy.swift
@@ -277,6 +293,8 @@ targets:
       - Shared/LogRedaction.swift
       - Shared/Protocol.swift
       - Shared/WindowWorkspace.swift
+      - Shared/EdgeAutoPan.swift
+      - Shared/WhatsNew.swift
       - Shared/WorkspaceFloats.swift
       - Mac/WindowCatalog.swift
       - Mac/WindowWorkspaceTargeting.swift
@@ -288,10 +306,13 @@ targets:
       - Shared/ScreenAwakePolicy.swift
       - Mac/StageStripAccess.swift
       - Mac/LocalNetworkAccess.swift
+      - Mac/DiscoveryBrowserStateLog.swift
       - Mac/PrivacyShieldPolicy.swift
       - Mac/ConsentInputPolicy.swift
       - Mac/MacScreenLock.swift
       - Mac/WindowBrowserService.swift
+      - Mac/DisplayActionPolicy.swift
+      - Mac/DisplayIdentifyOverlay.swift
       - Mac/RemoteFileBrowser.swift
       - Mac/RemoteFileTransfers.swift
       - Mac/RemoteFilesAuthorization.swift
@@ -302,6 +323,8 @@ targets:
       # Mac-side input revocation end to end (MacSenderInputRevocationTests):
       # the real MacSender and InputInjector, plus what MacSender links.
       - Mac/MacSender.swift
+      # Bounds for the display a receiver's hello describes (MacSender's hello handler).
+      - Mac/PeerDisplayBounds.swift
       - Mac/MacLockPrivacy.swift
       - Shared/MacLockWire.swift
       - Shared/LockScreenFlow.swift
@@ -322,6 +345,7 @@ targets:
       - Shared/ReceiverPictureInPicture.swift
       - Shared/ReceiverSessionPresentation.swift
       - Shared/ReceiverSessionActions.swift
+      - Shared/SessionCoverPolicy.swift
       - Shared/LockMacFlow.swift
       - Shared/DisplayStabilityTracker.swift
       - Shared/AudioMediaFrame.swift
@@ -372,6 +396,13 @@ targets:
       - Shared/PointerGestureEngine.swift
       - Shared/ScrollMomentum.swift
       - Shared/CursorPresentationPacer.swift
+      - Shared/OffscreenCursorLocator.swift
+      - Shared/DisplayOverviewModel.swift
+      - Shared/OverviewCamera.swift
+      - Shared/DisplayArrangementLayout.swift
+      - Shared/OverviewInteraction.swift
+      - Shared/DisplayArrangementEdit.swift
+      - Mac/DisplayArrangementService.swift
       - Shared/KeyboardEditPlanner.swift
       - Shared/TypedTextEcho.swift
       - Shared/LockScreenKeyboard.swift
@@ -384,9 +415,14 @@ targets:
       - Shared/ControlTrayGeometry.swift
       - Shared/ControlFoldGeometry.swift
       - Shared/PadControlLayout.swift
+      - Shared/ReceiverLayoutClass.swift
       - Shared/CustomControlLayout.swift
       - Shared/LocalCalculator.swift
       - Shared/LocalCalculatorPlacement.swift
+      - Shared/ControlRearrangement.swift
+      - Shared/CalculatorExpression.swift
+      - Shared/CalculatorSmartAnswers.swift
+      - Shared/CalculatorKeypad.swift
       - Shared/MobileSettingsCategory.swift
       # iOS Demo Mode boundary (Foundation only, no UIKit).
       - iOS/DemoSession.swift
@@ -413,6 +449,34 @@ targets:
       - Shared/CodecCapability.swift
       - Shared/ReceiverMaxFPS.swift
       - Shared/FrameRateLimiter.swift
+      # Streaming diagnostics (#123): MacSender, StreamReceiver, the
+      # presenter and the workspace engine above all record into these.
+      - Shared/StreamDiagnosticsMetrics.swift
+      - Shared/StreamDiagnosticsCore.swift
+      - Shared/StreamDiagnosticsResources.swift
+      - Shared/StreamDiagnosticsWire.swift
+      - Shared/StreamDiagnosticsClassifier.swift
+      - Shared/StreamDiagnosticsExport.swift
+      - Shared/StreamDiagnosticsPresentation.swift
+      - Shared/RefreshNegotiation.swift
+      - Shared/NetworkCost.swift
+      - Shared/AdaptiveStreamingModel.swift
+      - Shared/AdaptiveStreamingController.swift
+      # Adaptive Automatic phase 2 wiring (#123): MacSender and StreamReceiver use these.
+      - Shared/AdaptiveStreamingWiring.swift
+      - Mac/AdaptiveStreamingSession.swift
+      - Shared/StreamDiagnosticsColour.swift
+      # Bounded numbers from a peer (#123): the wiring and diagnostics parsers.
+      - Shared/PeerNumber.swift
+      # Performance Lab (#123): model, fixture schedule, frame-ID reader,
+      # run controller and the synthetic self-test.
+      - Shared/PerformanceLabFrameID.swift
+      - Shared/PerformanceLabFrameIDProbe.swift
+      - Shared/PerformanceLabWorkload.swift
+      - Shared/PerformanceLabScenario.swift
+      - Shared/PerformanceLabRun.swift
+      - Mac/PerformanceLabRunController.swift
+      - Mac/PerformanceLabSynthetic.swift
     dependencies:
       # Receiver Swift6-B1: TrustStore.swift (added above for
       # ReceiverUISinkTests' real StreamReceiver) needs the same

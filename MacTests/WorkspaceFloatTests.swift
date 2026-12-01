@@ -814,7 +814,7 @@ final class WorkspaceFloatTests: XCTestCase {
         var windowModeRequests = 0
         let m = connectedModel(features: [WindowWorkspaceWire.welcomeFeature, WindowWorkspaceWire.floatFeature],
                                window: false, displays: Self.twoDisplays) { sent.append($0) }
-        m.requestWindowMode = { windowModeRequests += 1 }
+        m.requestWindowMode = { windowModeRequests += 1; return true }
         m.mirroring = { true }
         m.mirrorChoice = { Self.mirrorEntry("LG UltraFine", 2560, 1440, main: false) }
         m.desktopPictureGlobal = CGRect(x: 0, y: 0, width: ipad.width, height: ipad.height)
@@ -852,7 +852,7 @@ final class WorkspaceFloatTests: XCTestCase {
         var windowModeRequests = 0
         let m = connectedModel(features: [WindowWorkspaceWire.welcomeFeature, WindowWorkspaceWire.floatFeature],
                                window: false, displays: Self.twoDisplays) { sent.append($0) }
-        m.requestWindowMode = { windowModeRequests += 1 }
+        m.requestWindowMode = { windowModeRequests += 1; return true }
         m.mirroring = { false }   // Extend (or a Mac that hasn't confirmed Mirror)
         m.desktopPictureGlobal = CGRect(x: 0, y: 0, width: ipad.width, height: ipad.height)
         let w = m.catalog!.windows
@@ -897,6 +897,18 @@ final class WorkspaceFloatTests: XCTestCase {
         let mainStudio = list.map { $0.id == 2 ? CatalogDisplayItem(id: 2, name: $0.name, width: $0.width, height: $0.height, isMain: true, isVirtual: false) : $0 }
         XCTAssertEqual(WorkspaceModel.mirroredDisplay(in: mainStudio, choice: Self.mirrorEntry("Studio Display", 2560, 1440, main: true))?.id, 2,
                        "the main flag tells identical displays apart")
+    }
+
+    func testMirrorSelectionUsesDisplayIdentityEvenForIdenticalMonitors() {
+        let left = CatalogDisplayItem(id: 2, name: "Studio Display", width: 2560, height: 1440, isMain: false, isVirtual: false)
+        let right = CatalogDisplayItem(id: 3, name: "Studio Display", width: 2560, height: 1440, isMain: false, isVirtual: false)
+        let entry = MirrorDisplayEntry(uuid: "right", name: "Studio Display", isMain: false,
+                                       logicalWidth: 2560, logicalHeight: 1440, pixelWidth: 5120, pixelHeight: 2880,
+                                       likelyVirtual: false, displayID: 3)
+        XCTAssertEqual(WorkspaceModel.mirroredDisplay(in: [left, right], choice: entry)?.id, right.id)
+        XCTAssertEqual(WorkspaceModel.mirrorEntry(for: right, catalog: [left, right], entries: [entry])?.uuid, "right")
+        XCTAssertNil(WorkspaceModel.mirrorEntry(for: left, catalog: [left, right], entries: [entry]))
+        XCTAssertNil(WorkspaceModel.mirroredDisplay(in: [left], choice: entry), "a disconnected display is not replaced by its twin")
     }
 
     // MARK: The Mac never undoes Minimize on Mac
@@ -1007,7 +1019,7 @@ final class WorkspaceFloatTests: XCTestCase {
         var windowModeRequests = 0
         let m = connectedModel(features: [WindowWorkspaceWire.welcomeFeature, WindowWorkspaceWire.floatFeature],
                                window: false, displays: Self.twoDisplays) { sent.append($0) }
-        m.requestWindowMode = { windowModeRequests += 1 }
+        m.requestWindowMode = { windowModeRequests += 1; return true }
         m.extending = { true }
         let w = m.catalog!.windows
         let before = m.layout.orderedTileIDs
@@ -1050,7 +1062,7 @@ final class WorkspaceFloatTests: XCTestCase {
     func testMirrorAndWindowViewNeverAskToLeaveExtend() {
         var windowModeRequests = 0
         let mirror = connectedModel(features: [WindowWorkspaceWire.welcomeFeature], window: false, displays: Self.twoDisplays) { _ in }
-        mirror.requestWindowMode = { windowModeRequests += 1 }
+        mirror.requestWindowMode = { windowModeRequests += 1; return true }
         mirror.mirroring = { true }
         mirror.switchTo(mirror.catalog!.windows[0])
         XCTAssertNil(mirror.leaveExtendRequest)
@@ -1364,5 +1376,47 @@ final class WorkspaceFloatTests: XCTestCase {
         let again = connectedModel(features: [WindowWorkspaceWire.welcomeFeature, WindowWorkspaceWire.floatFeature], defaults: suite) { _ in }
         again.updateSpace(iphone, hinge: nil)
         XCTAssertEqual(again.layout.visibleFloatIDs, floats, "shown again on a Mac that draws them")
+    }
+
+    // MARK: Freeform resize and reachable title pills (owner QA, 2.2 round 2)
+
+    func testFloatResizeIsFreeformUpToTheWholePicture() {
+        let bar = WorkspaceFloatGeometry.barHeight
+        // Flush with the right edge: the trailing grip still widens it, pushing its left edge.
+        let flush = WorkspaceRect(x: 0.6, y: 0.3, width: 0.4, height: 0.3)
+        let wider = WorkspaceFloatGeometry.resized(flush, corner: .bottomTrailing, translation: (300, 0), aspect: nil, in: ipad)
+        XCTAssertEqual(wider.width * ipad.width, flush.width * ipad.width + 300, accuracy: 1e-6)
+        XCTAssertEqual(wider.maxX, 1, accuracy: 1e-9)
+        XCTAssertEqual(wider.height, flush.height, accuracy: 1e-9, "height on its own")
+        let all = WorkspaceFloatGeometry.resized(flush, handle: .bottomTrailing, translation: (5000, 5000), in: ipad)
+        XCTAssertEqual(all.width, 1, accuracy: 1e-9)
+        XCTAssertEqual(all.height * ipad.height, ipad.height - bar, accuracy: 1e-6, "the whole picture below the title bar")
+        XCTAssertEqual(all.y * ipad.height, bar, accuracy: 1e-6)
+        // Each edge on its own axis, no steps.
+        let taller = WorkspaceFloatGeometry.resized(flush, handle: .top, translation: (40, -101), in: ipad)
+        XCTAssertEqual(taller.maxY, flush.maxY, accuracy: 1e-9)
+        XCTAssertEqual((flush.y - taller.y) * ipad.height, 101, accuracy: 1e-6)
+        XCTAssertEqual(taller.width, flush.width, accuracy: 1e-9)
+        let narrow = WorkspaceFloatGeometry.resized(flush, handle: .left, translation: (5000, 0), in: ipad)
+        XCTAssertEqual(narrow.width * ipad.width, WorkspaceFloatGeometry.minimum(for: ipad).width, accuracy: 1e-6)
+        XCTAssertEqual(narrow.maxX, flush.maxX, accuracy: 1e-9)
+        let short = WorkspaceFloatGeometry.resized(flush, handle: .bottom, translation: (0, -5000), in: ipad)
+        XCTAssertEqual(short.height * ipad.height, WorkspaceFloatGeometry.minimum(for: ipad).height, accuracy: 1e-6)
+        XCTAssertEqual(WorkspaceFloatGeometry.resized(flush, handle: .right, translation: (.nan, 0), in: ipad), flush)
+    }
+
+    func testAFloatsTitlePillNeverRestsUnderTheControls() {
+        // A tray along the bottom of a phone in portrait; a float let go with its top in it.
+        let tray = WorkspaceRect(x: 0, y: 700.0 / phone.height, width: 1, height: 144.0 / phone.height)
+        let f = WorkspaceRect(x: 0.1, y: 720.0 / phone.height, width: 0.6, height: 100.0 / phone.height)
+        let kept = WorkspaceFloatGeometry.reachable(f, in: phone, safe: nil, avoiding: [tray])
+        XCTAssertNil(WorkspaceFloatGeometry.pill(of: kept, in: phone).intersection(tray), "its title is touchable")
+        XCTAssertLessThan(kept.y, f.y, "moved up, out from under the tray")
+        XCTAssertEqual(kept.x, f.x, accuracy: 1e-9, "the least move")
+        XCTAssertEqual(WorkspaceFloatGeometry.reachable(f, in: phone, safe: nil, avoiding: []),
+                       WorkspaceFloatGeometry.reachable(f, in: phone, safe: nil))
+        guard case .settle(let rest, _) = WorkspaceFloatMotion.decide(release: f, velocity: (0, 0), in: phone, canTuck: false,
+                                                                     avoiding: [tray]) else { return XCTFail("settles") }
+        XCTAssertNil(WorkspaceFloatGeometry.pill(of: rest, in: phone).intersection(tray))
     }
 }

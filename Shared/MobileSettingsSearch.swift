@@ -107,12 +107,20 @@ enum MobileSettingsSearchIndex {
         .init("keepScreenAwake", String(localized: "Keep Screen Awake While Streaming"), .general, keywords: ["auto-lock", "sleep", "screen", "awake", "dim"]),
         // Display
         .init("video", String(localized: "Video"), .display, keywords: ["picture", "stream off"]),
-        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen"]),
-        .init("surfaceGrid", String(localized: "Show Surface Grid"), .display, keywords: ["video off", "dots"]),
+        .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen", "display scaling", "scaling", "desktop size", "larger text", "text size"]),
+        .init("trackpadDots", String(localized: "Show Surface Grid"), .display,
+              keywords: ["video off", "trackpad", "dots", "dotted background"]),
+        .init("trackpadTouchTrail", String(localized: "Touch Trail"), .display,
+              keywords: ["video off", "trackpad", "feedback", "animation", "finger", "swipe"]),
+        .init("trackpadDisplayLayout", String(localized: "Show Display Layout on Trackpad"), .display,
+              keywords: ["video off", "display outline", "monitor", "cursor"]),
+        .init("cursorLocator", String(localized: "Show Off-Screen Cursor Indicator"), .display,
+              keywords: ["pointer", "mouse", "arrow", "find cursor", "other display"]),
         .init("pictureInPicture", String(localized: "Picture in Picture"), .display, keywords: ["pip", "floating window"]),
         .init("streamingProfile", String(localized: "Streaming Profile"), .display, keywords: ["quality", "frame rate", "bitrate", "fps"]),
         .init("streamingPriority", String(localized: "Streaming Priority"), .display, keywords: ["priority", "latency", "balanced", "smoothness", "smooth", "delay", "lag"]),
         .init("maxFPS", String(localized: "Enforce Maximum FPS"), .display, keywords: ["frame rate", "fps", "limit"]),
+        .init("useLessData", String(localized: "Use Less Data"), .display, keywords: ["mobile data", "cellular", "low data mode", "metered", "hotspot", "save data", "full quality"]),
         // Input
         .init("control", String(localized: "Control"), .input, keywords: ["request control", "request input", "allow input", "permission"]),
         .init("inputMode", String(localized: "Input Mode"), .input, keywords: ["direct touch", "trackpad", "pointer", "mouse"]),
@@ -121,7 +129,13 @@ enum MobileSettingsSearchIndex {
         .init("smartTouch", "Smart Touch", .input, keywords: ["scroll", "one finger", "title bar", "window"]),
         .init("smartTouchHaptics", String(localized: "Smart Touch Haptics"), .input, keywords: ["vibration"]),
         .init("trackpadSensitivity", String(localized: "Trackpad Sensitivity"), .input, keywords: ["speed", "pointer"]),
+        .init("keepPointerOnReceiverDisplay", String(localized: "Keep Pointer on Receiver Display"), .display,
+              keywords: ["trackpad", "cursor", "confine"]),
         .init("scrollDirection", String(localized: "Natural Vertical Scrolling"), .input, keywords: ["natural horizontal scrolling", "invert vertical scrolling", "invert horizontal scrolling", "natural scrolling", "scroll direction", "reverse"]),
+        .init("rightScrollStrip", String(localized: "Edge Scrolling"), .input,
+              keywords: ["scroll bar", "right edge", "one finger"]),
+        .init("edgeScrollSensitivity", String(localized: "Edge Scroll Sensitivity"), .input,
+              keywords: ["scroll bar", "speed", "slow", "fast"]),
         .init("zoomWhileTyping", String(localized: "Zoom While Typing"), .input, keywords: ["keyboard"]),
         // Gestures
         .init("pinch", String(localized: "Pinch / Zoom"), .gestures, keywords: ["magnify", "zoom"]),
@@ -130,6 +144,7 @@ enum MobileSettingsSearchIndex {
         .init("localViewNavigation", String(localized: "Allow Local View Navigation"), .gestures, keywords: ["pan", "zoom", "move", "view", "viewport", "inspect"]),
         .init("moveView", String(localized: "Move View"), .gestures, keywords: ["pan", "viewport"], availability: .padOnly),
         .init("resetView", String(localized: "Reset View"), .gestures, keywords: ["viewport", "double tap"]),
+        .init("autoPan", String(localized: "Auto-Pan"), .gestures, keywords: ["edge", "follow pointer", "follow cursor", "pan", "zoom", "scroll view", "mirror", "extend", "window mode", "overview", "floating"]),
         // Controls
         .init("controlLayout", String(localized: "Control Layout"), .controls, keywords: ["strip", "overlay", "custom", "sidecar", "rail"], availability: .padOnly),
         .init("controlEdges", String(localized: "Main Controls"), .controls, keywords: ["function controls", "edge", "left", "right", "top", "bottom", "position"], availability: .padOnly),
@@ -144,7 +159,7 @@ enum MobileSettingsSearchIndex {
         .init("enableFloatingWindows", String(localized: "Enable Floating Windows"), .controls, keywords: ["floating", "float", "floating window", "disable floating", "turn off floating", "window view"]),
         .init("defaultWindowPlacement", String(localized: "Default Window Placement"), .controls, keywords: ["floating", "float", "floating window", "pane", "dock", "circle", "window view", "placement"]),
         .init("trayPlacement", String(localized: "Landscape Tray Side"), .controls, keywords: ["left", "right", "function tray position", "avoid notch"], availability: .phoneOnly),
-        .init("arrowKeys", String(localized: "Show Arrow Keys"), .controls, keywords: ["arrows", "arrow keys", "cursor keys", "up", "down", "left", "right", "keypad"], availability: .phoneOnly),
+        .init("arrowKeys", String(localized: "Show Arrow Keys"), .controls, keywords: ["arrows", "arrow keys", "cursor keys", "up", "down", "left", "right", "keypad"]),
         .init("controlProfile", String(localized: "Control Profile"), .controls, keywords: ["active profile", "shortcuts", "palette", "modifier"]),
         .init("functionTray", String(localized: "Show Function Tray"), .controls, keywords: ["undo", "redo", "zoom in", "zoom out", "launchpad", "edit function tray", "macro", "sequence", "shortcut button", "emoji", "calculator"]),
         .init("paletteStyle", String(localized: "Palette Style"), .controls, keywords: ["wheel", "chord", "keys"], availability: .padOnly),
@@ -153,6 +168,8 @@ enum MobileSettingsSearchIndex {
         .init("avSync", String(localized: "A/V Sync"), .audio, keywords: ["lip sync", "delay", "latency", "resync"]),
         // Connections
         .init("connectionStatus", String(localized: "Connection"), .connections, keywords: ["status", "disconnect", "quic", "tcp", "usb", "wifi", "transport"]),
+        .init("activeConnection", String(localized: "Active Connection"), .connections,
+              keywords: ["route", "awdl", "lan", "usb", "thunderbolt", "remote", "tailscale", "wifi", "cable", "network"]),
         // Paired Macs
         .init("pairedMacs", String(localized: "Paired Macs"), .pairedMacs, keywords: ["forget", "trust", "automatically allow connections", "block"]),
         // Remote Access
@@ -171,6 +188,7 @@ enum MobileSettingsSearchIndex {
         // About
         .init("version", String(localized: "Version"), .about, keywords: ["about", "github", "mac app"]),
         .init("rate", String(localized: "Rate MeowDisplay"), .about, keywords: ["review", "app store", "stars"]),
+        .init("whatsNew", String(localized: "What's New"), .about, keywords: ["release notes", "new features", "update", "changes"]),
         // Developer (DEBUG builds only — filtered with its category)
         .init("notchDebug", String(localized: "Notch Debug Overlay"), .developer, keywords: ["debug"]),
         .init("audioDiagnostics", String(localized: "Audio Diagnostics"), .developer, keywords: ["aac", "pcm"]),

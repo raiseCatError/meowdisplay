@@ -37,7 +37,7 @@ struct ReceiverDeviceDetailView: View {
             Section("Overview") {
                 if let entry {
                     LabeledContent("Status", value: CanonicalRuntimeStatus.entryStatusText(
-                        mode: entry.mode, route: entry.route, phase: entry.phase))
+                        mode: entry.mode, routeLabel: entry.routeLabel, phase: entry.phase))
                 } else {
                     LabeledContent("Status", value: String(localized: "Paired · Offline"))
                 }
@@ -105,6 +105,18 @@ struct ReceiverDeviceDetailView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            }
+
+            if isPaired {
+                Section("Display Arrangement") {
+                    Picker("Display Arrangement", selection: Binding(
+                        get: { controller.alwaysAllowsDisplayArrangement(peerID: peerID) },
+                        set: { controller.setAlwaysAllowDisplayArrangement($0, peerID: peerID) })) {
+                        Text("Ask Every Time").tag(false)
+                        Text("Always Allow Display Arrangement for This Paired Device").tag(true)
+                    }
+                    .disabled(controller.anySessionHasEffectiveInput && !controller.alwaysAllowsDisplayArrangement(peerID: peerID))
+                }
             }
 
             filesSection
@@ -265,9 +277,9 @@ struct ReceiverDeviceDetailView: View {
                     Text(option.title).tag(option)
                 }
             }
-            if let session, let route = session.route {
-                LabeledContent("Currently", value: session.networkProtocol.map { "\($0.title) · \(route.rawValue)" }
-                    ?? route.rawValue)
+            if let session, let route = session.routeLabel {
+                LabeledContent("Currently", value: session.networkProtocol.map { "\($0.title) · \(route)" }
+                    ?? route)
             }
         } header: {
             Text("Network")
@@ -362,10 +374,21 @@ struct ReceiverDeviceDetailView: View {
                         session.sender.requestExtendShape(preference)
                     }))
             }
+            Picker("Display Scaling", selection: Binding(
+                get: { session.extendShapePreference.desktopSize },
+                set: { size in
+                    var preference = session.extendShapePreference
+                    preference.desktopSize = size
+                    session.sender.requestExtendShape(preference)
+                })) {
+                ForEach(ExtendDesktopSize.allCases) { size in
+                    Text(size.title).tag(size)
+                }
+            }
         } header: {
             Text("Extend Shape")
         } footer: {
-            Text("Only affects this device. Takes effect immediately while Extend is active.")
+            Text("Only affects this device. Takes effect immediately while Extend is active. Display Scaling makes text and controls larger; macOS System Settings can't change this display's resolution, so MeowDisplay manages it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

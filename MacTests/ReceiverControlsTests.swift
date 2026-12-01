@@ -100,7 +100,7 @@ final class ReceiverControlsTests: XCTestCase {
         var profile = ControlProfile.canonical()
         XCTAssertEqual(profile.visibleTrayItems, ControlTrayItem.allCases)
         XCTAssertEqual(profile.actions(for: ModifierChord([.command])).map(\.displayKey),
-                       ["C", "V", "X", "Z", "A", "W", "Space"])
+                       ["C", "V", "X", "Z", "A", "W", "Q", "T", "Space"])
         XCTAssertEqual(profile.actions(for: ModifierChord([.command, .option])).count, 5)
         XCTAssertEqual(profile.actions(for: ModifierChord([.command, .shift])).count, 6)
 
@@ -184,6 +184,32 @@ final class ReceiverControlsTests: XCTestCase {
         XCTAssertTrue(state.request(.mirror))
     }
 
+    /// Window view never replaces the confirmed Mirror/Extend (the Mac's "window" state isn't a
+    /// `ReceiverDisplayMode`): leaving it for that same mode is a real switch and is sent.
+    func testLeavingWindowViewCanRequestTheModeConfirmedBeforeIt() {
+        var state = DisplayModeRequestState()
+        _ = state.confirm(.mirror)
+        XCTAssertTrue(state.request(.mirror, leavingWindow: true))
+        XCTAssertEqual(state.pendingMode, .mirror)
+        XCTAssertTrue(state.confirm(.mirror), "the Mac's Mirror answers this request")
+        XCTAssertNil(state.pendingMode)
+
+        var extend = DisplayModeRequestState()
+        _ = extend.confirm(.extend)
+        XCTAssertTrue(extend.request(.extend, leavingWindow: true))
+        XCTAssertFalse(extend.request(.mirror, leavingWindow: true), "still one request at a time")
+    }
+
+    /// Outside Window view nothing changes: the mode already confirmed is not asked for again.
+    func testWithoutLeavingWindowViewTheConfirmedModeIsStillRefused() {
+        var state = DisplayModeRequestState()
+        _ = state.confirm(.mirror)
+        XCTAssertFalse(state.request(.mirror))
+        XCTAssertFalse(state.request(.mirror, leavingWindow: false))
+        XCTAssertNil(state.pendingMode)
+        XCTAssertTrue(state.request(.extend, leavingWindow: false))
+    }
+
     func testMacOriginatedModeStateUpdatesWithoutReceiverConfirmation() {
         var state = DisplayModeRequestState()
         XCTAssertFalse(state.confirm(.mirror))
@@ -231,6 +257,8 @@ final class ReceiverControlsTests: XCTestCase {
         preferences.allowInput = false
         preferences.inputMode = .trackpad
         preferences.showSurfaceGrid = false
+        preferences.edgeScrolling = .off
+        preferences.trackpadDisplayLayoutOptIn = false
         var profile1 = preferences.profile(for: .profile1)
         profile1.trayItems[0].isVisible = false
         preferences.updateProfile(profile1)
@@ -296,6 +324,257 @@ final class ReceiverControlsTests: XCTestCase {
         let migrated = repository.load()
         XCTAssertEqual(migrated.version, ReceiverControlPreferences.schemaVersion)
         XCTAssertTrue(migrated.showSurfaceGrid)
+    }
+
+    func testCursorLocatorStartsOffAndOptInSurvivesRelaunch() throws {
+        let suite = "ReceiverControlsMigrationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let repository = ReceiverControlPreferencesRepository(defaults: defaults)
+
+        var preferences = repository.load()
+        XCTAssertFalse(preferences.showCursorLocator)
+        preferences.showCursorLocator = true
+        repository.save(preferences)
+        XCTAssertTrue(ReceiverControlPreferencesRepository(defaults: defaults).load().showCursorLocator)
+    }
+
+    func testVideoOffDefaultsToDotsWithAnOptInDisplayGuide() throws {
+        let legacy = Data(#"{"version":24,"showTrackpadDisplayLayout":true}"#.utf8)
+        let decoded = try JSONDecoder().decode(ReceiverControlPreferences.self, from: legacy)
+        XCTAssertTrue(decoded.showSurfaceGrid)
+        XCTAssertFalse(decoded.trackpadDisplayLayoutOptIn, "the QA default did not record an explicit opt-in")
+        XCTAssertEqual(decoded.edgeScrolling, .automatic)
+        var customized = decoded
+        customized.showSurfaceGrid = false
+        customized.trackpadDisplayLayoutOptIn = true
+        let saved = try JSONDecoder().decode(ReceiverControlPreferences.self, from: JSONEncoder().encode(customized))
+        XCTAssertFalse(saved.showSurfaceGrid)
+        XCTAssertTrue(saved.trackpadDisplayLayoutOptIn)
+    }
+
+    func testDotsUseBothSidesOfAnObstructedFoldAndStayOutsideDisplayOutlines() {
+        let pad = CGRect(x: 0, y: 0, width: 640, height: 600)
+        let fold = CGRect(x: 310, y: 0, width: 20, height: 600)
+        let outline = CGRect(x: 380, y: 180, width: 210, height: 140)
+        let pieces = VideoOffSurfaceGeometry.usablePieces(of: pad, removing: [fold])
+        XCTAssertEqual(pieces.count, 2)
+        for piece in pieces {
+            let full = TrackpadDisplayGuideGeometry.dotCenters(in: piece, excluding: [])
+            let dots = TrackpadDisplayGuideGeometry.dotCenters(in: piece, excluding: [outline])
+            XCTAssertFalse(dots.isEmpty)
+            XCTAssertFalse(dots.contains { fold.contains($0) || outline.contains($0) })
+            if piece.intersects(outline) { XCTAssertLessThan(dots.count, full.count) }
+            else { XCTAssertEqual(dots, full) }
+        }
+        let tableFold = CGRect(x: 0, y: 360, width: 640, height: 12)
+        let choice = VideoOffSurfaceGeometry.choicePiece(of: pad, removing: [tableFold])
+        XCTAssertGreaterThan(choice.minY, tableFold.maxY)
+    }
+
+    func testTrackpadDisplayGuideUsesFullSurfaceForOneDisplay() throws {
+        let size = CGSize(width: 280, height: 600)
+        let display = CGRect(x: -1024, y: -768, width: 1024, height: 768)
+        let result = TrackpadDisplayGuideGeometry.layout(displays: [display],
+            cursor: CGPoint(x: -256, y: -576), in: size)
+        XCTAssertTrue(result.outlines.isEmpty)
+        XCTAssertEqual(result.cursor, CGPoint(x: 210, y: 150))
+        let unavailable = TrackpadDisplayGuideGeometry.layout(displays: [], cursor: .zero, in: size)
+        XCTAssertTrue(unavailable.outlines.isEmpty)
+        XCTAssertNil(unavailable.cursor)
+    }
+
+    func testTrackpadDisplayGuideFitsWithAccurateOffsetsAndNoCursorInDisplayGap() throws {
+        let left = CGRect(x: -200, y: 0, width: 100, height: 200)
+        let right = CGRect(x: 0, y: -50, width: 200, height: 100)
+        for size in [CGSize(width: 300, height: 600), CGSize(width: 600, height: 300)] {
+            let result = TrackpadDisplayGuideGeometry.layout(displays: [left, right],
+                cursor: CGPoint(x: 100, y: 0), in: size)
+            XCTAssertEqual(result.outlines.count, 2)
+            let leftOutline = try XCTUnwrap(result.outlines.first)
+            let rightOutline = try XCTUnwrap(result.outlines.last)
+            XCTAssertEqual(rightOutline.width, leftOutline.width * 2, accuracy: 0.001)
+            XCTAssertEqual(rightOutline.minX - leftOutline.maxX, leftOutline.width, accuracy: 0.001)
+            XCTAssertEqual(leftOutline.minY - rightOutline.minY, leftOutline.width / 2, accuracy: 0.001)
+            let cursor = try XCTUnwrap(result.cursor)
+            XCTAssertEqual(cursor.x, rightOutline.midX, accuracy: 0.001)
+            XCTAssertEqual(cursor.y, rightOutline.midY, accuracy: 0.001)
+            let gap = TrackpadDisplayGuideGeometry.layout(displays: [left, right],
+                cursor: CGPoint(x: -50, y: 0), in: size)
+            XCTAssertNil(gap.cursor)
+        }
+    }
+
+    func testRightEdgeScrollStripLeavesControlsAndFoldClear() throws {
+        for size in [CGSize(width: 390, height: 780), CGSize(width: 720, height: 310),
+                     CGSize(width: 175, height: 180)] {
+            let safe = CGRect(origin: CGPoint(x: 15, y: 10), size: size)
+            let controls = CGRect(x: safe.maxX - 45, y: safe.maxY - 60, width: 45, height: 60)
+            let strip = try XCTUnwrap(EdgeScrollStripGeometry.frame(in: safe, avoiding: [controls]))
+            XCTAssertTrue(safe.contains(strip))
+            XCTAssertFalse(strip.intersects(controls))
+            XCTAssertEqual(strip.maxX, safe.maxX - 8)
+            XCTAssertGreaterThanOrEqual(strip.height, 44)
+            XCTAssertGreaterThan(strip.height, safe.height * 0.55)
+        }
+        let landscape = CGRect(x: 0, y: 0, width: 700, height: 350)
+        let verticalTray = CGRect(x: 650, y: 0, width: 50, height: 350)
+        let besideTray = try XCTUnwrap(EdgeScrollStripGeometry.frame(in: landscape, avoiding: [verticalTray]))
+        XCTAssertEqual(besideTray.maxX, verticalTray.minX - 4)
+        XCTAssertFalse(besideTray.intersects(verticalTray))
+        let narrow = CGRect(x: 0, y: 0, width: 60, height: 190)
+        let blockedEdge = CGRect(x: 34, y: 0, width: 26, height: 190)
+        XCTAssertNil(EdgeScrollStripGeometry.frame(in: narrow, avoiding: [blockedEdge]))
+    }
+
+    func testEdgeScrollStripSupportsOppositeAndPerpendicularEdges() throws {
+        let safe = CGRect(x: 10, y: 20, width: 390, height: 780)
+        let left = try XCTUnwrap(EdgeScrollStripGeometry.frame(on: .left, in: safe, avoiding: []))
+        XCTAssertEqual(left.minX, safe.minX + 8)
+        XCTAssertEqual(left.height, safe.height - 16)
+        let bottom = try XCTUnwrap(EdgeScrollStripGeometry.frame(on: .bottom, in: safe, avoiding: [left]))
+        XCTAssertEqual(bottom.maxY, safe.maxY - 8)
+        XCTAssertFalse(bottom.intersects(left))
+        let top = try XCTUnwrap(EdgeScrollStripGeometry.frame(on: .top, in: safe, avoiding: []))
+        XCTAssertEqual(top.minY, safe.minY + 8)
+        XCTAssertEqual(top.width, safe.width - 16)
+    }
+
+    func testPortraitRightScrollRailClearsTheCameraOnlyWhereItTouchesTheEdge() throws {
+        let canvas = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let safe = CGRect(x: 0, y: 0, width: 382, height: 644)
+        let camera = CGRect(x: 382, y: 0, width: 84, height: 82)
+        let area = EdgeScrollStripGeometry.placementArea(canvas: canvas, safeArea: safe, occlusions: [camera])
+        XCTAssertEqual(area.maxY, safe.maxY, "Keep the home-indicator inset")
+        let rail = try XCTUnwrap(EdgeScrollStripGeometry.frame(on: .right, in: area, avoiding: [camera]))
+        XCTAssertEqual(rail.maxX, canvas.maxX - 8)
+        XCTAssertEqual(rail.minY, camera.maxY + 4)
+        XCTAssertEqual(EdgeScrollStripGeometry.placementArea(canvas: canvas, safeArea: safe, occlusions: []), safe)
+    }
+
+    func testBottomScrollRailUsesTheOpenSpaceAbovePackedPortraitControls() throws {
+        let safe = CGRect(x: 0, y: 0, width: 466, height: 644)
+        let functionTray = CGRect(x: 111, y: 548, width: 244, height: 40)
+        let keypad = CGRect(x: 410, y: 546, width: 44, height: 44)
+        let mainTray = CGRect(x: 35, y: 600, width: 396, height: 44)
+        let rails = EdgeScrollStripGeometry.frames(edges: [.right, .bottom], in: safe,
+                                                    avoiding: [functionTray, keypad, mainTray])
+        let bottom = try XCTUnwrap(rails[.bottom])
+        XCTAssertGreaterThanOrEqual(bottom.width, safe.width * 0.6)
+        XCTAssertLessThanOrEqual(bottom.maxY, functionTray.minY - 4)
+        XCTAssertFalse(bottom.intersects(keypad))
+        XCTAssertFalse(bottom.intersects(try XCTUnwrap(rails[.right])))
+    }
+
+    func testPaneTabsCanStartBesideTheLandscapeZoomControl() {
+        let pane = CGRect(x: 0, y: 0, width: 466, height: 326)
+        let safe = CGRect(x: 48, y: 0, width: 418, height: 310)
+        let zoom = CGRect(x: 50, y: 14, width: 40, height: 40)
+        let row = WorkspaceOverlayPlacement.paneTitleRow(pane: pane, safe: safe, avoiding: [zoom])
+        XCTAssertEqual(row.minX, zoom.maxX + WorkspaceOverlayPlacement.gap)
+        XCTAssertEqual(row.minY, safe.minY)
+        XCTAssertFalse(row.intersects(zoom))
+    }
+
+    func testEdgeScrollingPreservesLegacyOffAndManualConfiguration() throws {
+        let legacy = Data(#"{"showRightScrollStrip":false,"showSurfaceGrid":false}"#.utf8)
+        var preferences = try JSONDecoder().decode(ReceiverControlPreferences.self, from: legacy)
+        XCTAssertEqual(preferences.edgeScrolling, .off)
+        XCTAssertFalse(preferences.showSurfaceGrid)
+        XCTAssertTrue(preferences.showTrackpadBorder)
+        XCTAssertTrue(preferences.trackpadTouchTrail)
+        XCTAssertTrue(preferences.scrollMomentumEnabled)
+        XCTAssertFalse(preferences.scrollMotionFeedback)
+        preferences.edgeScrolling = .manual
+        preferences.verticalScrollEdge = .left
+        preferences.horizontalEdgeScrolling = true
+        preferences.horizontalScrollEdge = .top
+        preferences.showTrackpadBorder = false
+        preferences.trackpadTouchTrail = false
+        let data = try JSONEncoder().encode(preferences)
+        preferences = try JSONDecoder().decode(ReceiverControlPreferences.self, from: data)
+        XCTAssertFalse(preferences.trackpadTouchTrail)
+        XCTAssertEqual(preferences.activeScrollEdges(trackpad: false), [.left, .top])
+        XCTAssertEqual(preferences.activeScrollEdges(trackpad: true), [.left, .top])
+        XCTAssertFalse(preferences.showTrackpadBorder)
+        preferences.edgeScrolling = .automatic
+        XCTAssertEqual(preferences.activeScrollEdges(trackpad: false), [.right])
+        XCTAssertEqual(preferences.activeScrollEdges(trackpad: true), [.right, .bottom])
+        preferences.edgeScrolling = .manual
+        preferences.verticalEdgeScrolling = false
+        XCTAssertEqual(preferences.activeScrollEdges(trackpad: true), [.top])
+        preferences.horizontalEdgeScrolling = false
+        XCTAssertTrue(preferences.activeScrollEdges(trackpad: true).isEmpty)
+    }
+
+    func testEdgeScrollSensitivityAndFeedbackSurvivePreferenceRoundTrip() throws {
+        let legacy = Data(#"{"version":25,"scrollMotionFeedback":true}"#.utf8)
+        var preferences = try JSONDecoder().decode(ReceiverControlPreferences.self, from: legacy)
+        XCTAssertTrue(preferences.scrollMotionFeedback)
+        XCTAssertGreaterThan(preferences.edgeScrollSensitivity, 1)
+        preferences.edgeScrollSensitivity = 2
+        let data = try JSONEncoder().encode(preferences)
+        let stored = try JSONDecoder().decode(ReceiverControlPreferences.self, from: data)
+        XCTAssertEqual(stored.edgeScrollSensitivity, 2)
+        XCTAssertTrue(stored.scrollMotionFeedback)
+        let excessive = Data(#"{"edgeScrollSensitivity":500}"#.utf8)
+        let limited = try JSONDecoder().decode(ReceiverControlPreferences.self, from: excessive)
+        XCTAssertEqual(limited.edgeScrollSensitivity, EdgeScrollSensitivity.range.upperBound)
+    }
+
+    func testEdgeScrollRailsFitAroundTheExistingTrayAndPalette() throws {
+        for size in [CGSize(width: 390, height: 780), CGSize(width: 720, height: 310),
+                     CGSize(width: 1024, height: 768)] {
+            let screen = CGRect(origin: .zero, size: size)
+            let safe = screen.insetBy(dx: 20, dy: 24)
+            let layout = ControlTrayGeometry.layout(
+                container: screen, safeInsets: .init(top: 24, leading: 20, bottom: 24, trailing: 20),
+                keyboardVisibleRect: nil, portrait: size.height > size.width,
+                side: .trailing, traySize: CGSize(width: 130, height: 44),
+                paletteSize: CGSize(width: 220, height: 92), avoidNotch: true)
+            let controls = [layout.trayFrame, layout.paletteFrame]
+            let rails = EdgeScrollStripGeometry.frames(edges: [.right, .bottom], in: safe, avoiding: controls)
+            let vertical = try XCTUnwrap(rails[.right])
+            let horizontal = try XCTUnwrap(rails[.bottom])
+            XCTAssertTrue(safe.contains(vertical))
+            XCTAssertTrue(safe.contains(horizontal))
+            XCTAssertFalse(vertical.intersects(horizontal))
+            for frame in controls {
+                XCTAssertFalse(vertical.intersects(frame))
+                XCTAssertFalse(horizontal.intersects(frame))
+            }
+        }
+    }
+
+    func testEdgeScrollFeedbackFitsInsideAllFourExpandedRails() {
+        for edge in [ScrollStripEdge.left, .right, .top, .bottom] {
+            let size = edge.isVertical ? CGSize(width: 32, height: 160) : CGSize(width: 160, height: 32)
+            let hitTarget = CGRect(origin: .zero, size: size)
+            let idle = EdgeScrollStripGeometry.visualFrames(edge: edge, size: size, expanded: false, position: 0)
+            for position in [-30.0, 0, 55, 110, 160, 190] {
+                let active = EdgeScrollStripGeometry.visualFrames(edge: edge, size: size, expanded: true, position: position)
+                XCTAssertTrue(hitTarget.contains(active.rail))
+                XCTAssertTrue(active.rail.contains(idle.rail))
+                XCTAssertTrue(hitTarget.contains(active.contact.offsetBy(dx: active.rail.minX, dy: active.rail.minY)))
+                XCTAssertTrue(CGRect(origin: .zero, size: active.rail.size).contains(active.contact))
+                XCTAssertEqual(edge.isVertical ? active.contact.width : active.contact.height, 11)
+                XCTAssertEqual(edge.isVertical ? active.contact.height : active.contact.width, 72)
+            }
+        }
+    }
+
+    func testLegacyCursorLocatorDefaultDoesNotBecomeAnOptIn() throws {
+        let suite = "ReceiverControlsMigrationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let repository = ReceiverControlPreferencesRepository(defaults: defaults)
+        let legacy = Data(#"{"version":23,"showCursorLocator":true,"showSurfaceGrid":false}"#.utf8)
+        defaults.set(legacy, forKey: ReceiverControlPreferencesRepository.defaultsKey)
+
+        let migrated = repository.load()
+        XCTAssertEqual(migrated.version, ReceiverControlPreferences.schemaVersion)
+        XCTAssertFalse(migrated.showCursorLocator)
+        XCTAssertFalse(migrated.showSurfaceGrid)
     }
 
     func testTrayCanBeShownRequiresBothAllowInputAndTrayEnabled() {
@@ -1308,6 +1587,33 @@ final class ReceiverControlsTests: XCTestCase {
         XCTAssertEqual(frames[0].minX, leftNotch.leading)
     }
 
+    func testLandscapeBottomFunctionGroupsStayClearAfterTheNotchMovesOne() {
+        let container = CGRect(x: 0, y: 0, width: 466, height: 326)
+        let sizes = [CGSize(width: 44, height: 88), CGSize(width: 44, height: 88),
+                     CGSize(width: 44, height: 44)]
+        for side in [LandscapeTraySide.leading, .trailing] {
+            let safe = ControlSafeInsets(top: 0, leading: side == .leading ? 48 : 0,
+                                         bottom: 16, trailing: side == .trailing ? 48 : 0)
+            func frames(avoidNotch: Bool) -> [CGRect] {
+                ControlTrayGeometry.functionTrayLayout(
+                    container: container, safeInsets: safe, keyboardVisibleRect: nil,
+                    portrait: false, mainSide: side.opposite, position: .oppositeSide,
+                    mainTrayFrame: .zero, groupSizes: sizes, avoiding: nil,
+                    avoidNotch: avoidNotch, notchSide: side, bottomRow: true)
+            }
+            let raw = frames(avoidNotch: false)
+            let adjusted = frames(avoidNotch: true)
+            let originalNotchAdjustment = raw.dropLast().map {
+                ControlTrayGeometry.avoidingUnsafeRegion($0, in: container, safeInsets: safe,
+                                                         enabled: true, notchSide: side)
+            }
+            XCTAssertEqual(Array(adjusted.dropLast()), originalNotchAdjustment)
+            XCTAssertEqual(adjusted[2].origin.y, raw[2].origin.y)
+            XCTAssertFalse(adjusted[1].intersects(adjusted[2]))
+            XCTAssertTrue(container.contains(adjusted[2]))
+        }
+    }
+
     func testTemporaryPaletteUsesConditionalObstacleAvoidance() {
         let container = CGRect(x: 0, y: 0, width: 844, height: 390)
         let leftNotch = ControlSafeInsets(top: 0, leading: 59, bottom: 0, trailing: 0)
@@ -2129,5 +2435,340 @@ final class ReservedRegionLayoutTests: XCTestCase {
         XCTAssertEqual(pieces, [CGRect(x: 0, y: 0, width: 20, height: 50),
                                 CGRect(x: 30, y: 0, width: 30, height: 50),
                                 CGRect(x: 70, y: 0, width: 30, height: 50)])
+    }
+}
+
+/// The default modifier-chord palettes, and how saved profiles meet a changed default.
+final class ShortcutPaletteAuditTests: XCTestCase {
+    private let command = ModifierChord([.command])
+    private let commandOption = ModifierChord([.command, .option])
+    private let commandShift = ModifierChord([.command, .shift])
+
+    /// The Command palette as shipped at schema 21, written out independently of `canonical`.
+    private func schema21CommandPalette() -> [ShortcutItem] {
+        let chord = command
+        func item(_ id: String, _ title: String, _ key: String, _ usage: Int) -> ShortcutItem {
+            ShortcutItem(id: id, title: title, displayKey: key, usage: usage, modifiers: chord)
+        }
+        return [item("copy", "Copy", "C", 6), item("paste", "Paste", "V", 25), item("cut", "Cut", "X", 27),
+                item("undo", "Undo", "Z", 29), item("select-all", "Select All", "A", 4),
+                item("close", "Close", "W", 26), item("spotlight", "Spotlight", "Space", 44)]
+    }
+
+    private func makeRepository() throws -> (ReceiverControlPreferencesRepository, UserDefaults, String) {
+        let suite = "ShortcutPaletteAuditTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        return (ReceiverControlPreferencesRepository(defaults: defaults), defaults, suite)
+    }
+
+    /// Preferences as a schema-21 build would have saved them: every slot carries `commandPalette`.
+    private func savedAtSchema21(commandPalette: [ShortcutItem]?, version: Int = 21) -> ReceiverControlPreferences {
+        var preferences = ReceiverControlPreferences()
+        for slot in ControlProfileSlot.allCases {
+            var profile = ControlProfile.canonical(slot: slot)
+            if let commandPalette {
+                profile.setActions(commandPalette, for: command)
+            } else {
+                profile.palettes.removeAll { $0.chord == command }
+            }
+            preferences.updateProfile(profile)
+        }
+        preferences.version = version
+        return preferences
+    }
+
+    private func load(_ preferences: ReceiverControlPreferences) throws -> ReceiverControlPreferences {
+        let (repository, defaults, suite) = try makeRepository()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode(preferences), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+        return repository.load()
+    }
+
+    // MARK: - Canonical contents
+
+    func testNewTabIsCommandTWithAStableIDAfterCloseAndQuit() throws {
+        let actions = ControlProfile.canonical().actions(for: command)
+        let ids = actions.map(\.id)
+        let newTab = try XCTUnwrap(actions.first { $0.id == "new-tab" })
+        XCTAssertEqual(newTab.title, "New Tab")
+        XCTAssertEqual(newTab.displayKey, "T")
+        XCTAssertEqual(newTab.action, .keyboardShortcut(KeyboardShortcut(usage: 23, modifiers: command)))
+        XCTAssertEqual(newTab.keysDescription, "⌘T")
+        let closeIndex = try XCTUnwrap(ids.firstIndex(of: "close"))
+        XCTAssertEqual(ids.firstIndex(of: "new-tab"), closeIndex + 2)
+    }
+
+    func testReopenClosedTabStaysOnlyInCommandShiftAndIsNotDuplicated() throws {
+        let profile = ControlProfile.canonical()
+        XCTAssertFalse(profile.actions(for: command).contains { $0.id == "reopen-tab" })
+        let reopen = profile.palettes.flatMap(\.actions).filter { $0.id == "reopen-tab" }
+        XCTAssertEqual(reopen.count, 1)
+        XCTAssertEqual(reopen.first?.action, .keyboardShortcut(KeyboardShortcut(usage: 23, modifiers: commandShift)))
+        XCTAssertTrue(profile.actions(for: commandShift).contains { $0.id == "reopen-tab" })
+    }
+
+    func testCanonicalPalettesHaveNoDuplicateIDsOrDuplicateKeyAndModifierCombinations() {
+        for slot in ControlProfileSlot.allCases {
+            let actions = ControlProfile.canonical(slot: slot).palettes.flatMap(\.actions)
+            XCTAssertEqual(Set(actions.map(\.id)).count, actions.count, "duplicate id in \(slot)")
+            var combos: [String] = []
+            for item in actions {
+                guard case .keyboardShortcut(let shortcut) = item.action else {
+                    XCTFail("\(item.id) is not a keyboard shortcut")
+                    continue
+                }
+                combos.append("\(shortcut.modifiers.id):\(shortcut.usages.map(String.init).joined(separator: ","))")
+            }
+            XCTAssertEqual(Set(combos).count, combos.count, "duplicate key+modifier in \(slot): \(combos)")
+        }
+    }
+
+    func testEveryCanonicalActionCarriesItsPalettesModifiersAndOtherChordsStayEmpty() {
+        let profile = ControlProfile.canonical()
+        XCTAssertEqual(Set(profile.palettes.map(\.chord)), [command, commandOption, commandShift])
+        for palette in profile.palettes {
+            for item in palette.actions {
+                guard case .keyboardShortcut(let shortcut) = item.action else { return XCTFail(item.id) }
+                XCTAssertEqual(shortcut.modifiers, palette.chord, item.id)
+            }
+        }
+        for chord in [ModifierChord([.control]), ModifierChord([.option]), ModifierChord([.shift]),
+                      ModifierChord([.command, .control]), ModifierChord([.control, .shift])] {
+            XCTAssertTrue(profile.actions(for: chord).isEmpty, "\(chord.displayName) stays empty by design")
+        }
+    }
+
+    func testCanonicalPaletteContents() {
+        let profile = ControlProfile.canonical()
+        XCTAssertEqual(profile.actions(for: command).map(\.id),
+                       ["copy", "paste", "cut", "undo", "select-all", "close", "quit", "new-tab", "spotlight"])
+        XCTAssertEqual(profile.actions(for: commandOption).map(\.id),
+                       ["move-here", "force-quit", "dock", "hide-others", "close-all"])
+        XCTAssertEqual(profile.actions(for: commandShift).map(\.id),
+                       ["redo", "new-folder", "reopen-tab", "screenshot", "screenshot-selection", "screenshot-controls"])
+    }
+
+    func testCanonicalPalettesFitCompactPhoneInBothOrientations() {
+        for palette in ControlProfile.canonical().palettes {
+            for portrait in [true, false] {
+                let grid = ControlTrayGeometry.shortcutPaletteGrid(count: palette.actions.count, portrait: portrait)
+                let width = CGFloat(grid.columns) * 38 + CGFloat(grid.columns - 1) * 5 + 4
+                let height = CGFloat(grid.rows) * 38 + CGFloat(grid.rows - 1) * 5 + 4
+                XCTAssertLessThanOrEqual(width, portrait ? 296 : 544)
+                XCTAssertLessThanOrEqual(height, portrait ? 544 : 296)
+                XCTAssertGreaterThanOrEqual(grid.rows * grid.columns, palette.actions.count)
+            }
+        }
+    }
+
+    // MARK: - Saved profiles
+
+    func testSchema21ProfileWithUntouchedCommandPaletteGainsNewTabAfterClose() throws {
+        let loaded = try load(savedAtSchema21(commandPalette: schema21CommandPalette()))
+        XCTAssertEqual(loaded.version, ReceiverControlPreferences.schemaVersion)
+        for slot in ControlProfileSlot.allCases {
+            let profile = loaded.profile(for: slot)
+            XCTAssertEqual(profile.actions(for: command).map(\.id),
+                           ["copy", "paste", "cut", "undo", "select-all", "close", "quit", "new-tab", "spotlight"], "\(slot)")
+            XCTAssertEqual(profile, .canonical(slot: slot), "\(slot)")
+        }
+    }
+
+    func testOlderSchemaWithUntouchedCommandPaletteAlsoGainsNewTab() throws {
+        let loaded = try load(savedAtSchema21(commandPalette: schema21CommandPalette(), version: 8))
+        XCTAssertEqual(loaded.profile(for: .default).actions(for: command).filter { $0.id == "new-tab" }.count, 1)
+    }
+
+    func testMigrationLeavesOtherPalettesAndTrayUntouched() throws {
+        var saved = savedAtSchema21(commandPalette: schema21CommandPalette())
+        var profile = saved.profile(for: .default)
+        profile.setActions(Array(profile.actions(for: commandShift).dropFirst()), for: commandShift)
+        profile.trayItems[0].isVisible = false
+        saved.updateProfile(profile)
+        let loaded = try load(saved).profile(for: .default)
+        XCTAssertEqual(loaded.actions(for: commandShift), profile.actions(for: commandShift))
+        XCTAssertEqual(loaded.actions(for: commandOption), profile.actions(for: commandOption))
+        XCTAssertEqual(loaded.trayItems, profile.trayItems)
+    }
+
+    func testCustomisedCommandPalettesAreNeverOverwritten() throws {
+        let original = schema21CommandPalette()
+        var reordered = original
+        reordered.swapAt(0, 1)
+        var trimmed = original
+        trimmed.removeAll { $0.id == "spotlight" }
+        var extended = original
+        extended.append(ShortcutItem(id: "mine", title: "Mine", displayKey: "K", usage: 14, modifiers: command))
+        var restyled = original
+        restyled[0].display = .emoji("📋")
+        var renamed = original
+        renamed[5].title = "Close Window"
+        let replaced = [ShortcutItem(id: "mine", title: "Mine", displayKey: "K", usage: 14, modifiers: command)]
+
+        for (name, palette) in [("reordered", reordered), ("trimmed", trimmed), ("extended", extended),
+                                ("restyled", restyled), ("renamed", renamed), ("replaced", replaced),
+                                ("emptied", [])] {
+            let loaded = try load(savedAtSchema21(commandPalette: palette))
+            XCTAssertEqual(loaded.profile(for: .default).actions(for: command), palette, name)
+        }
+    }
+
+    func testMissingCommandPaletteIsNotRecreatedByMigration() throws {
+        let loaded = try load(savedAtSchema21(commandPalette: nil))
+        XCTAssertTrue(loaded.profile(for: .default).actions(for: command).isEmpty)
+    }
+
+    func testPaletteThatAlreadyHasNewTabIsNotDuplicated() throws {
+        let loaded = try load(savedAtSchema21(commandPalette: ControlProfile.canonical().actions(for: command)))
+        XCTAssertEqual(loaded.profile(for: .default).actions(for: command).filter { $0.id == "new-tab" }.count, 1)
+    }
+
+    func testNewTabTheUserDeletesAfterMigrationStaysDeleted() throws {
+        let (repository, defaults, suite) = try makeRepository()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode(savedAtSchema21(commandPalette: schema21CommandPalette())),
+                     forKey: ReceiverControlPreferencesRepository.defaultsKey)
+        var preferences = repository.load()
+        var profile = preferences.profile(for: .default)
+        profile.setActions(profile.actions(for: command).filter { $0.id != "new-tab" }, for: command)
+        preferences.updateProfile(profile)
+        repository.save(preferences)
+        for _ in 0..<2 {
+            XCTAssertEqual(repository.load().profile(for: .default).actions(for: command), profile.actions(for: command))
+            repository.save(repository.load())
+        }
+    }
+
+    func testFreshInstallGetsNewTabAndCurrentSchemaProfileIsNeverRewritten() throws {
+        let (repository, defaults, suite) = try makeRepository()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(repository.load().profile(for: .default).actions(for: command).contains { $0.id == "new-tab" })
+        var preferences = ReceiverControlPreferences()
+        var profile = preferences.profile(for: .profile1)
+        profile.setActions(schema21CommandPalette(), for: command)
+        preferences.updateProfile(profile)
+        repository.save(preferences)
+        XCTAssertEqual(repository.load().profile(for: .profile1).actions(for: command), schema21CommandPalette(),
+                       "a palette saved at the current schema is the user's, even if it looks like an old default")
+    }
+}
+
+
+final class ShortcutPaletteQuitTests: XCTestCase {
+    private let command = ModifierChord([.command])
+
+    private func schema22Palette() -> [ShortcutItem] {
+        let entries: [(String, String, String, Int)] = [
+            ("copy", "Copy", "C", 6), ("paste", "Paste", "V", 25), ("cut", "Cut", "X", 27),
+            ("undo", "Undo", "Z", 29), ("select-all", "Select All", "A", 4),
+            ("close", "Close", "W", 26), ("new-tab", "New Tab", "T", 23),
+            ("spotlight", "Spotlight", "Space", 44),
+        ]
+        return entries.map { ShortcutItem(id: $0.0, title: $0.1, displayKey: $0.2, usage: $0.3, modifiers: command) }
+    }
+
+    private func withRepository(_ body: (ReceiverControlPreferencesRepository) throws -> Void) throws {
+        let name = "ShortcutPaletteQuitTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        try body(ReceiverControlPreferencesRepository(defaults: defaults))
+    }
+
+    func testDefaultQuitUsesCommandQBesideCloseWithoutRemovingNewTab() throws {
+        let actions = ControlProfile.canonical().actions(for: command)
+        XCTAssertEqual(actions.map(\.id), ["copy", "paste", "cut", "undo", "select-all", "close", "quit", "new-tab", "spotlight"])
+        let quit = try XCTUnwrap(actions.first { $0.id == "quit" })
+        XCTAssertEqual(quit.title, "Quit App")
+        XCTAssertEqual(quit.displayKey, "Q")
+        XCTAssertEqual(quit.action, .keyboardShortcut(KeyboardShortcut(usage: 20, modifiers: command)))
+        XCTAssertEqual(quit.keysDescription, "⌘Q")
+        XCTAssertEqual(KeyboardChordPlan.events(for: KeyboardShortcut(usage: 20, modifiers: command)).count, 2)
+    }
+
+    func testNineKeysWrapAndQuitStaysBesideClose() {
+        let portrait = ControlTrayGeometry.shortcutPaletteGrid(count: 9, portrait: true)
+        XCTAssertEqual(portrait.rows, 2); XCTAssertEqual(portrait.columns, 5)
+        XCTAssertEqual((0..<9).map { portrait.row(for: $0) }, [0, 0, 0, 0, 0, 1, 1, 1, 1],
+                       "Wrapped portrait palettes keep action order along each row")
+        XCTAssertEqual(portrait.row(for: 5), 1) // W
+        XCTAssertEqual(portrait.row(for: 6), 1) // Q
+        let landscape = ControlTrayGeometry.shortcutPaletteGrid(count: 9, portrait: false)
+        XCTAssertEqual(landscape.rows, 5); XCTAssertEqual(landscape.columns, 2)
+        for edge in [ControlEdge.bottom, .leading] {
+            let available = CGSize(width: 320, height: 240)
+            let grid = PadEdgeGeometry.paletteGrid(count: 9, key: CGSize(width: 44, height: 44),
+                                                  gap: 8, edge: edge, available: available)
+            XCTAssertLessThanOrEqual(grid.size.width, available.width)
+            XCTAssertLessThanOrEqual(grid.size.height, available.height)
+            XCTAssertGreaterThanOrEqual(grid.rows * grid.columns, 9)
+        }
+        let roomy = PadEdgeGeometry.paletteGrid(count: 9, key: CGSize(width: 44, height: 44),
+                                               gap: 8, edge: .bottom, available: CGSize(width: 768, height: 600))
+        XCTAssertEqual(roomy.rows, 1); XCTAssertEqual(roomy.columns, 9)
+    }
+
+    func testUntouchedSchema22PalettesGainQuitInEverySlot() throws {
+        try withRepository { repository in
+            var saved = ReceiverControlPreferences()
+            for slot in ControlProfileSlot.allCases {
+                var profile = saved.profile(for: slot)
+                profile.setActions(schema22Palette(), for: command)
+                saved.updateProfile(profile)
+            }
+            saved.version = 22
+            repository.defaults.set(try JSONEncoder().encode(saved), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+            let loaded = repository.load()
+            XCTAssertEqual(loaded.version, ReceiverControlPreferences.schemaVersion)
+            for slot in ControlProfileSlot.allCases {
+                XCTAssertEqual(loaded.profile(for: slot), .canonical(slot: slot))
+                XCTAssertEqual(loaded.profile(for: slot).actions(for: command).filter { $0.id == "quit" }.count, 1)
+            }
+        }
+    }
+
+    func testCustomizedOrReorderedSchema22PalettesArePreserved() throws {
+        var renamed = schema22Palette(); renamed[0].title = "My Copy"
+        let palettes = [Array(schema22Palette().reversed()), Array(schema22Palette().dropLast()), renamed,
+                        schema22Palette() + [ShortcutItem(id: "my-q", title: "My Quit", displayKey: "Q", usage: 20, modifiers: command)]]
+        for palette in palettes {
+            try withRepository { repository in
+                var saved = ReceiverControlPreferences(); saved.version = 22
+                var profile = saved.profile(for: .default); profile.setActions(palette, for: command)
+                saved.updateProfile(profile)
+                repository.defaults.set(try JSONEncoder().encode(saved), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+                XCTAssertEqual(repository.load().profile(for: .default).actions(for: command), palette)
+            }
+        }
+    }
+
+    func testMissingPaletteAndCurrentSchemaChoicesAreNotRecreated() throws {
+        try withRepository { repository in
+            var saved = ReceiverControlPreferences(); saved.version = 22
+            var profile = saved.profile(for: .default); profile.palettes.removeAll { $0.chord == command }
+            saved.updateProfile(profile)
+            repository.defaults.set(try JSONEncoder().encode(saved), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+            XCTAssertTrue(repository.load().profile(for: .default).actions(for: command).isEmpty)
+            saved.version = 23
+            profile.setActions(schema22Palette(), for: command); saved.updateProfile(profile)
+            repository.defaults.set(try JSONEncoder().encode(saved), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+            XCTAssertEqual(repository.load().profile(for: .default).actions(for: command), schema22Palette())
+        }
+    }
+
+    func testQuitDeletedAfterMigrationStaysDeletedAcrossReloads() throws {
+        try withRepository { repository in
+            var saved = ReceiverControlPreferences(); saved.version = 22
+            var profile = saved.profile(for: .default); profile.setActions(schema22Palette(), for: command)
+            saved.updateProfile(profile)
+            repository.defaults.set(try JSONEncoder().encode(saved), forKey: ReceiverControlPreferencesRepository.defaultsKey)
+            var loaded = repository.load()
+            profile = loaded.profile(for: .default)
+            profile.setActions(profile.actions(for: command).filter { $0.id != "quit" }, for: command)
+            loaded.updateProfile(profile); repository.save(loaded)
+            for _ in 0..<2 {
+                XCTAssertEqual(repository.load().profile(for: .default).actions(for: command), schema22Palette())
+                repository.save(repository.load())
+            }
+        }
     }
 }

@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Settle the presentation before Sparkle starts: on a first launch Sparkle writes the
         // flag `AppPresentationStore` reads as "MeowDisplay ran on this Mac before".
         _ = AppPresentationStore.resolve()
+        // Also before Sparkle: an update, not a fresh install, brings What's New.
+        MacWhatsNew.evaluateAtLaunch()
         updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         super.init()
     }
@@ -90,11 +92,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // for the modes that need it to avoid stranding the user without a
         // menu-bar icon or Dock icon to bring the UI back.
         if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
-            MacSettingsWindow.show()
+            MacSettingsWindow.show(offeringWhatsNew: false)   // the check below offers it, once calm
         }
+        // What's New after an update: only at a launch the person made, and not over a device
+        // that connected straight away (then it waits for Settings).
+        if MacWhatsNew.pending != nil, !StartAtLoginPolicy.wasLaunchedAsLoginItem() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MacWhatsNew.showPendingIfAny(automatic: true) }
+        }
+        #if DEBUG
+        // Layout check: the same window as Settings › System › What's New.
+        if ProcessInfo.processInfo.environment["MEOW_WHATS_NEW_PREVIEW"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MacWhatsNew.preview() }
+        }
+        #endif
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()
+        // Performance Lab (#123): listens for tools/perf-lab `start`; inert unless diagnostics are on.
+        PerformanceLabRemoteStart.install()
     }
 
     // Quitting while this Mac is a display: tell the sending Mac we're
@@ -109,6 +124,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let senderPID = event?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
         let sender = senderPID.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.bundleIdentifier }
         let systemEnding = PrivacyShieldPolicy.isSystemEnding(quitReason: reason, senderBundleID: sender)
+        if systemEnding {
+            SenderController.shared.discardDeferredClosedLidQuit()
+        } else if SenderController.shared.deferClosedLidQuitIfPending({
+            if Self.finishQuit(systemEnding: false) == .terminateNow {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }) {
+            return .terminateLater
+        }
+        return Self.finishQuit(systemEnding: systemEnding)
+    }
+
+    private static func finishQuit(systemEnding: Bool) -> NSApplication.TerminateReply {
+        // Never block a logout/restart/shutdown with a prompt, and never show
+        // one under the Privacy Shield (nobody could see it, and it would hold
+        // up the lock below). The setting and MEOW's record survive; the next
+        // launch shows the state.
+        if !systemEnding && !PrivacyShield.shared.isCovering {
+            SenderController.shared.offerClosedLidRestoreBeforeQuit()
+        }
         let lockFirst = PrivacyShield.shared.isCovering && !systemEnding
         let stopReceiver = ReceiverController.shared.active
         guard lockFirst || stopReceiver else { return .terminateNow }
@@ -154,7 +189,8 @@ enum MacSettingsWindow {
     // app's single Sparkle updater.
     static var updater: SPUStandardUpdaterController?
 
-    static func show() {
+    /// `offeringWhatsNew`: false when something else needs the person's attention (a pairing).
+    static func show(offeringWhatsNew: Bool = true) {
         if window == nil {
             let splitVC = MacSettingsSplitViewController(
                 controller: SenderController.shared,
@@ -174,6 +210,7 @@ enum MacSettingsWindow {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if offeringWhatsNew { MacWhatsNew.showPendingIfAny() }
     }
 }
 
@@ -275,6 +312,10 @@ final class DeviceSession: ObservableObject, Identifiable {
     // Nil while dialing so the UI never presents a requested target as the
     // route that Network.framework actually selected.
     @Published var route: ConnectionRoute?
+    // How that route is worded for the user (see `routeLabel`). Published
+    // on its own so a LAN path turning into a direct cable refreshes the UI
+    // even though `route` keeps the same value.
+    @Published var pathDescription: ConnectionPathDescription?
     // The secure network protocol of the established connection (TCP/QUIC),
     // reported by the sender alongside `route`; nil while dialing and on USB.
     @Published var networkProtocol: NetworkTransportProtocol?
@@ -369,7 +410,15 @@ final class DeviceSession: ObservableObject, Identifiable {
     @Published var displayModeNotice: String?
 
     var statusWithRoute: String {
-        route.map { "\(status) · \($0.rawValue)" } ?? status
+        routeLabel.map { "\(status) · \($0)" } ?? status
+    }
+
+    /// The route as the UI words it: "Thunderbolt" for a
+    /// Mac-to-Mac Thunderbolt link, else the route's own label. A wording
+    /// left over from another route never shows. Display only — `route`
+    /// stays the value arbitration, overrides and diagnostics use.
+    var routeLabel: String? {
+        ConnectionPathDescription.label(route: route, description: pathDescription)
     }
 
     // Single source for every surface's Pause/Resume affordance (Devices →
@@ -472,6 +521,139 @@ final class SenderController: ObservableObject {
         keepMacAvailableActive = false
     }
 
+    // MARK: - Closed-Lid Availability (global SleepDisabled; see CLOSED_LID.md)
+
+    private let closedLidModel = ClosedLidAvailabilityModel(
+        reader: PmsetSleepDisabledReader(),
+        writer: AdministratorPromptSleepDisabledWriter(),
+        utilities: RunningPowerUtilityDetector(),
+        store: UserDefaultsClosedLidOwnershipStore())
+    @Published private(set) var closedLidState: ClosedLidState = .unknown
+    @Published private(set) var closedLidNotice: ClosedLidNotice?
+    /// Whether sleep was prevented when the pending action started: the
+    /// toggle keeps showing it while the password prompt is up, so it never
+    /// shows Off while sleep is still disabled.
+    @Published private(set) var closedLidPreventedSleepBeforeAction = false
+    /// A write runs on a background queue. Nothing else touches the model
+    /// until it finishes (see `ClosedLidAvailabilityModel`).
+    private let closedLidActionGate = ClosedLidActionGate()
+    private var closedLidActionPending: Bool { closedLidActionGate.pending }
+    private let closedLidQueue = DispatchQueue(label: "closedLid.write", qos: .userInitiated)
+    private var closedLidObservers: [NSObjectProtocol] = []
+
+    /// Re-reads the real OS value. Event-driven only (launch, Settings
+    /// appearing, app activation, wake); never on a timer.
+    func refreshClosedLidState() {
+        guard !closedLidActionPending else { return }
+        closedLidModel.refresh()
+        publishClosedLid()
+    }
+
+    /// The toggle's action.
+    func setClosedLidAvailability(_ on: Bool, confirmedDespiteUtilities: Bool = false) {
+        runClosedLidAction(on ? "enable" : "restore") { model in
+            if on { model.enable() } else { model.disable(confirmedDespiteUtilities: confirmedDespiteUtilities) }
+        }
+    }
+
+    /// "Turn Sleep Back On…" when MEOW has no record of turning it off: asks first.
+    func requestExternalClosedLidRestore() {
+        guard !closedLidActionPending else { return }
+        closedLidModel.requestExternalRestore()
+        publishClosedLid()
+    }
+
+    func confirmExternalClosedLidRestore() {
+        runClosedLidAction("external restore") { $0.restoreExternalAfterConfirmation() }
+    }
+
+    /// The administrator prompt (a separate osascript process) blocks until
+    /// answered, so it runs off the main thread; the UI shows "Waiting".
+    private func runClosedLidAction(_ name: String, _ action: @escaping @Sendable (ClosedLidAvailabilityModel) -> Void) {
+        guard closedLidActionGate.begin() else { return }
+        closedLidPreventedSleepBeforeAction = closedLidState.preventsSleep
+        closedLidState = .authorizing
+        closedLidNotice = nil
+        let model = closedLidModel
+        closedLidQueue.async { [weak self] in
+            action(model)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    Log.info("closedLid: \(name) → \(model.state)")
+                    self.publishClosedLid()
+                    self.closedLidActionGate.finish()
+                }
+            }
+        }
+    }
+
+    func deferClosedLidQuitIfPending(_ continuation: @escaping () -> Void) -> Bool {
+        closedLidActionGate.deferQuitIfPending(continuation)
+    }
+
+    func discardDeferredClosedLidQuit() {
+        closedLidActionGate.discardDeferredQuit()
+    }
+
+    func dismissClosedLidNotice() {
+        guard !closedLidActionPending else { return }
+        closedLidModel.clearNotice()
+        publishClosedLid()
+    }
+
+    private func publishClosedLid() {
+        closedLidState = closedLidModel.state
+        closedLidNotice = closedLidModel.notice
+    }
+
+    private func startObservingClosedLidState() {
+        refreshClosedLidState()
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshClosedLidState() }
+        }
+        closedLidObservers = [
+            NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                   object: nil, queue: .main, using: refresh),
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                              object: nil, queue: .main, using: refresh),
+        ]
+    }
+
+    /// Quit: if MEOW turned sleep off, offer to restore it, because the
+    /// setting outlives the app. Restoring asks for the administrator
+    /// password; declining leaves the setting (and the record) as they are.
+    /// Synchronous on purpose: the person chose to quit and is answering.
+    /// Skipped (by the caller) for logout/restart/shutdown and while the
+    /// Privacy Shield covers the screen, where nobody could see the alert.
+    func offerClosedLidRestoreBeforeQuit() {
+        // No record, nothing to offer: don't even run pmset on quit.
+        guard closedLidModel.ownsSetting, !closedLidActionPending else { return }
+        refreshClosedLidState()
+        guard closedLidState == .onByMEOW else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Turn sleep back on before quitting?"
+        var info = "MEOW turned off sleep on this Mac. If you keep it off, the Mac stays awake — even with the lid closed — until you turn it back on in MEOW or run “sudo pmset -a disablesleep 0”."
+        let others = RunningPowerUtilityDetector().runningPowerUtilities()
+        if !others.isEmpty {
+            info += "\n\n\(others.joined(separator: ", ")) is also running. Turning sleep back on changes the setting for every app."
+        }
+        alert.informativeText = info
+        alert.addButton(withTitle: "Turn Sleep Back On")
+        alert.addButton(withTitle: "Keep Sleep Off")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        closedLidModel.disable(confirmedDespiteUtilities: true)
+        Log.info("closedLid: restore at quit → \(closedLidModel.state)")
+        publishClosedLid()
+        guard closedLidModel.state != .off else { return }
+        let failed = NSAlert()
+        failed.messageText = "Sleep is still turned off"
+        failed.informativeText = "MEOW couldn't turn sleep back on, so this Mac still won't sleep. To turn it on yourself, run “sudo pmset -a disablesleep 0” in Terminal, or open MEOW again."
+        failed.addButton(withTitle: "Quit")
+        failed.runModal()
+    }
+
     // MARK: - Use This Mac as a Display
 
     /// Which role has live sessions (see `MacAppRoleState`).
@@ -568,7 +750,7 @@ final class SenderController: ObservableObject {
                 // The Mirror-unavailable offer: bring Settings up, where its
                 // alert shows (MirrorUnavailableOfferAlert), as the
                 // standalone receiver does with its own window.
-                receiver.onNeedsAttention = { MacSettingsWindow.show() }
+                receiver.onNeedsAttention = { MacSettingsWindow.show(offeringWhatsNew: false) }
                 receiver.otherReceiverMessage = String(localized: "MeowDisplay Receiver is already using this Mac as a display. Quit it, and this Mac becomes a display here by itself.")
                 receiver.otherReceiverRunning = {
                     StandaloneReceiverConflict.isRunning(
@@ -726,6 +908,16 @@ final class SenderController: ObservableObject {
             restartAll()
         }
     }
+    /// Settings ▸ Streaming ▸ Adaptive Automatic (Beta), #123. Off by
+    /// default: Automatic stays today's fixed policy. Only Automatic reads
+    /// it, so a change rebuilds the streams only there.
+    @Published var adaptiveAutomaticBeta = UserDefaults.standard.bool(forKey: AdaptiveStreamingSettings.defaultsKey) {
+        didSet {
+            guard adaptiveAutomaticBeta != oldValue else { return }
+            UserDefaults.standard.set(adaptiveAutomaticBeta, forKey: AdaptiveStreamingSettings.defaultsKey)
+            if streamingMode == .automatic { restartAll() }
+        }
+    }
     // What a session actually gets built with — `StreamingModePolicy`/
     // `StreamQuality.effective` fold in Automatic's fixed default policy;
     // only these (never the raw stored properties above) may reach
@@ -759,11 +951,14 @@ final class SenderController: ObservableObject {
     @Published var extendShapeDefault = (UserDefaults.standard.dictionary(forKey: "extendShapeDefault")).flatMap {
         (raw: [String: Any]) -> ExtendDisplayShapePreference? in
         guard let rawShape = raw["shape"] as? String, let shape = ExtendDisplayShape(rawValue: rawShape) else { return nil }
-        return ExtendDisplayShapePreference(shape: shape, useFullDisplay: raw["useFullDisplay"] as? Bool ?? false)
+        return ExtendDisplayShapePreference(
+            shape: shape, useFullDisplay: raw["useFullDisplay"] as? Bool ?? false,
+            desktopSize: (raw["desktopSize"] as? String).flatMap(ExtendDesktopSize.init(rawValue:)) ?? .standard)
     } ?? .standard {
         didSet {
             UserDefaults.standard.set(["shape": extendShapeDefault.shape.rawValue,
-                                        "useFullDisplay": extendShapeDefault.useFullDisplay],
+                                        "useFullDisplay": extendShapeDefault.useFullDisplay,
+                                        "desktopSize": extendShapeDefault.desktopSize.rawValue],
                                        forKey: "extendShapeDefault")
         }
     }
@@ -944,16 +1139,50 @@ final class SenderController: ObservableObject {
         autoConnect()   // a rebuilt WiFi session may deserve its cable back
     }
 
-    func requestVideoEnabled(_ enabled: Bool) {
-        guard enabled != videoEnabled else { return }
-        if enabled {
-            displayModes.enableVideo()
+    private var videoTransitionGeneration = 0
+
+    private func resumeVideoInWindowMode(for session: DeviceSession) {
+        videoTransitionGeneration &+= 1
+        let outcome = displayModes.resumeVideoInWindow(sessionID: session.id,
+                                                       hasUsablePhysicalDisplay: hasUsablePhysicalDisplayNow())
+        if case .rebuild = outcome {
+            // Switch the receiver's capture assignment while its old stream is still paused.
+            rebuild(session)
+        } else {
+            handleDisplayModeOutcome(outcome, for: session)
+        }
+        applyVideoOn()
+    }
+
+    private func applyVideoOn() {
+        if videoEnabled {
+            // An in-flight Off transition may already have paused an individual sender.
+            sessions.forEach { $0.sender.setVideoEnabled(true) }
+        } else {
             videoEnabled = true
+        }
+    }
+
+    func requestVideoEnabled(_ enabled: Bool, preserveCaptureMode: Bool = false) {
+        if enabled {
+            videoTransitionGeneration &+= 1
+            displayModes.enableVideo()
+            applyVideoOn()
             return
         }
+        guard videoEnabled, displayModes.videoEnabled else { return }
+        videoTransitionGeneration &+= 1
+        let transition = videoTransitionGeneration
         // Video is Mac-wide; the mode hand-off is per device (issue #20).
         let hasPhysicalDisplay = hasUsablePhysicalDisplayNow()
-        let transitioning = Set(displayModes.disableVideo(hasUsablePhysicalDisplay: hasPhysicalDisplay))
+        let transitioning = Set(displayModes.disableVideo(hasUsablePhysicalDisplay: hasPhysicalDisplay,
+                                                            preserveCaptureMode: preserveCaptureMode))
+        if preserveCaptureMode {
+            // Keep every session's capture assignment and its display identity.
+            // The property fans the video stop out without rebuilding the pipeline.
+            videoEnabled = false
+            return
+        }
         // Mirror is established through the existing authoritative mode
         // transition before capture is stopped — this reclaims the virtual
         // display's system resources by handing input/capture off to a
@@ -975,7 +1204,7 @@ final class SenderController: ObservableObject {
             var remaining = transitioning.count
             for session in transitioning {
                 session.sender.disableVideoKeepingExtend { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.videoTransitionGeneration == transition else { return }
                     remaining -= 1
                     if remaining == 0 { self.videoEnabled = false }
                 }
@@ -1002,7 +1231,7 @@ final class SenderController: ObservableObject {
         var remaining = transitioningSessions.count
         for session in transitioningSessions {
             session.sender.transitionToMirrorAndDisableVideo { [weak self] in
-                guard let self else { return }
+                guard let self, self.videoTransitionGeneration == transition else { return }
                 remaining -= 1
                 if remaining == 0 { self.videoEnabled = false }
             }
@@ -1013,6 +1242,8 @@ final class SenderController: ObservableObject {
     /// `_meowdisp-q._udp` — QUIC reachability/capability HINTS only (see
     /// `QUICDiscoveryHintStore`); never trust, never a connect request.
     private var quicHintBrowser: NWBrowser?
+    /// Dedupes the Bonjour browsers' state lines. Touched only on the main queue.
+    private var browserStateLog = DiscoveryBrowserStateLog()
     // Last receiver-originated Connect token handled per peer id, so a
     // browse re-fire with the same still-published token (mDNS is noisy)
     // doesn't redial a session that's already coming up.
@@ -1122,6 +1353,7 @@ final class SenderController: ObservableObject {
         pairingPrompt.trustPinLookup = { TrustStore.shared.pin(peerID: $0) }
         autoConnectPolicy.setAutoReconnectEnabled(autoReconnectEnabled)
         if keepMacAvailableRequested { keepMacAvailableActive = keepAssertionEnable() }
+        startObservingClosedLidState()
         startObservingPhysicalDisplayAvailability()
         observeLoginSessionSwitching()
         observeMacLock()
@@ -1205,6 +1437,7 @@ final class SenderController: ObservableObject {
                 self.scheduleAutoConnect()
             }
         }
+        logStateChanges(of: browser, role: .receivers)
         browser.start(queue: .main)
         self.browser = browser
         startQUICHintBrowsing()
@@ -1225,8 +1458,21 @@ final class SenderController: ObservableObject {
             }
             QUICDiscoveryHintStore.shared.replaceAll(entries)
         }
+        logStateChanges(of: browser, role: .quicHints)
         browser.start(queue: .main)
         quicHintBrowser = browser
+    }
+
+    /// Diagnostic only (#263): records `.waiting`/`.failed` so a browser that silently
+    /// found nothing leaves a trace. Never restarts or otherwise reacts to the state.
+    private func logStateChanges(of browser: NWBrowser, role: DiscoveryBrowserRole) {
+        browser.stateUpdateHandler = { [weak self] state in
+            let summary = DiscoveryBrowserStateSummary(state)
+            DispatchQueue.main.async {
+                guard let self, let line = self.browserStateLog.line(for: summary, role: role) else { return }
+                Log.info(line)
+            }
+        }
     }
 
     /// The name this Mac pairs and advertises under: the Mac's own name, or
@@ -2082,6 +2328,7 @@ final class SenderController: ObservableObject {
                 // Files grants belong to this trust relationship too.
                 FilesDevicePolicyStore.removePolicy(peerID: $0)
                 ClipboardDevicePolicyStore.removePolicy(peerID: $0)
+                DisplayArrangementAuthorization.setPin(nil, for: $0)
             },
             removeSessionPolicy: { IncomingSessionPolicyStore.removePolicy(peerID: $0, role: .sender) },
             removeNetworkTransportState: {
@@ -2864,7 +3111,8 @@ final class SenderController: ObservableObject {
                                streamingPriority: effectiveStreamingPriority,
                                codecPreference: effectiveCodecPreference,
                                streamingMode: streamingMode,
-                               customFrameRateSelection: streamingMode == .custom ? customFrameRate : nil)
+                               customFrameRateSelection: streamingMode == .custom ? customFrameRate : nil,
+                               adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta)
         sender.autoReconnectEnabled = autoReconnectEnabled
         let remoteRoute: Bool
         switch target {
@@ -2921,17 +3169,27 @@ final class SenderController: ObservableObject {
             guard let self, let session, self.owns(session) else { return }
             self.requestMode(.window, for: session)
         }
-        sender.onAllowInputRequest = { [weak self, weak session] generation in
-            // A request for control, from the connection with this
-            // generation; a release is applied by `MacSender` itself and
-            // never reaches here.
+        sender.onAllowInputRequest = { [weak self, weak session] generation, revision in
             guard let self, let session, self.owns(session) else { return }
-            self.handleInputControlRequested(session: session, connectionGeneration: generation)
+            self.handleInputControlRequested(session: session, connectionGeneration: generation, requestRevision: revision)
+        }
+        sender.onAllowInputCancelled = { [weak self, weak session] in
+            guard let self, let session, self.owns(session) else { return }
+            session.inputControlRequest.invalidatePending()
+            self.inputControlPrompt.cancelForEndedSession(id: session.id)
         }
         sender.onFilesConsentRequest = { [weak self, weak session] generation, capabilities in
             // Remote Finder: the device's stored policy answers, or the Mac owner does (per session).
             guard let self, let session, self.owns(session) else { return }
             self.handleFilesConsentRequest(session: session, generation: generation, capabilities: capabilities)
+        }
+        sender.onDisplayArrangeConfirm = { [weak self, weak session] request, decide in
+            // Display arrangement: the Mac owner decides, in a panel owned by the coordinator.
+            guard let self, let session, self.owns(session) else { return decide(.unavailable) }
+            SecurityPresentationCoordinator.presentDisplayArrangement(request, deviceName: session.name, decide: decide)
+        }
+        sender.onDisplayArrangeDismiss = { token in
+            SecurityPresentationCoordinator.dismissDisplayArrangement(token: token)
         }
         sender.onClipboardMessage = { [weak self, weak session] generation, message in
             guard let self, let session, self.owns(session) else { return }
@@ -2953,9 +3211,13 @@ final class SenderController: ObservableObject {
             SecurityPresentationCoordinator.dismissFilesConsent(sessionID: session.id)
             ClipboardHub.shared.connectionReset(sessionID: session.id)
         }
-        sender.onVideoEnabledRequest = { [weak self, weak session] requested in
+        sender.onVideoEnabledRequest = { [weak self, weak session] requested, preserveMode, resumeWindow in
             guard let self, let session, self.owns(session) else { return }
-            self.requestVideoEnabled(requested)
+            if resumeWindow {
+                self.resumeVideoInWindowMode(for: session)
+            } else {
+                self.requestVideoEnabled(requested, preserveCaptureMode: preserveMode)
+            }
         }
         // A receiver's request changes the Mac-wide setting only when it can
         // take effect and differs from what's in use; otherwise nothing is
@@ -3168,6 +3430,9 @@ final class SenderController: ObservableObject {
         }
         sender.onTransportPath = { [weak session] route in
             session?.route = route
+        }
+        sender.onTransportPathDescription = { [weak session] description in
+            session?.pathDescription = description
         }
         sender.onNetworkProtocol = { [weak session] networkProtocol in
             session?.networkProtocol = networkProtocol
@@ -3434,6 +3699,8 @@ final class SenderController: ObservableObject {
         let name: String
         let statusText: String
         let route: ConnectionRoute?
+        /// `DeviceSession.routeLabel`: what every surface shows for `route`.
+        let routeLabel: String?
         let mode: CaptureMode
         let videoActive: Bool
         let audioActive: Bool
@@ -3464,6 +3731,7 @@ final class SenderController: ObservableObject {
             .map { session in
                 ActiveDisplayEntry(id: session.id, peerID: session.deviceID, name: session.name,
                                    statusText: session.statusWithRoute, route: session.route,
+                                   routeLabel: session.routeLabel,
                                    mode: session.displayAssignment.mode, videoActive: session.videoActive,
                                    audioActive: session.audioActive,
                                    allowInput: EffectiveInputAuthorization.allowed(
@@ -3485,7 +3753,7 @@ final class SenderController: ObservableObject {
     /// through a reconnect.
     var canonicalStatusText: String {
         CanonicalRuntimeStatus.aggregateStatusText(
-            entries: activeDisplayEntries.map { (mode: $0.mode, route: $0.route, phase: $0.phase) })
+            entries: activeDisplayEntries.map { (mode: $0.mode, routeLabel: $0.routeLabel, phase: $0.phase) })
     }
 
     var canonicalPhase: CanonicalConnectionPhase {
@@ -3525,6 +3793,8 @@ final class SenderController: ObservableObject {
         /// connected, waiting for approval, or still dialing. Nil when idle or failed.
         let activeSessionID: String?
         let connection: KnownDeviceConnection
+        /// Resolved while the row is free or held by an automatic attempt an
+        /// explicit Connect may replace (`KnownDeviceRowActions.needsTarget`).
         let resolvedTarget: ConnectionTarget?
         let inputPolicy: PeerInputRequestPolicy
     }
@@ -3535,14 +3805,17 @@ final class SenderController: ObservableObject {
                 id: session.id, deviceID: session.deviceID, intendedPeerID: session.intendedPeerID,
                 authenticated: session.applicationAuthenticated, admitted: session.invitationAdmitted,
                 failed: session.failed, status: session.status,
-                automatic: session.invitation.initiator == .sender && session.invitation.intent == .automatic)
+                automatic: PendingConnectPolicy.SessionSnapshot.replacedByExplicitConnect(
+                    failed: session.failed, admitted: session.invitationAdmitted, invitation: session.invitation,
+                    isContinuation: session.isContinuation))
         }
         return TrustStore.shared.pinnedPeers().map { peer in
             let connection = PendingConnectPolicy.connection(forPeerID: peer.peerID, sessions: snapshots)
             let active = connection.occupyingSessionID
             return KnownDeviceEntry(
                 id: peer.peerID, name: peer.displayName, activeSessionID: active, connection: connection,
-                resolvedTarget: active == nil ? resolvedTarget(forPeerID: peer.peerID) : nil,
+                resolvedTarget: KnownDeviceRowActions.needsTarget(for: connection)
+                    ? resolvedTarget(forPeerID: peer.peerID) : nil,
                 inputPolicy: ReceiverInputAuthorizationStore.policy(peerID: peer.peerID))
         }
     }
@@ -3661,6 +3934,25 @@ final class SenderController: ObservableObject {
     /// mirrors for the UI's `.disabled` state.
     func canSetInputPolicy(_ policy: PeerInputRequestPolicy, peerID: String) -> Bool {
         policy != .alwaysAllow || !anySessionHasEffectiveInput
+    }
+
+    func alwaysAllowsDisplayArrangement(peerID: String) -> Bool {
+        guard let pin = TrustStore.shared.pin(peerID: peerID) else { return false }
+        return DisplayArrangementAuthorization.allows(peerID: peerID, pin: pin)
+    }
+
+    func setAlwaysAllowDisplayArrangement(_ allowed: Bool, peerID: String) {
+        if allowed {
+            guard !anySessionHasEffectiveInput, ConsentGrant.allowed(),
+                  let pin = TrustStore.shared.pin(peerID: peerID) else { return }
+            DisplayArrangementAuthorization.setPin(pin, for: peerID)
+        } else {
+            DisplayArrangementAuthorization.setPin(nil, for: peerID)
+            for session in sessions where session.deviceID == peerID {
+                session.sender.displayArrangementAuthorizationChanged()
+            }
+        }
+        objectWillChange.send()
     }
 
     /// Returns whether the change actually took effect — see
@@ -3963,7 +4255,7 @@ final class SenderController: ObservableObject {
     /// `connectionGeneration` is the connection that asked; any grant this
     /// decides applies to that connection only (see
     /// `MacSender.grantSessionInput(generation:)`).
-    func handleInputControlRequested(session: DeviceSession, connectionGeneration: UInt64) {
+    private func handleInputControlRequested(session: DeviceSession, connectionGeneration: UInt64, requestRevision: UInt64) {
         guard let peerID = session.deviceID else { return }
         let policy = ReceiverInputAuthorizationStore.policy(peerID: peerID)
         let screenLocked = !MacPrivacyGate.shared.allowsInput
@@ -3989,16 +4281,18 @@ final class SenderController: ObservableObject {
         case .deny(let state):
             session.sender.denySessionInput(state: state)
         case .grant:
-            session.sender.grantSessionInput(generation: connectionGeneration)
+            session.sender.grantSessionInput(generation: connectionGeneration, requestRevision: requestRevision)
         case .ask:
-            presentInputControlPrompt(session: session, peerID: peerID, connectionGeneration: connectionGeneration)
+            presentInputControlPrompt(session: session, peerID: peerID, connectionGeneration: connectionGeneration,
+                                      requestRevision: requestRevision)
         }
     }
 
     /// Not Now / timeout cooldowns per device, across its sessions.
     private var inputControlCooldowns = InputControlRequestCooldowns()
 
-    private func presentInputControlPrompt(session: DeviceSession, peerID: String, connectionGeneration: UInt64) {
+    private func presentInputControlPrompt(session: DeviceSession, peerID: String, connectionGeneration: UInt64,
+                                           requestRevision: UInt64) {
         // A device declined (or left unanswered) recently can't reconnect for a new prompt.
         guard !inputControlCooldowns.isCoolingDown(peerID: peerID) else { return }
         guard let generation = session.inputControlRequest.beginRequest() else {
@@ -4014,18 +4308,19 @@ final class SenderController: ObservableObject {
             let decision = await self?.inputControlPrompt.request(request) ?? .notNow
             guard let self, let session else { return }
             self.resolveInputControlRequest(session: session, peerID: peerID, generation: generation,
-                                            connectionGeneration: connectionGeneration, decision: decision)
+                                            connectionGeneration: connectionGeneration, requestRevision: requestRevision, decision: decision)
         }
     }
 
     private func resolveInputControlRequest(session: DeviceSession, peerID: String, generation: Int,
-                                             connectionGeneration: UInt64,
+                                             connectionGeneration: UInt64, requestRevision: UInt64,
                                              decision: InputControlRequestDecision) {
         guard session.inputControlRequest.resolve(generation: generation, decision: decision) else {
             // Stale: this generation was already superseded (session ended
             // and a replacement began, or a duplicate resolution raced in).
             return
         }
+        guard session.sender.inputRequestIsCurrent(generation: connectionGeneration, revision: requestRevision) else { return }
         inputControlCooldowns.record(decision, peerID: peerID)
         // `InputControlRequestPlan` fixes a real ordering bug: persisting
         // BEFORE granting means `.alwaysAllowDevice`'s widening is judged
@@ -4048,7 +4343,7 @@ final class SenderController: ObservableObject {
             }
         }
         if plan.grantSession {
-            session.sender.grantSessionInput(generation: connectionGeneration)
+            session.sender.grantSessionInput(generation: connectionGeneration, requestRevision: requestRevision)
         } else if let denyState = plan.denyState {
             session.sender.denySessionInput(state: denyState)
         }

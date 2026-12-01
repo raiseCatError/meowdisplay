@@ -32,6 +32,10 @@ class Base(unittest.TestCase):
 
 
 class DocumentationOnly(Base):
+    def test_diagnostics_contract_document_runs_mac(self):
+        self.assertJobs(["docs/performance/diagnostics.md"], ["mac", RT])
+        self.assertJobs(["docs/performance/other.md"], [])
+
     def test_top_level_and_docs_markdown(self):
         self.assertJobs(["README.md", "docs/guide/setup.md", "launch/SOCIAL_POSTS.md", "SECURITY.md"], [])
 
@@ -241,7 +245,9 @@ class Workflows(Base):
         text = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
         outputs = re.findall(r"^      (\w+): \$\{\{ steps\.classify\.outputs\.(\w+) \}\}$", text, re.M)
         self.assertEqual([a for a, b in outputs if a == b], [a for a, _ in outputs])
-        self.assertEqual({a for a, _ in outputs}, set(JOBS))
+        # Every job key, and the UI test classes (not a job: the ios-duo job reads it, and
+        # runs every class when it is empty, unknown or the changes job failed).
+        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests"})
         full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"", text)
         self.assertEqual(full_ci.group(1).split(), list(JOBS))
         # Each job (or step) is skipped only on an explicit 'false', and runs if classification failed.
@@ -403,7 +409,7 @@ class GitHubMode(unittest.TestCase):
         return 0, values
 
     def selected(self, values):
-        self.assertEqual(set(values), set(JOBS) | {"reason"})
+        self.assertEqual(set(values), set(JOBS) | {"reason", "ios_ui_tests"})
         return {job for job in JOBS if values[job] == "true"}
 
     def test_single_commit_dev_push(self):
@@ -443,7 +449,12 @@ class GitHubMode(unittest.TestCase):
         self.git("mv", "Shared/P.swift", "docs/P.md")
         self.git("commit", "-q", "-m", "rename")
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="dev")
+        # Into dev, the Duo UI tests wait for the dev integration gate (ui_selection.py).
+        self.assertTrue(APPS - {"ios_ui"} <= self.selected(values))
+        self.assertEqual(values["ios_ui_tests"], "")
+        _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="main")
         self.assertTrue(APPS <= self.selected(values))
+        self.assertEqual(values["ios_ui_tests"], "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests")
         self.commit({}, delete=["Mac/A.swift"])
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="dev")
         self.assertEqual(self.selected(values), {"mac", RT})
@@ -456,10 +467,18 @@ class GitHubMode(unittest.TestCase):
     def test_main_and_release_pushes_run_full_ci(self):
         before = self.git("rev-parse", "HEAD")
         self.commit({"README.md": "x\n"})
+        every = "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests"
         for ref in ["refs/heads/main", "refs/heads/release/2.1.0"]:
             with self.subTest(ref=ref):
                 _, values = self.run_cli("push", ref, before=before)
                 self.assertEqual(self.selected(values), set(JOBS))
+                # A docs-only commit can't skip anything: the complete Duo suite runs again.
+                self.assertEqual(values["ios_ui_tests"], every)
+        for base_ref in ["main", "release/2.1.0"]:
+            with self.subTest(base_ref=base_ref):
+                _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref=base_ref)
+                self.assertEqual(self.selected(values), set(JOBS))
+                self.assertEqual(values["ios_ui_tests"], every)
 
     def test_missing_history_runs_full_ci(self):
         # A shallow or root commit: there is no HEAD^1 to compare with.
@@ -570,7 +589,7 @@ def probes(path):
     and, in case it is a directory that is read whole, a document and a source
     file inside it."""
     path = path.rstrip("/")
-    return [path] if path in TOP_FILES else [path, f"{path}/guard.md", f"{path}/guard.swift"]
+    return [path] if path in TOP_FILES or (ROOT / path).is_file() else [path, f"{path}/guard.md", f"{path}/guard.swift"]
 
 
 class DependencyGraph(unittest.TestCase):
@@ -580,7 +599,12 @@ class DependencyGraph(unittest.TestCase):
 
     def test_a_change_to_anything_a_target_compiles_selects_its_jobs(self):
         targets, outside = project_targets((ROOT / "project.yml").read_text(encoding="utf-8"))
-        self.assertEqual(outside, set(), "project.yml references files outside its targets")
+        # A scheme may name a file (a test plan) in a directory a target already compiles: a
+        # change there selects that target's jobs. Anything else outside the targets is unmapped.
+        compiled = set().union(*(roots for roots, _ in targets.values()))
+        self.assertEqual(outside - compiled, set(), "project.yml references files outside its targets")
+        for path in ["iOSUITests/DuoUITests.xctestplan"]:
+            self.assertLessEqual(TARGET_JOBS["OpenSidecariOSUITests"], jobs([path]))
         for target, (roots, deps) in targets.items():
             needed = set(TARGET_JOBS[target])
             for dep in deps:

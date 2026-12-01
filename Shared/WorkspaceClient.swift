@@ -22,6 +22,7 @@ struct CatalogWindowItem: Equatable, Sendable, Identifiable {
     var active: Bool
     /// In Stage Manager's side strip: macOS pauses its picture there (PROTOCOL.md §6.10).
     var inStageStrip = false
+    var displayUUID: String? = nil
 
     /// A short card badge for a window that can't show a current picture, or nil.
     var pausedBadge: String? {
@@ -101,6 +102,27 @@ struct WindowFrameNotice: Equatable, Sendable {
 struct CatalogAppItem: Equatable, Sendable { var bundleID: String; var name: String; var hasWindows: Bool }
 struct InstalledAppItem: Equatable, Sendable { var bundleID: String; var name: String }
 
+/// Where the Mac cursor is (`overviewCursor`, PROTOCOL.md 6.10): global Mac points, y down, and
+/// the listed display it is on (nil when on none).
+struct OverviewCursor: Equatable, Sendable {
+    var point: CGPoint
+    var display: UInt32?
+
+    /// Coordinates beyond this are not a real Mac arrangement.
+    static let maxCoordinate = 1_000_000.0
+
+    /// nil unless `x` and `y` are finite numbers; a missing or invalid `d` is "no display".
+    static func parse(_ obj: [String: Any]) -> OverviewCursor? {
+        func number(_ key: String) -> Double? {
+            if let d = obj[key] as? Double { return d }
+            return (obj[key] as? Int).map(Double.init)
+        }
+        guard let x = number("x"), let y = number("y"), x.isFinite, y.isFinite,
+              abs(x) <= maxCoordinate, abs(y) <= maxCoordinate else { return nil }
+        return OverviewCursor(point: CGPoint(x: x, y: y), display: (obj["d"] as? Int).flatMap { UInt32(exactly: $0) })
+    }
+}
+
 struct WorkspaceCatalogMessage: Equatable, Sendable {
     var host: String?
     var windows: [CatalogWindowItem]
@@ -144,6 +166,32 @@ struct RemoteTileItem: Equatable, Sendable {
     var isFloat = false
     /// The Mac can put this window back to its size before Fill Window on Mac (`restore`).
     var restorable = false
+    /// Applied camera and request revision for the live Overview pane.
+    var overviewZoom: WorkspacePaneZoom? = nil
+    var overviewViewEpoch: Int? = nil
+    /// A window or Full Desktop pane (or float) the Mac moved to follow the pointer (Auto-Pan):
+    /// what it shows now, for the view this receiver asked for.
+    var followed: WorkspaceFollowedView? = nil
+}
+
+/// A pane's view as the Mac moved it to follow the pointer (`asked` in the state): valid while
+/// this receiver still asks for the same zoom, turn and fit.
+struct WorkspaceFollowedView: Equatable, Sendable {
+    var zoom: WorkspacePaneZoom
+    var asked: WorkspacePaneZoom
+    var rotation: Int
+    var fit: String
+    /// The request's view epoch it answers (`view`); nil from a Mac that doesn't say.
+    var viewEpoch: Int? = nil
+
+    static let askedKey = "asked"
+
+    func applies(to tile: WorkspaceTile) -> Bool {
+        let want = tile.zoom ?? .identity
+        return abs(want.scale - asked.scale) < 1e-6 && abs(want.centerX - asked.centerX) < 1e-6
+            && abs(want.centerY - asked.centerY) < 1e-6
+            && tile.rotation.rawValue == rotation && tile.fit.rawValue == fit
+    }
 }
 
 struct WorkspaceStateMessage: Equatable, Sendable {
@@ -178,6 +226,27 @@ struct WorkspaceHeldWindow: Hashable, Sendable {
 
 struct StageAddReply: Equatable, Sendable { let window: UInt32; let result: String }
 
+/// Where this device's last display arrangement request is (PROTOCOL.md 6.10).
+enum DisplayArrangeStatus: Equatable, Sendable {
+    /// Sent; the Mac hasn't answered yet.
+    case sending
+    /// The Mac's owner is being asked on the Mac.
+    case awaitingMacConfirm
+    /// Applied for now; the Mac puts the old one back at `revertAt` unless kept.
+    case applied(revertAt: Date)
+    /// Keep sent.
+    case keeping
+    /// Revert sent.
+    case reverting
+    /// Over: `kept`, `reverted`, `denied` or `failed`, with the Mac's reason.
+    case finished(DisplayArrangeState, reason: String?)
+
+    var isInProgress: Bool {
+        if case .finished = self { return false }
+        return true
+    }
+}
+
 enum WorkspaceEvent: Sendable {
     case features(Set<String>)
     /// The Mac locked or unlocked its screen (`macLockState`).
@@ -190,8 +259,13 @@ enum WorkspaceEvent: Sendable {
     case thumbnail(windowID: UInt32, generation: UInt64, data: Data?, stale: Bool = false)
     case icon(bundleID: String, data: Data)
     case displayThumbnail(displayID: UInt32, data: Data)
+    case displayDetail(OverviewDisplayDetailRequest, data: Data)
     /// `apps` nil: the receiver's revision is current.
     case appCatalog(revision: Int, apps: [MacAppItem]?)
+    case trackpadCatalog(UUID, WorkspaceCatalogMessage)
+    case trackpadApps(UUID, revision: Int, apps: [MacAppItem]?)
+    case trackpadIcon(UUID, bundleID: String, data: Data)
+    case extendedDisplay(UUID, status: String, display: UInt32?, uuid: String?)
     case launchResult(bundleID: String, ok: Bool, window: Bool? = nil)
     /// Close Window from Stage Peek (PROTOCOL.md 6.10).
     case closeResult(windowID: UInt32, result: WindowCloseResult)
@@ -199,6 +273,10 @@ enum WorkspaceEvent: Sendable {
     case lockResult(LockMacResult)
     /// Fill Window on Mac / Restore Previous Size on Mac (PROTOCOL.md 6.10).
     case frameResult(WindowFrameReply)
+    /// Display arrangement (PROTOCOL.md 6.10): where the Mac is with an arrangement request.
+    case displayArrange(DisplayArrangeStateMessage)
+    /// Where the Mac cursor is, while the overview watches it (PROTOCOL.md 6.10).
+    case overviewCursor(OverviewCursor)
     /// Remote Finder (PROTOCOL.md 6.12).
     case files(RemoteFilesReply)
     /// Unified Clipboard (PROTOCOL.md 6.15).
@@ -222,6 +300,11 @@ enum WorkspaceEvent: Sendable {
         func u32(_ o: [String: Any], _ k: String) -> UInt32? { (o[k] as? Int).flatMap { UInt32(exactly: $0) } }
         func u64(_ o: [String: Any], _ k: String) -> UInt64? { (o[k] as? Int).flatMap { UInt64(exactly: $0) } }
         switch type {
+        case WorkspaceExtendedDisplayWire.state:
+            guard let request = str(obj, "request", 36).flatMap(UUID.init(uuidString:)),
+                  let status = str(obj, "status", 32) else { return nil }
+            let uuid = str(obj, "uuid", 36).flatMap(UUID.init(uuidString:))?.uuidString
+            return .extendedDisplay(request, status: status, display: u32(obj, "display"), uuid: uuid)
         case MacLockWire.type:
             return MacLockNotice(message: obj).map { .macLock($0) }
         case WireMessage.windowCatalog:
@@ -244,12 +327,17 @@ enum WorkspaceEvent: Sendable {
                 guard let id = u32(d, "id") else { return nil }
                 return CatalogDisplayItem(id: id, name: str(d, "name", 80) ?? "Display", width: d["w"] as? Int ?? 0,
                                           height: d["h"] as? Int ?? 0, isMain: d["main"] as? Bool ?? false,
-                                          isVirtual: d["virtual"] as? Bool ?? false)
+                                          isVirtual: d["virtual"] as? Bool ?? false, overview: OverviewDisplay(wire: d),
+                                          displayUUID: str(d, "uuid", 36).flatMap(UUID.init(uuidString:))?.uuidString)
             }
-            return .catalog(WorkspaceCatalogMessage(host: str(obj, "host"), windows: Array(windows), apps: Array(apps),
+            let catalog = WorkspaceCatalogMessage(host: str(obj, "host"), windows: Array(windows), apps: Array(apps),
                                                    installed: Array(installed),
                                                    unavailable: obj["error"] != nil && obj["error"] as? String != "starting",
-                                                   starting: obj["error"] as? String == "starting", displays: Array(displays)))
+                                                   starting: obj["error"] as? String == "starting", displays: Array(displays))
+            if obj[TrackpadStagePeekWire.tokenKey] != nil {
+                return TrackpadStagePeekWire.token(in: obj).map { .trackpadCatalog($0, catalog) }
+            }
+            return .catalog(catalog)
         case WireMessage.workspaceState:
             let tiles = (obj["tiles"] as? [[String: Any]] ?? []).prefix(WorkspaceLayout.maximumTiles).compactMap { t -> RemoteTileItem? in
                 guard let id = str(t, "id", 32) else { return nil }
@@ -258,7 +346,17 @@ enum WorkspaceEvent: Sendable {
                                       app: str(t, "app", 80) ?? "", bundleID: str(t, "bundle") ?? "", title: str(t, "title", 120) ?? "",
                                       attempt: min(max(t["attempt"] as? Int ?? 0, 0), 99), inStageStrip: t["strip"] as? Bool ?? false,
                                       isFloat: t["layer"] as? String == "float",
-                                      restorable: t[WindowFrameWire.tileRestorable] as? Bool ?? false)
+                                      restorable: t[WindowFrameWire.tileRestorable] as? Bool ?? false,
+                                      overviewZoom: u32(t, "window") == WorkspaceSource.overviewKey ? WorkspacePaneZoom(wire: t["zoom"]) : nil,
+                                      overviewViewEpoch: (t["view"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil },
+                                      followed: u32(t, "window") == WorkspaceSource.overviewKey ? nil
+                                          : WorkspacePaneZoom(wire: t[WorkspaceFollowedView.askedKey]).flatMap { asked in
+                                              WorkspacePaneZoom(wire: t["zoom"]).map {
+                                                  WorkspaceFollowedView(zoom: $0, asked: asked, rotation: t["rotation"] as? Int ?? 0,
+                                                                        fit: t["fit"] as? String ?? WorkspaceFit.fit.rawValue,
+                                                                        viewEpoch: t["view"] as? Int)
+                                              }
+                                          })
             }
             let rejected = (obj["rejected"] as? [String: Any] ?? [:]).prefix(32).reduce(into: [String: String]()) { r, e in
                 if let v = e.value as? String { r[e.key] = v }
@@ -281,19 +379,30 @@ enum WorkspaceEvent: Sendable {
             let data = (obj["jpeg"] as? String).flatMap { $0.count <= maxBase64 ? Data(base64Encoded: $0) : nil }
             return .thumbnail(windowID: id, generation: u64(obj, "gen") ?? 0, data: data, stale: obj["stale"] as? Bool ?? false)
         case WireMessage.displayThumbnail:
-            guard let id = u32(obj, "id"), let jpeg = obj["jpeg"] as? String, jpeg.count <= maxBase64,
-                  let data = Data(base64Encoded: jpeg) else { return nil }
+            guard let id = u32(obj, "id"), let jpeg = obj["jpeg"] as? String else { return nil }
+            if let side = obj["detail"] as? Int {
+                var fields: [String: Any] = ["id": Int(id), "maxSide": side]
+                fields["region"] = obj["detailRegion"]
+                guard let request = OverviewDisplayDetailRequest.parse(fields),
+                      jpeg.count <= OverviewDisplayDetailRequest.maxBase64,
+                      let data = Data(base64Encoded: jpeg) else { return nil }
+                return .displayDetail(request, data: data)
+            }
+            guard jpeg.count <= maxBase64, let data = Data(base64Encoded: jpeg) else { return nil }
             return .displayThumbnail(displayID: id, data: data)
         case WireMessage.appCatalog:
             guard let rev = obj["rev"] as? Int else { return nil }
-            if obj["same"] as? Bool == true { return .appCatalog(revision: rev, apps: nil) }
             let apps = (obj["apps"] as? [[String: Any]] ?? []).prefix(900).compactMap { a -> MacAppItem? in
                 guard let b = str(a, "bundle"), !b.isEmpty else { return nil }
                 return MacAppItem(bundleID: b, name: str(a, "name", 80) ?? b, running: a["running"] as? Bool ?? false,
                                   windowCount: a["windows"] as? Int ?? 0,
                                   lastUsed: (a["used"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) })
             }
-            return .appCatalog(revision: rev, apps: Array(apps))
+            let updatedApps = obj["same"] as? Bool == true ? nil : apps
+            if obj[TrackpadStagePeekWire.tokenKey] != nil {
+                return TrackpadStagePeekWire.token(in: obj).map { .trackpadApps($0, revision: rev, apps: updatedApps) }
+            }
+            return .appCatalog(revision: rev, apps: updatedApps)
         case WireMessage.appLaunchResult:
             guard let b = str(obj, "bundle") else { return nil }
             return .launchResult(bundleID: b, ok: obj["ok"] as? Bool ?? false, window: obj["window"] as? Bool)
@@ -304,6 +413,10 @@ enum WorkspaceEvent: Sendable {
             return str(obj, "result", 32).flatMap(LockMacResult.init(rawValue:)).map { .lockResult($0) }
         case WindowFrameWire.result:
             return WindowFrameReply.parse(obj).map { .frameResult($0) }
+        case WireMessage.displayArrangeState:
+            return DisplayArrangeStateMessage.parse(obj).map { .displayArrange($0) }
+        case DisplayActionsWire.overviewCursor:
+            return OverviewCursor.parse(obj).map { .overviewCursor($0) }
         case WireMessage.files:
             return RemoteFilesReply.parse(obj).map { .files($0) }
         case ClipboardWire.type:
@@ -324,6 +437,9 @@ enum WorkspaceEvent: Sendable {
         case WireMessage.appIcon:
             guard let bundle = str(obj, "bundle"), let png = obj["png"] as? String, png.count <= maxBase64,
                   let data = Data(base64Encoded: png) else { return nil }
+            if obj[TrackpadStagePeekWire.tokenKey] != nil {
+                return TrackpadStagePeekWire.token(in: obj).map { .trackpadIcon($0, bundleID: bundle, data: data) }
+            }
             return .icon(bundleID: bundle, data: data)
         default:
             return nil
@@ -362,10 +478,12 @@ enum WorkspaceRequests {
         return m
     }
 
-    static func thumbnails(_ ids: [UInt32], maxWidth: Int, icons: [String], displays: [UInt32] = []) -> [String: Any] {
+    static func thumbnails(_ ids: [UInt32], maxWidth: Int, icons: [String], displays: [UInt32] = [],
+                           detail: OverviewDisplayDetailRequest? = nil) -> [String: Any] {
         var m: [String: Any] = ["type": WireMessage.windowThumbnailRequest, "ids": ids.prefix(24).map { Int($0) }, "max": maxWidth]
         if !icons.isEmpty { m["icons"] = Array(icons.prefix(48)) }
         if !displays.isEmpty { m["displays"] = displays.prefix(8).map { Int($0) } }
+        if let detail { m["detail"] = detail.wire }
         return m
     }
 
@@ -395,16 +513,19 @@ enum WorkspaceRequests {
                           displayID: (WorkspaceSource) -> UInt32? = { _ in nil },
                           viewEpoch: (String) -> Int? = { _ in nil },
                           floats: Bool = false, lifted: Set<String> = [],
-                          watch: [WorkspaceHeldWindow] = []) -> [String: Any] {
+                          watch: [WorkspaceHeldWindow] = [], autoPan: WorkspaceAutoPanWire? = nil) -> [String: Any] {
         var tiles: [[String: Any]] = []
         let floating = floats ? layout.floatIDs.filter { frames.tiles[$0] != nil } : []
         for id in layout.orderedTileIDs + floating {
-            guard let tile = layout.tiles[id], let source = tile.source, source.host == host,
+            guard let tile = layout.tiles[id], let source = tile.source, source.host == host, !source.isTrackpad,
                   let r = frames.tiles[id], r.width > 0, r.height > 0 else { continue }
             var t: [String: Any] = ["id": id, "host": host, "x": r.x, "y": r.y, "w": r.width, "h": r.height,
                                     "follow": source.follow.rawValue,
                                     "rotation": tile.rotation.rawValue, "fit": tile.fit.rawValue]
-            if source.isDisplay {
+            if source.isOverview {
+                // Every Mac display in its arrangement (`overviewPane`); an older Mac refuses it.
+                t["overview"] = true
+            } else if source.isDisplay {
                 // A whole Mac display (Full Desktop in a pane), by its real display id.
                 guard let d = displayID(source) else { continue }
                 t["display"] = Int(d)
@@ -422,9 +543,11 @@ enum WorkspaceRequests {
             tiles.append(t)
         }
         var m: [String: Any] = ["type": WireMessage.workspaceRequest, "tiles": tiles]
-        if let focus { m["focus"] = focus }
+        if let focus, layout.tiles[focus]?.source?.isTrackpad != true { m["focus"] = focus }
         // Every window held here, shown or not (other tabs, tucked floats): the Mac says which closed.
         if !watch.isEmpty { m["watch"] = watch.prefix(128).map { ["window": Int($0.window), "gen": Int($0.generation)] } }
+        // Which panes the Mac moves to follow this device's pointer (Auto-Pan); older Macs ignore it.
+        if let autoPan { m[WorkspaceAutoPanWire.key] = autoPan.wire }
         return m
     }
 
@@ -463,6 +586,19 @@ enum WorkspaceRequests {
     }
 
     static func launch(_ bundle: String) -> [String: Any] { ["type": WireMessage.windowAction, "action": "launch", "bundle": bundle] }
+
+    /// Identify Displays: a label on each Mac screen for a few seconds.
+    static func identifyDisplays() -> [String: Any] { ["type": DisplayActionsWire.identify] }
+
+    /// Move Cursor Here: the Mac cursor to the middle of a listed display (needs control).
+    static func moveCursor(toDisplay id: UInt32) -> [String: Any] {
+        ["type": DisplayActionsWire.moveCursor, "id": Int(id)]
+    }
+
+    /// The overview is open (`on`) or closed: the Mac cursor is reported only while it is open.
+    static func overviewCursorWatch(on: Bool) -> [String: Any] {
+        ["type": DisplayActionsWire.overviewCursorWatch, "on": on]
+    }
 
     /// Close Window from Stage Peek: presses that window's close button (any mode, needs control).
     static func windowClose(_ id: UInt32, generation: UInt64, req: Int) -> [String: Any] {
@@ -512,6 +648,8 @@ struct WorkspaceDrag: Equatable {
     var item: Item
     /// Global (screen) coordinates.
     var location: CGPoint
+    /// The original tab, so a catalog change cannot retarget a held label.
+    var tabSource: WorkspaceSource?
     /// Where a drop goes: into the panes (tab, split, swap) or floating at the finger. Switched
     /// by circling while holding (`WorkspaceCircleGesture`), or the Float zone; Cancel keeps everything.
     var placement: WorkspacePlacement = .pane
@@ -539,6 +677,15 @@ struct WorkspaceEdgeReservations: Equatable {
     var controls: [CGRect] = []
 }
 
+/// One step of an edge scroll (`WorkspaceModel.edgeScroll`).
+enum WorkspaceEdgeScrollResult: Equatable, Sendable {
+    /// The pane didn't take it (gone, changed, or a pinch owns it now).
+    case refused
+    /// Taken, but the view is already at the picture's end.
+    case unchanged
+    case moved
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published private(set) var available = false
@@ -547,13 +694,40 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var stacked: [String] = []
     @Published private(set) var capacity = 1
     @Published private(set) var remote: WorkspaceStateMessage? {
-        // Folded Mission Control notices last only while it stays open.
-        didSet { if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] } }
+        didSet {
+            // Folded Mission Control notices last only while it stays open.
+            if remote?.missionControlOpen != true, !missionControlFolded.isEmpty { missionControlFolded = [] }
+            followedViews = Dictionary(uniqueKeysWithValues: (remote?.tiles ?? []).compactMap { item in
+                // Only an answer to the request for the view this pane shows now.
+                guard let view = item.followed, let epoch = view.viewEpoch, epoch == viewEpochs[item.id],
+                      let source = layout.tiles[item.id]?.source, echoDescribes(item, source) else { return nil }
+                return (item.id, (source, view))
+            })
+        }
     }
+    /// Auto-Pan views the Mac reported, each with the pane source it described when it arrived:
+    /// a later tab switch (or a display taking another's id) never inherits it.
+    private var followedViews: [String: (source: WorkspaceSource, view: WorkspaceFollowedView)] = [:]
     /// Shown for a few seconds after each connection: whether the Mac's Privacy Shield is on.
     @Published private(set) var privacyShieldNotice: Bool?
     private var privacyNoticeClear: DispatchWorkItem?
     @Published private(set) var catalog: WorkspaceCatalogMessage?
+    @Published private(set) var trackpadPeekSupported = false
+    @Published private(set) var trackpadPeekCatalog: WorkspaceCatalogMessage?
+    @Published private(set) var trackpadPeekApps: [MacAppItem] = []
+    @Published private(set) var trackpadPeekIcons: [String: CGImage] = [:]
+    private var trackpadPeekToken: UUID?
+    private var trackpadPeekAppsRevision: Int?
+    var trackpadPeekAllowed: () -> Bool = { false }
+    @Published private(set) var extendedDisplaySupported = false
+    @Published private(set) var extendedDisplayID: UInt32?
+    @Published private(set) var extendedDisplayBusy = false
+    @Published private(set) var extendedDisplayNotice: String?
+    private var extendedDisplayRequest: UUID?
+    private var extendedDisplaySource: WorkspaceSource?
+    private var extendedDisplayPlacement: (display: UInt32, uuid: String, pane: String?)?
+    private var extendedDisplayPane: String?
+    private var extendedDisplayTimeout: Task<Void, Never>?
     /// The Mac's screen is locked (or switched to another user): nothing of it is kept or shown
     /// here until it unlocks (`macLockState`). The layout itself is kept.
     @Published private(set) var macLocked = false
@@ -565,6 +739,21 @@ final class WorkspaceModel: ObservableObject {
     /// catalog and thumbnails fresh. Read-only requests; never a layout,
     /// capture or focus change.
     @Published var stagePeekOpen = false { didSet { if stagePeekOpen, !oldValue { startRefreshing() } } }
+    /// The full-screen display overview is open (over Stage Peek's gallery): keeps the catalog and
+    /// the display stills refreshing on its own, whatever Stage Peek does underneath it.
+    @Published var displayOverviewOpen = false {
+        didSet {
+            if displayOverviewOpen, !oldValue { startRefreshing() }
+            if !displayOverviewOpen, oldValue { setOverviewDetail(nil) }
+            if displayOverviewOpen != oldValue { overviewCursorWatchChanged() }
+        }
+    }
+    /// The display arrangement editor is open (over Stage Peek's gallery, like the overview): Stage
+    /// Peek stays open under it through a resize, so its pending edit survives.
+    @Published var displayArrangementEditorOpen = false
+    /// Where the Mac cursor is while the overview is open and the Mac reports it.
+    @Published private(set) var overviewCursor: OverviewCursor?
+    private var overviewCursorRenewal: DispatchWorkItem?
     @Published var railEdge: WorkspaceRailEdge { didSet { defaults.set(railEdge.rawValue, forKey: Self.railKey) } }
     @Published var arranging = false
     @Published private(set) var hovered: String?
@@ -576,6 +765,8 @@ final class WorkspaceModel: ObservableObject {
     /// No still possible yet (minimized with nothing cached, or capture failed): show the app icon.
     @Published private(set) var unavailableThumbnails: Set<UInt32> = []
     @Published private(set) var displayThumbnails: [UInt32: CGImage] = [:]
+    private var overviewDetailRequest: OverviewDisplayDetailRequest?
+    @Published private var overviewDetailImage: (request: OverviewDisplayDetailRequest, image: CGImage)?
     @Published private(set) var icons: [String: CGImage] = [:]
     /// Which icons to ask the Mac for, and when to ask again (once per connection, with backoff).
     private var iconPlanner = AppIconRequestPlanner()
@@ -593,11 +784,15 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var launchFailed: String?
     /// The Mac can close a listed window from Stage Peek (`windowClose`).
     @Published private(set) var canCloseWindows = false
+    /// The Mac offers Identify Displays and Move Cursor Here (`DisplayActionsWire`).
+    @Published private(set) var canUseDisplayActions = false
     /// The Mac draws floating panes (`windowFloat`). Without it floats are kept, tucked, unsent.
     @Published private(set) var canFloat = false
     /// The Mac leaves out a float sent with `lift` (`floatLift`), so this device can draw it under
     /// the finger while it moves or resizes and it's never on screen twice.
     @Published private(set) var canLiftFloats = false
+    /// The Mac shows an Overview pane (`overviewPane`): every display at once, live, as one pane.
+    @Published private(set) var canShowOverviewPane = false
     /// Floats this device draws itself right now (a finger moves or resizes them): sent with `lift`.
     @Published private(set) var liftedFloats: Set<String> = []
     /// Floats just let go of: still drawn here until the Mac's picture shows them where they
@@ -639,6 +834,13 @@ final class WorkspaceModel: ObservableObject {
     private var windowFrameRequest = 0
     private var windowFrameAsked: [Int: (tile: String, windowID: UInt32, op: WindowFrameOp)] = [:]
     private var windowFrameNoticeClear: DispatchWorkItem?
+    /// The Mac lets this device rearrange its displays (`displayArrange`); every request still
+    /// needs control and the Mac owner's answer on the Mac.
+    @Published private(set) var canArrangeDisplays = false
+    /// Where the last display arrangement request is (nil: none, or its outcome was dismissed).
+    @Published private(set) var displayArrangeStatus: DisplayArrangeStatus?
+    private var displayArrangeRequest = 0
+    private var displayArrangeWatchdog: DispatchWorkItem?
     /// Launchpad (full app grid) is open: keeps catalogs fresh like Stage Peek.
     @Published var launchpadOpen = false { didSet { if launchpadOpen, !oldValue { startRefreshing() } } }
     /// Cards on screen now, most important first: their stills are asked for first.
@@ -680,6 +882,11 @@ final class WorkspaceModel: ObservableObject {
     /// Peek learns what to avoid: the screen (its top and bottom belong to the system's own edge
     /// gestures), then the fixed controls and Stage Peek's handle. Handles give way to all of it.
     @Published var edgeReservationsGlobal = WorkspaceEdgeReservations()
+    /// Which Window mode views the Mac moves to follow this device's pointer (Auto-Pan). Sent
+    /// with every layout; a change goes at once.
+    var autoPan = WorkspaceAutoPanWire(.standard) {
+        didSet { if autoPan != oldValue { scheduleThrottledSend() } }
+    }
     /// The first-use tip about circling while dragging (shown once, ever, on this device).
     @Published private(set) var placementTipVisible = false
     /// How far circling while dragging has got toward switching Pane / Floating (0...1), for the
@@ -688,8 +895,11 @@ final class WorkspaceModel: ObservableObject {
 
     /// Sends one workspace message on the current, admitted connection.
     var send: ([String: Any]) -> Bool = { _ in false }
-    /// Asks the Mac for Window mode (displayModeRequest "window").
-    var requestWindowMode: () -> Void = {}
+    /// Asks the Mac for Window mode (displayModeRequest "window"). False: nothing was sent.
+    var requestWindowMode: () -> Bool = { false }
+    /// Asks the Mac for Mirror or Extend (the existing `displayModeRequest`): Exit Fullscreen
+    /// after Open Fullscreen started Window view from there. False: nothing was sent.
+    var requestDisplayMode: (ReceiverDisplayMode) -> Bool = { _ in false }
     /// Whether this session may change the Mac (launch apps, close windows).
     var inputAllowed: () -> Bool = { false }
     /// Whether this device shows the Mac in Mirror now (outside Window view), as the Mac confirmed.
@@ -702,6 +912,9 @@ final class WorkspaceModel: ObservableObject {
     /// Seconds, for waits measured here (tests step it). Not `systemUptime`: a required-reason API
     /// the iOS privacy manifest doesn't declare (the other planners here use the same clock).
     var clock: () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
+    /// Runs a step after the current event is fully handled (the receiver notes a mode change
+    /// after this model does). Tests run it by hand.
+    var nextTurn: (@escaping @MainActor () -> Void) -> Void = { work in DispatchQueue.main.async { work() } }
 
     /// A step that would start Window view from Extend, waiting for the person to confirm it.
     struct LeaveExtendRequest: Identifiable {
@@ -794,7 +1007,35 @@ final class WorkspaceModel: ObservableObject {
     /// Unified Clipboard with the connected Mac (off until turned on here and allowed there).
     let clipboard: ClipboardModel
 
-    var active: String? { remote?.active }
+    @Published private var localTrackpadFocus: String?
+    @Published private(set) var floatCloseCancellationGeneration = 0
+    var floatCloseTargetsGlobal: [CGRect] = []
+    /// Whether a float's close dot is waiting for its second tap. Not published: the receiver
+    /// reports every touch down here, and only an armed close has anything to cancel.
+    var floatCloseArmed = false
+
+    func cancelFloatClose() {
+        guard floatCloseArmed, !floatCloseTargetsGlobal.isEmpty else { return }
+        floatCloseArmed = false
+        floatCloseCancellationGeneration &+= 1
+    }
+
+    /// The Trackpad focus after `layout` changed: kept while that tile still shows the Trackpad,
+    /// else moved to the tile that shows it now (its tab was floated, docked or moved to another
+    /// pane); nil when no tile shows it. Pure, for tests.
+    nonisolated static func reconciledTrackpadFocus(_ focus: String?, in layout: WorkspaceLayout) -> String? {
+        guard let focus else { return nil }
+        if layout.tiles[focus]?.source?.isTrackpad == true { return focus }
+        let showing = layout.allTileIDs.filter { layout.tiles[$0]?.source?.isTrackpad == true && layout.float($0)?.tuck == nil }
+        return showing.count == 1 ? showing[0] : nil
+    }
+
+    var active: String? {
+        if let localTrackpadFocus, layout.tiles[localTrackpadFocus]?.source?.isTrackpad == true {
+            return localTrackpadFocus
+        }
+        return remote?.active ?? frames.tiles.keys.sorted().first { layout.tiles[$0]?.source?.isTrackpad == true }
+    }
     /// The connected Mac's name as paired (never a name the network claims).
     var hostName: String {
         host.flatMap { id in TrustStore.receiverRole.pinnedPeers().first { $0.peerID == id }?.displayName } ?? "your Mac"
@@ -804,11 +1045,31 @@ final class WorkspaceModel: ObservableObject {
     var space: WorkspaceSize { size }
     func tileState(_ id: String) -> RemoteTileItem? { remote?.tiles.first { $0.id == id } }
 
+    /// The view the Mac shows in pane `id` after following the pointer (Auto-Pan), while this
+    /// receiver still asks for the view it was moved from; nil otherwise.
+    func followedZoom(_ id: String) -> WorkspacePaneZoom? {
+        guard let tile = layout.tiles[id], let f = followedViews[id], tile.source == f.source,
+              f.view.applies(to: tile) else { return nil }
+        return f.view.zoom
+    }
+
+    /// Whether a state entry is about `source`: the same window, or for a display known by its
+    /// UUID, the id that display has now (it may have come back under another, and another
+    /// display may have taken its old one).
+    private func echoDescribes(_ item: RemoteTileItem, _ source: WorkspaceSource) -> Bool {
+        if source.isDisplay, source.displayUUID != nil {
+            return display(for: source).map { WorkspaceSource.displayKey($0.id) } == item.windowID
+        }
+        return item.windowID == source.windowID
+    }
+
     // MARK: Events
 
     func apply(_ event: WorkspaceEvent) {
         switch event {
         case .connected(let peer):
+            clearTrackpadPeek()
+            cancelWindowShow(message: String(localized: "The Mac session changed."))
             if peer != host { load(for: peer) }
             // A new connection: every app shown here gets its icon asked for again if it's missing
             // (this device may have restarted while the Mac kept its session).
@@ -828,11 +1089,21 @@ final class WorkspaceModel: ObservableObject {
             files.setAvailable(f.contains(RemoteFilesWire.welcomeFeature))
             menus.setAvailable(f.contains(AppMenuWire.welcomeFeature))
             canCloseWindows = f.contains(WindowCloseWire.welcomeFeature)
+            canUseDisplayActions = f.contains(DisplayArrangeWire.welcomeFeature)
+            if displayOverviewOpen, overviewCursorRenewal == nil { overviewCursorWatchChanged() }
             canResizeWindowsOnMac = f.contains(WindowFrameWire.welcomeFeature)
             canFloat = floatsDrawnHere && f.contains(WindowWorkspaceWire.floatFeature)
             canLiftFloats = canFloat && f.contains(WindowWorkspaceWire.floatLiftFeature)
+            canShowOverviewPane = f.contains(WindowWorkspaceWire.overviewPaneFeature)
+            supportsOffscreenRestore = f.contains(WindowWorkspaceWire.restoreOffscreenFeature)
+            validatePendingWindowShow()
             publish()
             canLockMac = f.contains(LockMacWire.welcomeFeature)
+            canArrangeDisplays = f.contains(DisplayArrangeWire.welcomeFeature)
+            trackpadPeekSupported = f.contains(TrackpadStagePeekWire.textOnlyFeature)
+            if !trackpadPeekSupported { clearTrackpadPeek() }
+            workspaceTrackpadSupported = f.contains(WorkspaceTrackpadWire.feature)
+            extendedDisplaySupported = f.contains(WorkspaceExtendedDisplayWire.feature)
             clipboard.setAvailable(f.contains(ClipboardWire.welcomeFeature))
         case .files(let reply):
             files.apply(reply)
@@ -861,14 +1132,61 @@ final class WorkspaceModel: ObservableObject {
             // A float picked up before its still arrived is lifted now.
             if floatGesture == tile, liftWanted.contains(tile) { liftFloat(tile) }
         case .mode(let window):
+            if window != windowMode {
+                cancelWindowShow(message: String(localized: "The display mode changed."), withdraw: true)
+                finishExtendedDisplayOperation()
+                extendedDisplayID = nil
+                extendedDisplaySource = nil
+            }
             windowMode = window
             leaveExtendRequest = nil   // the mode changed underneath: the question no longer applies
             if !window { remote = nil }
             if window { awaitingCatalogToSend = true; requestCatalog() }
+            // Open Fullscreen's Window view started; or Window view ended another way (Settings,
+            // the Mac, a refused switch): its pane is gone and Exit must never ask for an old mode.
+            let returnTo = appFirstWindowRequest.answered(window: window, now: clock())
+            if !window { endAppFirstQuietly(reason: "window view ended") }
+            if let returnTo { returnAfterEarlyExit(to: returnTo) }
         case .catalog(let c):
             onCatalog(c)
+        case .trackpadCatalog(let token, let catalog):
+            guard trackpadPeekSupported, token == trackpadPeekToken, trackpadPeekAllowed(), !macLocked else { return }
+            trackpadPeekCatalog = catalog
+        case .trackpadApps(let token, let revision, let apps):
+            guard trackpadPeekSupported, token == trackpadPeekToken, trackpadPeekAllowed(), !macLocked else { return }
+            trackpadPeekAppsRevision = revision
+            if let apps { trackpadPeekApps = apps }
+        case .trackpadIcon(let token, let bundle, let data):
+            guard trackpadPeekSupported, token == trackpadPeekToken, trackpadPeekAllowed(), !macLocked,
+                  trackpadPeekIcons.count < AppIconRequestPlanner.keep,
+                  let image = WorkspaceImageDecoder.image(data, maxSide: 96) else { return }
+            trackpadPeekIcons[bundle] = image
+        case .extendedDisplay(let request, let status, let display, let uuid):
+            guard extendedDisplayRequest == request, windowMode else { return }
+            switch status {
+            case "ready":
+                guard let display, let uuid, let host else { finishExtendedDisplayOperation(failed: true); return }
+                extendedDisplayID = display
+                extendedDisplaySource = WorkspaceSource(host: host, windowID: WorkspaceSource.displayKey(display), displayUUID: uuid)
+                extendedDisplayPlacement = (display, uuid, extendedDisplayPane)
+                if let catalog { placeExtendedDisplay(from: catalog) }
+                if extendedDisplayBusy { requestCatalog() }
+            case "removed":
+                if let source = extendedDisplaySource, let holder = saved.tile(holding: source) {
+                    saved = Self.detach(source, from: holder, in: saved)
+                    persist()
+                    publish()
+                    scheduleSend()
+                }
+                extendedDisplayID = nil
+                extendedDisplaySource = nil
+                finishExtendedDisplayOperation()
+                requestCatalog()
+            default: finishExtendedDisplayOperation(failed: true)
+            }
         case .state(let s):
             remote = s
+            validatePendingWindowShow()
             if let r = requestedFocus, s.active == r || layout.tiles[r] == nil { requestedFocus = nil }
             // A live pane gets its whole-source still before the first pinch, so zooming out or
             // panning never shows an empty area while the fingers move (bounded: once a second).
@@ -881,6 +1199,9 @@ final class WorkspaceModel: ObservableObject {
             let duplicates = s.rejected.filter { $0.value == "duplicateWindow" }.map(\.key).filter { layout.tiles[$0]?.source != nil }
             if !duplicates.isEmpty {
                 edit { l in duplicates.reduce(l) { $0.replacingSource(of: $1, with: nil) } }
+            }
+            if let pendingWindowShow, s.gone.contains(where: { $0.window == pendingWindowShow.window.id && $0.generation == pendingWindowShow.window.generation }) {
+                cancelWindowShow(message: String(localized: "That window closed."), withdraw: true)
             }
             if !s.gone.isEmpty { windowsClosedOnMac(s.gone) }
         case .thumbnail(let id, _, let data, let stale):
@@ -914,6 +1235,10 @@ final class WorkspaceModel: ObservableObject {
         case .displayThumbnail(let id, let data):
             guard let image = WorkspaceImageDecoder.image(data, maxSide: 560) else { return }
             displayThumbnails[id] = image
+        case .displayDetail(let request, let data):
+            guard displayOverviewOpen, request == overviewDetailRequest,
+                  let image = WorkspaceImageDecoder.image(data, maxSide: request.maxSide) else { return }
+            overviewDetailImage = (request, image)
         case .appCatalog(let rev, let list):
             inventory.answered(now: clock())
             appRevision = rev
@@ -937,23 +1262,47 @@ final class WorkspaceModel: ObservableObject {
             lockMacStatus = .done(result)
         case .frameResult(let reply):
             finishWindowFrame(reply)
+        case .displayArrange(let message):
+            displayArrangeStateArrived(message)
+        case .overviewCursor(let cursor):
+            // Only while the overview watches: a late message after it closed shows nothing.
+            if displayOverviewOpen, overviewCursor != cursor { overviewCursor = cursor }
         case .disconnected:
+            extendedDisplaySupported = false
+            extendedDisplayID = nil
+            extendedDisplaySource = nil
+            finishExtendedDisplayOperation()
+            trackpadPeekSupported = false
+            clearTrackpadPeek()
+            cancelWindowShow(message: String(localized: "The Mac disconnected."))
+            overviewCursor = nil
+            overviewCursorRenewal?.cancel(); overviewCursorRenewal = nil
             sendTask?.cancel()
             leaveExtendRequest = nil
             windowMode = false; remote = nil; available = false; arranging = false; stagePeekOpen = false
+            displayOverviewOpen = false; displayArrangementEditorOpen = false
             launchpadOpen = false; launching = []; planner.reset(); inventory.reset()
             if var o = appOpening {
                 let step = o.disconnected()
                 appOpening = o
                 performAppOpening(step)
             }
+            // Open Fullscreen ends with the session, except across the reconnect its own switch
+            // into Window view causes (the Mac rebuilds this device's session for it), while that
+            // request really went out and hasn't expired.
+            if !appFirstWindowRequest.inFlight(now: clock()) { endAppFirstQuietly(reason: "disconnected") }
             iconsConnected = false; iconPlanner.reset(); iconRetry?.cancel(); iconRetry = nil
             canCloseWindows = false; closingWindows = []; closeNotice = nil
             canFloat = false; floatGesture = nil
             canLiftFloats = false; liftedFloats = []; landingFloats = [:]; liftWanted = []
+            canShowOverviewPane = false
+            workspaceTrackpadSupported = false
+            localTrackpadFocus = nil
+            supportsOffscreenRestore = false
             canLockMac = false; lockMacStatus = nil
             canResizeWindowsOnMac = false; windowFramePending = []; windowFrameAsked = [:]
             windowFrameNoticeClear?.cancel(); windowFrameNotice = nil
+            displayArrangeDisconnected()
             lockFlowInputsChanged()
             files.setAvailable(false)
             menus.setAvailable(false)
@@ -975,6 +1324,7 @@ final class WorkspaceModel: ObservableObject {
     /// locked screen. The layout is kept. Unlocked: the window list is asked for again, and
     /// stills come back as they're asked for.
     private func macLockChanged(locked: Bool) {
+        if locked { cancelWindowShow(message: String(localized: "The Mac locked.")) }
         guard locked != macLocked else { return }
         macLocked = locked
         guard locked else {
@@ -992,7 +1342,9 @@ final class WorkspaceModel: ObservableObject {
             performAppOpening(step)
         }
         appDrop = nil
-        stagePeekOpen = false; launchpadOpen = false
+        clearTrackpadPeek()
+        stagePeekOpen = false; launchpadOpen = false; displayOverviewOpen = false; displayArrangementEditorOpen = false
+        overviewCursor = nil
         if overviewOpen { closeOverview() }
         catalog = nil
         thumbnails = [:]; thumbAge = [:]; displayThumbnails = [:]
@@ -1004,7 +1356,13 @@ final class WorkspaceModel: ObservableObject {
 
     private func load(for peer: String) {
         host = peer
-        saved = (defaults.data(forKey: "workspace.layout.\(peer)").flatMap(WorkspaceLayoutRecord.decode) ?? WorkspaceLayout()).compacted()
+        appFirstWindowRequest.connected(to: peer)
+        // Open Fullscreen still showing on this Mac (the reconnect its switch into Window view
+        // causes): its app pane stays; what's saved on this device is the layout from before it.
+        if appFirst?.host != peer || saved.tiles[appFirst?.tile ?? ""] == nil {
+            appFirst = nil; appFirstLeftExtend = false
+            saved = (defaults.data(forKey: "workspace.layout.\(peer)").flatMap(WorkspaceLayoutRecord.decode) ?? WorkspaceLayout()).compacted()
+        }
         nextTile = (saved.tiles.keys.compactMap { Int($0.dropFirst()) }.max() ?? 0) + 1
         history = WorkspaceHistory()
         savedLayouts = defaults.data(forKey: "workspace.saved.\(peer)").map(WorkspaceSavedLayout.decodeList) ?? []
@@ -1019,16 +1377,28 @@ final class WorkspaceModel: ObservableObject {
     private func onCatalog(_ c: WorkspaceCatalogMessage) {
         Log.info("workspace: catalog received decoded=\(c.windows.count) apps=\(c.apps.count) unavailable=\(c.unavailable) starting=\(c.starting)")
         if c.starting { return }
+        let oldDisplays = catalog?.displays ?? []
+        let displaySources = saved.tiles.values.compactMap(\.source).filter { $0.kind == .display }
+        let displayAssignmentsChanged = displaySources.contains { source in
+            Self.listedDisplay(for: source, in: oldDisplays)?.id != Self.listedDisplay(for: source, in: c.displays)?.id
+        }
         catalog = c
+        validatePendingWindowShow()
         if !c.unavailable, let live = WorkspaceSearch.reconciled(apps, windows: c.windows, running: c.apps) { apps = live }
+        if !c.unavailable, var s = appFirst, s.listed(running: c.apps) { appFirst = s }
         let byID = Dictionary(c.windows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if let host { listedThisConnection.formUnion(c.windows.map { WorkspaceSource(host: host, windowID: $0.id).tabKey }) }
         var missing = Set<String>()
         var rebased = saved
         for (id, tile) in saved.tiles {
             guard let source = tile.source else { continue }
+            if source.isTrackpad { continue }
+            if source.isOverview {
+                if c.displays.isEmpty { missing.insert(id) }
+                continue
+            }
             if source.isDisplay {
-                if !c.displays.contains(where: { WorkspaceSource.displayKey($0.id) == source.windowID }) { missing.insert(id) }
+                if display(for: source) == nil { missing.insert(id) }
                 continue
             }
             // A new Mac session: keep a saved tile only for the same window id of the same app.
@@ -1048,12 +1418,14 @@ final class WorkspaceModel: ObservableObject {
         if !launching.isEmpty { launching.subtract(c.windows.map(\.bundleID)) }
         publish()
         if awaitingCatalogToSend { awaitingCatalogToSend = false; scheduleSend(immediately: true) }
+        else if windowMode, displayAssignmentsChanged { scheduleSend(immediately: true) }
+        placeExtendedDisplay(from: c)
         requestTuckedStills()
         requestThumbnails()
         advanceAppOpening()
     }
 
-    private var browsing: Bool { overviewOpen || railExpanded || stagePeekOpen || launchpadOpen }
+    private var browsing: Bool { overviewOpen || railExpanded || stagePeekOpen || launchpadOpen || displayOverviewOpen }
 
     /// Visible cards first; nothing asked twice within a few seconds; failures back off.
     private func requestThumbnails() {
@@ -1061,13 +1433,33 @@ final class WorkspaceModel: ObservableObject {
         let ids = planner.plan(priority: thumbnailPriority, all: c.windows.map(\.id), now: Date().timeIntervalSinceReferenceDate)
         let wantedIcons = iconPlanner.plan(c.windows.map(\.bundleID) + c.apps.map(\.bundleID), has: { icons[$0] != nil },
                                            now: Date().timeIntervalSinceReferenceDate)
-        let displays = (stagePeekOpen || overviewOpen) ? c.displays.map(\.id) : []
+        let displays = (stagePeekOpen || overviewOpen || displayOverviewOpen) ? Self.thumbnailDisplayIDs(c.displays) : []
         guard !ids.isEmpty || !wantedIcons.isEmpty || !displays.isEmpty else { return }
-        // Stage Peek's gallery shows large cards: sharp stills.
-        if !send(WorkspaceRequests.thumbnails(ids, maxWidth: stagePeekOpen ? 560 : 320, icons: wantedIcons, displays: displays)) {
+        // Seed the full-display still first, so panning beyond the detailed crop has a preview.
+        let detail = overviewDetailRequest.flatMap { displayThumbnails[$0.id] != nil ? $0 : nil }
+        if !send(WorkspaceRequests.thumbnails(ids, maxWidth: stagePeekOpen || displayOverviewOpen ? 560 : 320,
+                                              icons: wantedIcons, displays: displays, detail: detail)) {
             iconPlanner.unsent(wantedIcons)
         }
         scheduleIconRetry()
+    }
+
+    func setOverviewDetail(_ request: OverviewDisplayDetailRequest?) {
+        guard overviewDetailRequest != request else { return }
+        if overviewDetailRequest?.id != request?.id { overviewDetailImage = nil }
+        overviewDetailRequest = request
+        if request != nil, displayOverviewOpen { requestThumbnails() }
+    }
+
+    func overviewDetail(for id: UInt32) -> (request: OverviewDisplayDetailRequest, image: CGImage)? {
+        guard overviewDetailImage?.request.id == id else { return nil }
+        return overviewDetailImage
+    }
+
+    /// The displays worth a live thumbnail: MeowDisplay virtual displays (this session's or another's)
+    /// are drawn as placeholders and never captured, or a preview would show itself.
+    nonisolated static func thumbnailDisplayIDs(_ displays: [CatalogDisplayItem]) -> [UInt32] {
+        displays.filter { !($0.overview?.isOwn ?? false) && !($0.overview?.isMeow ?? false) }.map(\.id)
     }
 
     /// Icons for the app carousel and Launchpad, a page at a time.
@@ -1115,6 +1507,101 @@ final class WorkspaceModel: ObservableObject {
     /// current Macs don't answer the listing's old `installed` flag.
     func requestCatalog() { _ = send(WorkspaceRequests.catalog(installed: false)) }
 
+    func requestExtendedDisplay(size: CGSize, scale: CGFloat, shape: ExtendDisplayShape,
+                                desktopSize: ExtendDesktopSize) {
+        guard windowMode, extendedDisplaySupported, !extendedDisplayBusy,
+              controlState() == .allowed, inputAllowed(),
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              scale.isFinite, scale > 0 else { return }
+        extendedDisplayPane = active.flatMap { layout.isFloat($0) ? nil : $0 } ?? layout.orderedTileIDs.first
+        startExtendedDisplayOperation([
+            "action": "create", "width": Int(min(8192, size.width * scale)),
+            "height": Int(min(8192, size.height * scale)),
+            "shape": shape.rawValue, "size": desktopSize.rawValue,
+        ])
+    }
+
+    func removeExtendedDisplay() {
+        guard windowMode, extendedDisplayID != nil, !extendedDisplayBusy,
+              controlState() == .allowed, inputAllowed() else { return }
+        startExtendedDisplayOperation(["action": "remove"])
+    }
+
+    private func startExtendedDisplayOperation(_ action: [String: Any]) {
+        let request = UUID()
+        var message = action
+        message["type"] = WorkspaceExtendedDisplayWire.request
+        message["request"] = request.uuidString
+        extendedDisplayNotice = nil
+        guard send(message) else { finishExtendedDisplayOperation(failed: true); return }
+        extendedDisplayRequest = request
+        extendedDisplayBusy = true
+        extendedDisplayTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, self?.extendedDisplayRequest == request else { return }
+            self?.finishExtendedDisplayOperation(failed: true)
+        }
+    }
+
+    private func placeExtendedDisplay(from catalog: WorkspaceCatalogMessage) {
+        guard let pending = extendedDisplayPlacement,
+              let display = catalog.displays.first(where: {
+                  $0.id == pending.display && $0.displayUUID == pending.uuid && $0.overview?.isOwn == true
+              }),
+              let source = source(for: displayWindow(display)) else { return }
+        if let holder = saved.tile(holding: source) {
+            if let tab = layout.tiles[holder]?.tabs.firstIndex(where: { $0.matches(source) }) {
+                edit { $0.switchingTab(of: holder, to: tab) }
+            }
+            focus(holder, raise: false)
+        } else if let pane = pending.pane.flatMap({ layout.orderedTileIDs.contains($0) ? $0 : nil })
+            ?? layout.orderedTileIDs.first {
+            edit { $0.addingTab(source, to: pane) }
+            focus(pane, raise: false)
+        } else {
+            choose(displayWindow(display), asNewTile: false)
+        }
+        finishExtendedDisplayOperation()
+    }
+
+    private func finishExtendedDisplayOperation(failed: Bool = false) {
+        extendedDisplayTimeout?.cancel()
+        extendedDisplayTimeout = nil
+        extendedDisplayRequest = nil
+        extendedDisplayPlacement = nil
+        extendedDisplayPane = nil
+        if extendedDisplayBusy { extendedDisplayBusy = false }
+        extendedDisplayNotice = failed ? String(localized: "The Mac couldn’t update the extended display.") : nil
+    }
+
+    func refreshTrackpadPeek() {
+        guard trackpadPeekSupported, trackpadPeekAllowed(), !macLocked else { clearTrackpadPeek(); return }
+        if trackpadPeekToken == nil { trackpadPeekToken = UUID() }
+        sendTrackpadPeek(WorkspaceRequests.catalog(installed: false))
+        sendTrackpadPeek(WorkspaceRequests.appCatalog(revision: trackpadPeekAppsRevision))
+        let bundles = (trackpadPeekCatalog?.windows.map(\.bundleID) ?? []) + trackpadPeekApps.map(\.bundleID)
+        var seen = Set<String>()
+        let missing = bundles.filter { !$0.isEmpty && trackpadPeekIcons[$0] == nil && seen.insert($0).inserted }
+        if !missing.isEmpty {
+            sendTrackpadPeek(WorkspaceRequests.thumbnails([], maxWidth: 96, icons: Array(missing.prefix(32))))
+        }
+    }
+
+    func clearTrackpadPeek() {
+        trackpadPeekToken = nil
+        trackpadPeekAppsRevision = nil
+        if trackpadPeekCatalog != nil { trackpadPeekCatalog = nil }
+        if !trackpadPeekApps.isEmpty { trackpadPeekApps = [] }
+        if !trackpadPeekIcons.isEmpty { trackpadPeekIcons = [:] }
+    }
+
+    func sendTrackpadPeek(_ action: [String: Any]) {
+        guard let trackpadPeekToken, trackpadPeekSupported, trackpadPeekAllowed(), !macLocked else { return }
+        var request = action
+        request[TrackpadStagePeekWire.tokenKey] = trackpadPeekToken.uuidString
+        _ = send(request)
+    }
+
     // MARK: Space
 
     func updateSpace(_ newSize: WorkspaceSize, hinge newHinge: WorkspaceHinge?) {
@@ -1148,6 +1635,12 @@ final class WorkspaceModel: ObservableObject {
         arranged = adapted.visible
         layout = localFullscreen.map { adapted.visible.maximizing($0) } ?? adapted.visible
         stacked = adapted.stacked
+        // The Trackpad keeps its focus when its tab moves (floated out, docked, a pane closed up):
+        // the Mac's focus never takes over a Trackpad that is still shown and selected here.
+        // A Trackpad stacked away for now (the workspace narrowed) keeps it too, for when it returns.
+        let stackedTrackpad = localTrackpadFocus.map { stacked.contains($0) && saved.tiles[$0]?.source?.isTrackpad == true } ?? false
+        let trackpadFocus = stackedTrackpad ? localTrackpadFocus : Self.reconciledTrackpadFocus(localTrackpadFocus, in: layout)
+        if trackpadFocus != localTrackpadFocus { localTrackpadFocus = trackpadFocus }
         capacity = WorkspaceGeometry.capacity(for: size, hinge: hinge)
         canUndo = history.canUndo
         canRedo = history.canRedo
@@ -1159,8 +1652,10 @@ final class WorkspaceModel: ObservableObject {
 
     // MARK: Per-tile zoom
 
-    private var zoomGesture: (tile: String, start: WorkspacePaneZoom?, rect: WorkspaceRect, drawn: WorkspaceRect?,
-                              rotation: WorkspaceRotation, turnFrom: Double?)?
+    private var zoomGesture: (tile: String, source: WorkspaceSource, start: WorkspacePaneZoom?, rect: WorkspaceRect,
+                              overviewSize: WorkspaceSize?, rotation: WorkspaceRotation, turnFrom: Double?)?
+    /// The gesture in `zoomGesture` is a finger or mouse held at the pane's edge (`edgeScroll`).
+    private var zoomGestureIsEdgeScroll = false
 
     /// A twist this large (degrees) starts turning the pane, so a pinch's natural wobble never
     /// turns it; the turn then follows the fingers from there, without a jump.
@@ -1204,23 +1699,44 @@ final class WorkspaceModel: ObservableObject {
     /// near a right angle lands on it (the Snap Rotation setting).
     @discardableResult
     func pinch(began: Bool, ended: Bool, isPinch: Bool, initial: WorkspacePoint, current: WorkspacePoint, scale: Double,
-               turn: Double = 0, snapTurn: Bool = true) -> Bool {
+               turn: Double = 0, snapTurn: Bool = true, edgeScroll: Bool = false, tile chosen: String? = nil) -> Bool {
         if began || zoomGesture == nil {
             let f = frames
-            guard let id = f.hitTest(initial), let rect = f.tiles[id],
-                  let tile = layout.tiles[id], tile.source != nil,
-                  isPinch || tile.zoom != nil || effectiveFit(id) == .fill,
-                  windowSize(tile) != nil else { zoomGesture = nil; zoomPreview = nil; return false }
-            zoomGesture = (id, tile.zoom, rect, drawnSourceRect(tile, in: rect), tile.rotation, nil)
+            // An edge scroll stays on the pane it chose (a float over that edge is not hit).
+            guard let id = chosen ?? f.hitTest(initial), let rect = f.tiles[id],
+                  let tile = layout.tiles[id], let shown = tile.source else { zoomGesture = nil; zoomPreview = nil; return false }
+            let overview = shown.isOverview ? overviewViewport(tile, rect: rect) : nil
+            let px = rect.scaled(to: size)
+            let start = WorkspacePoint(x: initial.x * size.width, y: initial.y * size.height)
+            let owned = shown.isOverview
+                ? overview.map { edgeScroll || isPinch || !inputAllowed() || !$0.containsDisplayPoint($0.globalPoint(fromPane: start)) } ?? false
+                : (isPinch || tile.zoom != nil || effectiveFit(id) == .fill) && windowSize(tile) != nil
+            guard owned, px.width > 0, px.height > 0 else { zoomGesture = nil; zoomPreview = nil; return false }
+            let overviewSize = overview?.union.map { WorkspaceSize(width: $0.width, height: $0.height) }
+            // Begin from the picture on screen, which may have followed the Mac cursor.
+            zoomGesture = (id, shown, overview?.paneZoom ?? followedZoom(id) ?? tile.zoom, rect, overviewSize, tile.rotation, nil)
+            zoomGestureIsEdgeScroll = edgeScroll
             zoomPreview = nil
-            if active != id { focus(id, raise: false) }   // zooming is this device's view only
-            requestBackdrop(id)
+            // Zooming is this device's view only. An edge scroll never focuses: a mouse passing
+            // over a pane's edge must not move the Mac's keyboard focus.
+            if !edgeScroll, active != id { focus(id, raise: false) }
+            if !edgeScroll { requestBackdrop(id) }
         }
-        guard var g = zoomGesture, let tile = layout.tiles[g.tile], let source = windowSize(tile) else { return false }
+        guard var g = zoomGesture, let tile = layout.tiles[g.tile], tile.source == g.source else {
+            zoomGesture = nil
+            zoomPreview = nil
+            return false
+        }
         let pane = WorkspaceSize(width: g.rect.width * size.width, height: g.rect.height * size.height)
         func inPane(_ p: WorkspacePoint) -> WorkspacePoint {
             WorkspacePoint(x: (p.x - g.rect.x) / max(g.rect.width, 1e-6), y: (p.y - g.rect.y) / max(g.rect.height, 1e-6))
         }
+        if let source = g.overviewSize {
+            let zoom = WorkspaceZoom.pinched(g.start, tile: pane, source: source, rotation: .none,
+                                             fit: effectiveFit(g.tile), ratio: scale, from: inPane(initial), to: inPane(current))
+            return updateOverviewViewport(g.tile, zoom: zoom, ended: ended)
+        }
+        guard let source = windowSize(tile) else { return false }
         if isPinch, g.turnFrom == nil, turn.isFinite, abs(turn) >= Self.turnDeadZone {
             g.turnFrom = turn
             zoomGesture = g
@@ -1234,7 +1750,7 @@ final class WorkspaceModel: ObservableObject {
             saved = next
             publish(); scheduleThrottledSend()
         }
-        if size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
+        if !edgeScroll, size.width > 0, size.height > 0, let now = next.tiles[g.tile] {
             let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height, width: pane.width, height: pane.height)
             let t0 = TileContentTransform(tile: px, source: source, rotation: g.rotation, fit: effectiveFit(g.tile), zoom: g.start ?? .identity)
             let t1 = TileContentTransform(tile: px, source: source, rotation: now.rotation, fit: effectiveFit(g.tile), zoom: now.zoom ?? .identity)
@@ -1248,19 +1764,114 @@ final class WorkspaceModel: ObservableObject {
             persist()
             // The final view goes now (its epoch is what the preview waits for), not on the next tick.
             sendNow()
-            if view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
+            if !edgeScroll, view.zoom != nil || view.rotation != .none { requestBackdrop(g.tile, refresh: true) }   // fresh for the next gesture
         }
         return true
     }
 
-    /// Where the pane draws its whole source (picture-normalized; larger than the pane when
-    /// filled or zoomed in, smaller when zoomed out), as the Mac composes it.
-    private func drawnSourceRect(_ tile: WorkspaceTile, in rect: WorkspaceRect) -> WorkspaceRect? {
-        guard let w = windowSize(tile), size.width > 0, size.height > 0 else { return nil }
-        let c = TileContentTransform(tile: WorkspaceRect(x: rect.x * size.width, y: rect.y * size.height,
-                                                         width: rect.width * size.width, height: rect.height * size.height),
-                                     source: w, rotation: tile.rotation, fit: tile.fit, zoom: tile.zoom ?? .identity).contentRect
-        return WorkspaceRect(x: c.x / size.width, y: c.y / size.height, width: c.width / size.width, height: c.height / size.height)
+    // MARK: Auto-Pan for a finger or mouse
+
+    /// The pane under `p` (normalized to the picture) whose view scrolls while a finger or mouse
+    /// pointer is held at its edge (Auto-Pan, `EdgeAutoScroll`), and its rect (normalized): only
+    /// a pane zoomed in or filled, so there is picture past its edge (fitted content never
+    /// pans), and only where the Auto-Pan setting allows that kind of pane.
+    func edgeScrollPane(at p: WorkspacePoint) -> (id: String, rect: WorkspaceRect)? {
+        guard windowMode else { return nil }
+        let f = frames
+        guard let id = f.hitTest(p), let rect = f.tiles[id], let tile = layout.tiles[id],
+              let shown = tile.source else { return nil }
+        let allowed = shown.isOverview ? autoPan.overview : f.floats.contains(id) ? autoPan.floats : autoPan.panes
+        let zoomedIn = (followedZoom(id) ?? tile.zoom).map { $0.scale > 1 + 1e-4 } ?? false
+        // A pane turned to a free angle has empty corners inside its box: never.
+        guard allowed, zoomedIn || effectiveFit(id) == .fill, tile.rotation.isRightAngle else { return nil }
+        if shown.isOverview {
+            guard overviewViewport(tile, rect: rect) != nil else { return nil }
+        } else {
+            guard windowSize(tile) != nil else { return nil }
+        }
+        return (id, rect)
+    }
+
+    /// Moves the view of the pane under `at` by `delta` (normalized to the picture) the way a
+    /// two-finger pan moves it: clamped to the picture, saved, and sent to the Mac. Each step
+    /// starts from where the last one landed, so time spent held against the picture's end is
+    /// never owed back. No instant still: the live picture keeps showing what the drag does.
+    @discardableResult
+    func edgeScroll(tile id: String, began: Bool, ended: Bool, at p: WorkspacePoint,
+                    by delta: WorkspacePoint) -> WorkspaceEdgeScrollResult {
+        if began {
+            // From the view on screen (which may have followed the Mac cursor).
+            guard pinch(began: true, ended: false, isPinch: false, initial: p, current: p, scale: 1,
+                        edgeScroll: true, tile: id) else { return .refused }
+        } else {
+            // Never steps (or ends) a pinch that took over the pane meanwhile.
+            guard zoomGestureIsEdgeScroll, var g = zoomGesture, g.tile == id,
+                  let now = saved.tiles[g.tile] else { return .refused }
+            g.start = now.zoom
+            zoomGesture = g
+        }
+        let before = saved.tiles[id]?.zoom
+        let step = edgeScrollStep(delta)
+        guard pinch(began: false, ended: ended, isPinch: false, initial: p,
+                    current: WorkspacePoint(x: p.x + step.x, y: p.y + step.y), scale: 1, edgeScroll: true)
+        else { return .refused }
+        return saved.tiles[id]?.zoom == before ? .unchanged : .moved
+    }
+
+    /// `delta` limited by Auto-Pan's rule (`EdgeAutoPan`): never uncover space past the picture's
+    /// edges (a hand pan may go further, up to the picture's edge at the pane's middle), and on an
+    /// axis where the picture is no larger than the pane, never move. A view already panned past
+    /// an edge by hand stays where it is unless the step brings it back.
+    private func edgeScrollStep(_ delta: WorkspacePoint) -> WorkspacePoint {
+        guard let g = zoomGesture, size.width > 0, size.height > 0,
+              delta.x.isFinite, delta.y.isFinite else { return WorkspacePoint(x: 0, y: 0) }
+        let px = WorkspaceRect(x: g.rect.x * size.width, y: g.rect.y * size.height,
+                               width: g.rect.width * size.width, height: g.rect.height * size.height)
+        let source: WorkspaceSize, rotation: WorkspaceRotation
+        if let overview = g.overviewSize {
+            source = overview; rotation = .none
+        } else if let tile = layout.tiles[g.tile], let window = windowSize(tile) {
+            source = window; rotation = g.rotation
+        } else {
+            return WorkspacePoint(x: 0, y: 0)
+        }
+        let c = TileContentTransform(tile: px, source: source, rotation: rotation, fit: effectiveFit(g.tile),
+                                     zoom: g.start ?? .identity).contentRect
+        func axis(_ d: Double, _ tileLo: Double, _ tileLength: Double, _ lo: Double, _ length: Double) -> Double {
+            guard length > tileLength + 0.5 else { return 0 }
+            let least = min(tileLo + tileLength - (lo + length), 0), most = max(tileLo - lo, 0)
+            return min(max(d, least), most)
+        }
+        return WorkspacePoint(x: axis(delta.x * size.width, px.x, px.width, c.x, c.width) / size.width,
+                              y: axis(delta.y * size.height, px.y, px.height, c.y, c.height) / size.height)
+    }
+
+    private func overviewViewport(_ tile: WorkspaceTile, rect: WorkspaceRect) -> OverviewPaneLayout? {
+        let displays = OverviewPaneInput.viewportDisplays(catalog?.displays ?? [])
+        guard !displays.isEmpty else { return nil }
+        // Begin from the picture on screen, which may have followed the Mac cursor.
+        // Until the Mac accepts a newer request, prefer the local view.
+        let state = tileState(tile.id)
+        let sent = viewSignatures[tile.id] == viewSignature(tile, rect: rect)
+        let applied = sent && state?.overviewViewEpoch == viewEpochs[tile.id] ? state?.overviewZoom : nil
+        return OverviewPaneLayout(displays: displays, pane: rect.scaled(to: size),
+                                  zoom: applied ?? tile.zoom ?? .identity, fit: effectiveFit(tile.id))
+    }
+
+    /// Overview stays on live frames throughout the gesture, including when zoomed in.
+    private func updateOverviewViewport(_ id: String, zoom: WorkspacePaneZoom?, ended: Bool) -> Bool {
+        let next = saved.zooming(id, to: zoom)
+        if next != saved {
+            saved = next
+            publish(); scheduleThrottledSend()
+        }
+        zoomPreview = nil
+        if ended {
+            zoomGesture = nil
+            persist()
+            sendNow()
+        }
+        return true
     }
 
     private func windowSize(_ tile: WorkspaceTile) -> WorkspaceSize? {
@@ -1274,8 +1885,9 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// Asks the Mac for the pane's whole source (bounded: once a second unless refreshing after a gesture).
+    /// Never for an Overview pane: its picture is every display, live, and no still is zoomed.
     func requestBackdrop(_ id: String, refresh: Bool = false) {
-        guard windowMode, let tile = layout.tiles[id], tile.source != nil else { return }
+        guard windowMode, let tile = layout.tiles[id], let source = tile.source, !source.isOverview else { return }
         let now = Date()
         if !refresh, let at = backdropAskedAt[id], now.timeIntervalSince(at) < 1 { return }
         backdropAskedAt[id] = now
@@ -1289,13 +1901,17 @@ final class WorkspaceModel: ObservableObject {
         return b
     }
 
+    private func viewSignature(_ tile: WorkspaceTile, rect r: WorkspaceRect?) -> String {
+        let z = tile.zoom ?? .identity
+        let liveDisplay = tile.source.flatMap(display(for:))?.id ?? 0
+        // A released float waits for the frame that draws it again.
+        return "\(tile.source?.tabKey ?? "")|\(liveDisplay)|\(tile.fit.rawValue)|\(tile.rotation.rawValue)|\(z.scale)|\(z.centerX)|\(z.centerY)|\(r?.x ?? 0)|\(r?.y ?? 0)|\(r?.width ?? 0)|\(r?.height ?? 0)|\(liftedFloats.contains(tile.id))"
+    }
+
     /// Bumps a pane's view epoch when what the Mac must draw for it changed.
     private func noteViews(_ layout: WorkspaceLayout, frames: WorkspaceFrames) {
         for (id, tile) in layout.tiles {
-            let r = frames.tiles[id]
-            let z = tile.zoom ?? .identity
-            // Lifted or not is part of the view: a float let go of waits for the frame that draws it again.
-            let sig = "\(tile.source?.windowID ?? 0)|\(tile.fit.rawValue)|\(tile.rotation.rawValue)|\(z.scale)|\(z.centerX)|\(z.centerY)|\(r?.x ?? 0)|\(r?.y ?? 0)|\(r?.width ?? 0)|\(r?.height ?? 0)|\(liftedFloats.contains(id))"
+            let sig = viewSignature(tile, rect: frames.tiles[id])
             if viewSignatures[id] != sig {
                 viewSignatures[id] = sig
                 viewEpochs[id] = nextViewEpoch
@@ -1338,11 +1954,11 @@ final class WorkspaceModel: ObservableObject {
 
     /// Mission Control holds this pane's or float's picture: a window (never a display: Full
     /// Desktop keeps showing the Mac's screen, Mission Control and all) that the Mac reports
-    /// paused, waiting or retrying while it is open. Only these show its notice.
+    /// unavailable while it is open. Even an offscreen capture can be held by Mission Control.
     func missionControlPaused(_ id: String) -> Bool {
         guard missionControlOpen, let source = layout.tiles[id]?.source, !source.isDisplay,
               let status = tileState(id)?.status else { return false }
-        return [.paused, .waiting, .retrying].contains(status)
+        return [.paused, .offscreen, .waiting, .retrying].contains(status)
     }
 
     /// A paused tile's notice: in full, or folded by its × to a small status that brings it back.
@@ -1474,8 +2090,159 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    enum MinimizedWindowAction: Equatable {
+        case show, request
+
+        var title: String {
+            switch self {
+            case .show: return String(localized: "Show on Mac")
+            case .request: return String(localized: "Request Control & Show")
+            }
+        }
+    }
+
+    private struct PendingWindowShow {
+        let host: String
+        let window: CatalogWindowItem
+        let pane: String?
+        let deadline: TimeInterval
+        var sawPrompt = false
+    }
+
+    var requestControlForWindowShow: () -> Bool = { false }
+    var withdrawControlForWindowShow: () -> Void = {}
+    private var supportsOffscreenRestore = false
+    private var pendingWindowShow: PendingWindowShow?
+    private var windowShowTimeout: Task<Void, Never>?
+    @Published private(set) var windowShowPending = false
+    @Published private(set) var windowShowNotice: String?
+
+    func minimizedWindowAction(_ window: CatalogWindowItem) -> MinimizedWindowAction? {
+        guard let host, windowShowTargetIsValid(.init(host: host, window: window, pane: nil, deadline: .infinity)) else { return nil }
+        switch controlState() {
+        case .allowed: return .show
+        case .off, .notAllowed: return supportsOffscreenRestore && !windowShowPending ? .request : nil
+        case .requesting, .requestsDisabled: return nil
+        }
+    }
+
+    func minimizedPaneWindow(_ id: String, tab: Int? = nil) -> CatalogWindowItem? {
+        guard let pane = layout.tiles[id] else { return nil }
+        if let tab, !pane.tabs.indices.contains(tab) { return nil }
+        let source = tab.map { pane.tabs[$0] } ?? pane.source
+        guard let source, source.host == host, source.kind == .window,
+              let window = windowItem(source), window.minimized else { return nil }
+        return window
+    }
+
+    func showMinimizedTab(_ window: CatalogWindowItem, pane: String, index: Int) {
+        guard minimizedPaneWindow(pane, tab: index) == window else { return }
+        edit { $0.switchingTab(of: pane, to: index) }
+        focus(pane, raise: false)
+        showMinimizedWindow(window, pane: pane)
+    }
+
+    func showMinimizedWindow(_ window: CatalogWindowItem, pane: String? = nil) {
+        guard let host, let action = minimizedWindowAction(window) else { return }
+        let target = PendingWindowShow(host: host, window: window, pane: pane, deadline: clock() + 60)
+        guard windowShowTargetIsValid(target) else { return }
+        windowShowNotice = nil
+        if action == .show {
+            activateMinimizedWindow(target)
+            return
+        }
+        pendingWindowShow = target
+        windowShowPending = true
+        windowShowTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.cancelWindowShow(message: String(localized: "The request to show the window expired."), withdraw: true)
+        }
+        if !requestControlForWindowShow() {
+            cancelWindowShow(message: String(localized: "Can’t request control right now. Try again shortly."))
+        }
+    }
+
+    private func windowShowTargetIsValid(_ target: PendingWindowShow) -> Bool {
+        guard available, windowMode || supportsOffscreenRestore, inputAllowed(), !macLocked, !missionControlOpen,
+              host == target.host, let catalog, !catalog.unavailable,
+              target.window.minimized, target.window.generation != 0,
+              catalog.windows.contains(where: {
+                  $0.id == target.window.id && $0.generation == target.window.generation
+                      && $0.bundleID == target.window.bundleID && $0.minimized
+              }) else { return false }
+        guard let pane = target.pane else { return true }
+        return layout.tiles[pane]?.source?.windowID == target.window.id
+            && layout.tiles[pane]?.source?.host == target.host
+    }
+
+    private func validatePendingWindowShow() {
+        if let pendingWindowShow, !windowShowTargetIsValid(pendingWindowShow) {
+            cancelWindowShow(message: String(localized: "The window is no longer available to show."), withdraw: true)
+        }
+    }
+
+    func windowShowControlChanged(_ state: SessionInputWireState) {
+        guard var pending = pendingWindowShow else { return }
+        guard clock() < pending.deadline else {
+            cancelWindowShow(message: String(localized: "The request to show the window expired."), withdraw: true)
+            return
+        }
+        switch state {
+        case .requesting:
+            pending.sawPrompt = true
+            pendingWindowShow = pending
+        case .allowed:
+            cancelWindowShow(message: nil)
+            guard supportsOffscreenRestore, pending.sawPrompt, windowShowTargetIsValid(pending) else {
+                windowShowNotice = String(localized: "Choose Show on Mac to restore the window.")
+                return
+            }
+            activateMinimizedWindow(pending)
+        case .notAllowed, .requestsDisabled, .off:
+            cancelWindowShow(message: String(localized: "The window stayed minimized. Control was not approved."))
+        }
+    }
+
+    func cancelWindowShow() {
+        cancelWindowShow(message: String(localized: "Showing the window was cancelled."), withdraw: true)
+    }
+
+    private func cancelWindowShow(message: String?, withdraw: Bool = false) {
+        guard pendingWindowShow != nil else { return }
+        pendingWindowShow = nil
+        windowShowTimeout?.cancel()
+        windowShowTimeout = nil
+        windowShowPending = false
+        windowShowNotice = message
+        if withdraw, inputAllowed() { withdrawControlForWindowShow() }
+    }
+
+    func dismissWindowShowNotice() { windowShowNotice = nil }
+
+    private func activateMinimizedWindow(_ target: PendingWindowShow) {
+        guard canControlMac, windowShowTargetIsValid(target) else { return }
+        var request = WorkspaceRequests.activateWindow(target.window.id, generation: target.window.generation)
+        if supportsOffscreenRestore { request["ifOffscreen"] = true }
+        if !send(request) {
+            windowShowNotice = String(localized: "Couldn’t send the request to show the window.")
+        }
+    }
+
+    func showOnMacTitle(_ id: String) -> String? {
+        guard !missionControlOpen, let window = minimizedPaneWindow(id) else { return nil }
+        return minimizedWindowAction(window)?.title
+    }
+
     func showOnMac(_ id: String) {
-        guard let source = layout.tiles[id]?.source, !source.isDisplay, let gen = generation(source) else { return }
+        guard !missionControlOpen else { return }
+        if let window = minimizedPaneWindow(id) {
+            showMinimizedWindow(window, pane: id)
+            return
+        }
+        guard canControlMac, tileState(id)?.inStageStrip == true,
+              let source = layout.tiles[id]?.source, source.kind == .window,
+              let gen = generation(source) else { return }
         _ = send(WorkspaceRequests.activateWindow(source.windowID, generation: gen))
     }
 
@@ -1509,7 +2276,7 @@ final class WorkspaceModel: ObservableObject {
     func drop(_ w: CatalogWindowItem, on target: WorkspaceWindowDrop) {
         guard let source = source(for: w) else { return }
         if holdForLeavingExtend({ [weak self] in self?.drop(w, on: target) }) { return }
-        if !windowMode { requestWindowMode() }
+        if !windowMode { askForWindowMode() }
         var focusTile: String?
         edit { l in
             let (next, focus) = dropping(source, on: target, in: l)
@@ -1519,12 +2286,13 @@ final class WorkspaceModel: ObservableObject {
         if let focusTile { focus(focusTile) }
     }
 
-    private func dropping(_ source: WorkspaceSource, on target: WorkspaceWindowDrop, in start: WorkspaceLayout) -> (WorkspaceLayout, String?) {
+    private func dropping(_ source: WorkspaceSource, on target: WorkspaceWindowDrop, in start: WorkspaceLayout,
+                          paneCapacity: Int? = nil) -> (WorkspaceLayout, String?) {
         var l = start
-        if let holder = l.tile(holding: source.host, windowID: source.windowID) {
+        if let holder = l.tile(holding: source) {
             if case .replace(let t, _) = target, t == holder { return (l, holder) }
             if case .tab(let t, _) = target, t == holder {
-                if let i = l.tiles[holder]?.tabs.firstIndex(where: { $0.windowID == source.windowID }) { l = l.switchingTab(of: holder, to: i) }
+                if let i = l.tiles[holder]?.tabs.firstIndex(where: { $0.matches(source) }) { l = l.switchingTab(of: holder, to: i) }
                 return (l, holder)
             }
             l = Self.detach(source, from: holder, in: l)
@@ -1536,7 +2304,9 @@ final class WorkspaceModel: ObservableObject {
             return (l.addingTab(source, to: t), t)
         case .split(let index, let edge, _):
             let id = "w\(nextTile)"; nextTile += 1
-            if l.paneCount < capacity { return (l.insertingSplit(WorkspaceTile(id: id, source: source), at: index, edge: edge), id) }
+            if l.paneCount < (paneCapacity ?? capacity), l.tiles.count < WorkspaceLayout.maximumTiles {
+                return (l.insertingSplit(WorkspaceTile(id: id, source: source), at: index, edge: edge), id)
+            }
             let holder = WorkspaceLayout.slotID(l.root, at: index).flatMap { $0 }
             return (holder.map { l.addingTab(source, to: $0) } ?? l, holder)
         case .emptySlot(let index, _):
@@ -1549,7 +2319,7 @@ final class WorkspaceModel: ObservableObject {
     private func source(for w: CatalogWindowItem) -> WorkspaceSource? {
         guard let host else { return nil }
         let display = WorkspaceSource.isDisplayKey(w.id)
-        let source = WorkspaceSource(host: host, windowID: w.id, bundleID: display ? nil : w.bundleID)
+        let source = WorkspaceSource(host: host, windowID: w.id, bundleID: display ? nil : w.bundleID, displayUUID: w.displayUUID)
         if !display { setGeneration(source, w.generation) }
         return source
     }
@@ -1560,13 +2330,49 @@ final class WorkspaceModel: ObservableObject {
     func displayWindow(_ d: CatalogDisplayItem) -> CatalogWindowItem {
         CatalogWindowItem(id: WorkspaceSource.displayKey(d.id), generation: 0, bundleID: "", app: String(localized: "Desktop"),
                           title: d.isMain ? String(localized: "Full Desktop") : d.name,
-                          width: d.width, height: d.height, minimized: false, active: false)
+                          width: d.width, height: d.height, minimized: false, active: false, displayUUID: d.displayUUID)
     }
+
+    /// Leaving Mirror for Window view keeps the current desktop and adds this physical display.
+    func canAddDisplayFromMirror(_ d: CatalogDisplayItem) -> Bool {
+        available && !macLocked && !windowMode && mirroring() && !d.isVirtual && desktopDisplay.map { $0.id != d.id } == true
+            && overviewPaneDisplays.contains { $0.id == d.id && $0.displayUUID == d.displayUUID }
+    }
+
+    @discardableResult
+    func addDisplayFromMirror(_ d: CatalogDisplayItem, asTab: Bool = false) -> Bool {
+        guard canAddDisplayFromMirror(d), let desk = desktopLayout(), let tile = desk.orderedTileIDs.first else { return false }
+        let bounds = WorkspaceRect(x: 0, y: 0, width: 1, height: 1)
+        let edge: WorkspaceEdge = desktopDropSpace.width >= desktopDropSpace.height ? .right : .bottom
+        return place(displayWindow(d), on: !asTab && canSplitDesktop ? .split(index: 0, edge: edge, preview: bounds)
+                     : .tab(tile: tile, preview: bounds))
+    }
+
+    var canSplitDesktop: Bool { desktopDropCapacity > 1 }
 
     /// The display a display source shows (nil when it isn't one, or the display is gone).
     func display(for source: WorkspaceSource) -> CatalogDisplayItem? {
-        guard source.isDisplay else { return nil }
-        return catalog?.displays.first { WorkspaceSource.displayKey($0.id) == source.windowID }
+        Self.listedDisplay(for: source, in: catalog?.displays ?? [])
+    }
+
+    private static func listedDisplay(for source: WorkspaceSource, in displays: [CatalogDisplayItem]) -> CatalogDisplayItem? {
+        guard source.kind == .display else { return nil }
+        if let uuid = source.displayUUID {
+            let matches = displays.filter { $0.displayUUID == uuid }
+            return matches.count == 1 ? matches.first : nil
+        }
+        return displays.first { WorkspaceSource.displayKey($0.id) == source.windowID }
+    }
+
+    private func currentDisplay(for item: CatalogWindowItem) -> CatalogDisplayItem? {
+        guard WorkspaceSource.isDisplayKey(item.id), let host else { return nil }
+        return display(for: WorkspaceSource(host: host, windowID: item.id, displayUUID: item.displayUUID))
+    }
+
+    func containsDisplayView(_ d: CatalogDisplayItem) -> Bool {
+        guard let host else { return false }
+        return layout.tile(holding: WorkspaceSource(host: host, windowID: WorkspaceSource.displayKey(d.id),
+                                                    displayUUID: d.displayUUID)) != nil
     }
 
     /// The Mac's main real display: what Mirror shows as "the desktop".
@@ -1578,11 +2384,116 @@ final class WorkspaceModel: ObservableObject {
     /// A card's picture: the window's still, or the display's.
     func still(for w: CatalogWindowItem) -> CGImage? {
         guard WorkspaceSource.isDisplayKey(w.id) else { return thumbnails[w.id] }
-        return catalog?.displays.first { WorkspaceSource.displayKey($0.id) == w.id }.flatMap { displayThumbnails[$0.id] }
+        return currentDisplay(for: w).flatMap { displayThumbnails[$0.id] }
+    }
+
+    // MARK: The Overview pane (every display at once)
+
+    /// Offered as a pane source: the Mac shows Overview panes and has two or more displays for one.
+    var offersOverviewPane: Bool {
+        OverviewPaneInput.offered(macOffers: canShowOverviewPane, displays: catalog?.displays ?? [])
+    }
+
+    /// The Overview as a pane source: a pseudo-window Stage Peek and the panes use. The Mac sends
+    /// no app or title for it, so it is called Overview here.
+    var overviewWindow: CatalogWindowItem {
+        let name = String(localized: "Overview")
+        return CatalogWindowItem(id: WorkspaceSource.overviewKey, generation: 0, bundleID: "", app: name, title: name,
+                                 width: 0, height: 0, minimized: false, active: false)
+    }
+
+    /// The displays an Overview pane shows, each offered in a pane of its own from its menu.
+    var overviewPaneDisplays: [CatalogDisplayItem] { OverviewPaneInput.shownDisplays(catalog?.displays ?? []) }
+
+    /// Whether the pane holding the focus shows the Overview (the Mac draws its cursor there).
+    @Published private(set) var workspaceTrackpadSupported = false
+
+    var activeTrackpadID: String? { active.flatMap { layout.tiles[$0]?.source?.isTrackpad == true ? $0 : nil } }
+
+    func addTrackpadTab() {
+        guard windowMode, workspaceTrackpadSupported, let host else { return }
+        let source = WorkspaceSource.trackpad(host: host)
+        if let holder = layout.tile(holding: source), let tile = layout.tiles[holder] {
+            if let index = tile.tabs.firstIndex(where: \.isTrackpad) { switchTab(holder, to: index) }
+            else { focus(holder, raise: false) }
+        } else if let target = [requestedFocus, active, lastFocusedPane].compactMap({ $0 })
+            .first(where: { layout.orderedTileIDs.contains($0) }) ?? layout.orderedTileIDs.first {
+            edit { $0.addingTab(source, to: target) }
+            focus(target, raise: false)
+        } else {
+            let id = "w\(nextTile)"
+            nextTile += 1
+            edit { $0.adding(WorkspaceTile(id: id, source: source), landscape: size.width >= size.height) }
+            focus(id, raise: false)
+        }
+        stagePeekCloseRequest += 1
+    }
+
+    var activeIsOverview: Bool { active.flatMap { layout.tiles[$0]?.source?.isOverview } ?? false }
+
+    /// What the pane at `p` (normalized to the picture) shows: nil where there's no pane or it's empty.
+    func paneKind(at p: WorkspacePoint) -> WorkspaceSource.Kind? {
+        frames.hitTest(p).flatMap { layout.tiles[$0]?.source?.kind }
+    }
+
+    /// From an Overview pane's menu: a display in a pane of its own, through the display pane
+    /// path. The pane already showing it is selected; else it gets a new pane when there's room,
+    /// or takes the Overview's place when there isn't.
+    func showDisplayInPane(_ d: CatalogDisplayItem, from overview: String) {
+        let w = displayWindow(d)
+        let shown = containsDisplayView(d)
+        if shown || canAddTile {
+            choose(w, asNewTile: true)
+        } else {
+            replacingTile = overview
+            choose(w, asNewTile: false)
+        }
+    }
+
+    /// A pane's menu: the Overview in this pane. One per layout: an Overview pane elsewhere swaps
+    /// places with this one.
+    func showOverviewPane(in id: String) {
+        replacingTile = id
+        choose(overviewWindow, asNewTile: false)
+    }
+
+    /// The Displays section adds Overview to the focused nonempty Window pane.
+    var overviewTabTarget: String? {
+        guard windowMode, offersOverviewPane else { return nil }
+        let candidates = [requestedFocus, active, lastFocusedPane].compactMap { $0 } + layout.orderedTileIDs
+        return candidates.first { id in
+            guard let tile = layout.tiles[id], !layout.isFloat(id) else { return false }
+            return tile.windows.contains { !$0.isOverview }
+        }
+    }
+
+    /// Reuse a saved Overview tab. If Overview was its own pane, turn it into a tab in the
+    /// requested pane and keep that pane's other sources and their settings.
+    func addOverviewTab(to id: String) {
+        guard windowMode, offersOverviewPane, let source = source(for: overviewWindow),
+              layout.tiles[id]?.windows.contains(where: { !$0.isOverview }) == true else { return }
+        if let holder = saved.tile(holding: source.host, windowID: source.windowID) {
+            guard let tile = layout.tiles[holder] else { return }
+            if let index = tile.tabs.firstIndex(where: \.isOverview) {
+                edit { $0.switchingTab(of: holder, to: index) }
+                focus(holder, raise: false)
+                return
+            }
+            edit { Self.detach(source, from: holder, in: $0).addingTab(source, to: id) }
+        } else {
+            edit { $0.addingTab(source, to: id) }
+        }
+        focus(id, raise: false)
     }
 
     /// The catalog entry a pane source shows (a display's pseudo-window for displays).
     func windowItem(_ source: WorkspaceSource) -> CatalogWindowItem? {
+        if source.isTrackpad {
+            let name = String(localized: "Trackpad")
+            return CatalogWindowItem(id: source.windowID, generation: 0, bundleID: "", app: name, title: name,
+                                     width: 0, height: 0, minimized: false, active: false)
+        }
+        if source.isOverview { return overviewWindow }
         if source.isDisplay { return display(for: source).map(displayWindow) }
         return catalog?.windows.first { $0.id == source.windowID }
     }
@@ -1594,23 +2505,44 @@ final class WorkspaceModel: ObservableObject {
         return mainDisplay
     }
 
-    /// The listed display a manual Mirror choice names (the two lists share names and point
-    /// sizes, not ids). Nil for Automatic, or when no single display matches.
+    /// The listed display a manual Mirror choice names. Older senders omit the live ID.
     nonisolated static func mirroredDisplay(in displays: [CatalogDisplayItem], choice: MirrorDisplayEntry?) -> CatalogDisplayItem? {
         guard let choice else { return nil }
+        if let id = choice.displayID { return displays.first { $0.id == id } }
         let matches = displays.filter { $0.name == choice.name && $0.width == choice.logicalWidth && $0.height == choice.logicalHeight }
         if matches.count == 1 { return matches[0] }
         let main = matches.filter { $0.isMain == choice.isMain }
         return main.count == 1 ? main[0] : nil
     }
 
+    nonisolated static func mirrorEntry(for display: CatalogDisplayItem, catalog: [CatalogDisplayItem],
+                                       entries: [MirrorDisplayEntry]) -> MirrorDisplayEntry? {
+        guard !display.isVirtual, display.overview?.isOwn != true, display.overview?.isMeow != true else { return nil }
+        let physical = entries.filter { !$0.likelyVirtual }
+        let exact = physical.filter { $0.displayID == display.id }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        let legacy = physical.filter {
+            $0.displayID == nil && mirroredDisplay(in: catalog, choice: $0)?.id == display.id
+        }
+        return legacy.count == 1 ? legacy[0] : nil
+    }
+
     /// Mirror/Extend: the picture is one pane showing the desktop, so a window dragged onto it
     /// replaces it, joins it as a tab, or splits it (Window mode then starts with both).
     private func desktopLayout() -> WorkspaceLayout? {
         guard let host, let d = desktopDisplay else { return nil }
-        let tile = WorkspaceTile(id: "w\(nextTile)", source: WorkspaceSource(host: host, windowID: WorkspaceSource.displayKey(d.id)))
+        let source = WorkspaceSource(host: host, windowID: WorkspaceSource.displayKey(d.id), displayUUID: d.displayUUID)
+        let tile = WorkspaceTile(id: "w\(nextTile)", source: source)
         return WorkspaceLayout(preset: .single, tiles: [tile])
     }
+
+    private var desktopDropSpace: WorkspaceSize {
+        let picture = desktopPictureGlobal
+        guard picture.width > 0, picture.height > 0 else { return size }
+        return WorkspaceSize(width: picture.width, height: picture.height)
+    }
+
+    private var desktopDropCapacity: Int { WorkspaceGeometry.capacity(for: desktopDropSpace) }
 
     /// A pane's label dragged elsewhere: onto another pane's labels = merge as tabs, onto an
     /// edge = move the pane there, onto a pane's middle = swap. `tab` moves just that tab.
@@ -1648,13 +2580,17 @@ final class WorkspaceModel: ObservableObject {
     /// Takes a window out of a pane (a tab leaves; a single-window pane is removed).
     private static func detach(_ s: WorkspaceSource, from id: String, in l: WorkspaceLayout) -> WorkspaceLayout {
         guard let tile = l.tiles[id] else { return l }
-        if let i = tile.tabs.firstIndex(where: { $0.host == s.host && $0.windowID == s.windowID }) { return l.removingTab(of: id, at: i) }
-        return tile.source?.windowID == s.windowID ? l.removing(id) : l
+        if let i = tile.tabs.firstIndex(where: { $0.matches(s) }) { return l.removingTab(of: id, at: i) }
+        return tile.source?.matches(s) == true ? l.removing(id) : l
     }
 
     /// Where a dragged window or label would land (normalized picture point). Over a floating
     /// pane: that float (replace it, or swap with a dragged pane); a float being docked never
     /// lands on a float. Splits count the tree's panes only.
+    /// Each pane's tab row below its top (normalized), where the controls pushed it down; set by the
+    /// view that draws it, so drops land on the row as shown.
+    var tabRowOffsets: [String: Double] = [:]
+
     func windowDrop(at p: WorkspacePoint, labelHeight: Double) -> WorkspaceWindowDrop? {
         let f = frames
         // A float being docked is drawn only as its card: what's under its old frame counts.
@@ -1666,7 +2602,7 @@ final class WorkspaceModel: ObservableObject {
             return f.tiles[hit].map { .replace(tile: hit, preview: $0) }
         }
         let drop = WorkspaceGeometry.windowDrop(at: p, layout: layout, frames: f, size: size, labelHeight: labelHeight,
-                                                canSplit: layout.paneCount < capacity)
+                                                canSplit: layout.paneCount < capacity, tabRowOffsets: tabRowOffsets)
         // Docking never replaces a window: the middle of a pane adds it as a tab there.
         if case .float? = drag?.item, case .replace(let t, let r)? = drop { return .tab(tile: t, preview: r) }
         return drop
@@ -1688,12 +2624,21 @@ final class WorkspaceModel: ObservableObject {
                 next.floats[i].tuck = nil
             }
         }
+        // An edit that leaves the split tree as shown (a tab switch, a pane's view) keeps the saved
+        // ratios: ones fitted to this screen's minimums (`WorkspaceAdaptation.adapt`) aren't saved,
+        // so turning back restores the original arrangement.
+        if stacked.isEmpty, changed.root.sameSplits(as: arranged.root), saved.root != arranged.root,
+           saved.orderedTileIDs.filter({ !saved.isFloat($0) }) == next.orderedTileIDs.filter({ !next.isFloat($0) }) {
+            next.root = saved.root
+        }
         history.record(saved)
         var updated = next
         for id in stacked { if let t = saved.tiles[id] { updated = updated.adding(t, landscape: size.width >= size.height) } }
         saved = stacked.isEmpty ? next : updated
         refreshMissing()
-        persist(); publish(); scheduleSend()
+        persist(); publish()
+        validatePendingWindowShow()
+        scheduleSend()
     }
 
     func undo() {
@@ -1754,7 +2699,9 @@ final class WorkspaceModel: ObservableObject {
         guard let c = catalog else { return }
         missing = Set(saved.tiles.compactMap { id, tile in
             guard let source = tile.source else { return nil }
-            if source.isDisplay { return c.displays.contains { WorkspaceSource.displayKey($0.id) == source.windowID } ? nil : id }
+            if source.isTrackpad { return nil }
+            if source.isOverview { return c.displays.isEmpty ? id : nil }
+            if source.isDisplay { return display(for: source) == nil ? id : nil }
             let listed = c.windows.contains { $0.id == source.windowID && (source.bundleID == nil || source.bundleID == $0.bundleID) }
             return listed ? nil : id
         })
@@ -1778,9 +2725,14 @@ final class WorkspaceModel: ObservableObject {
     }
     func move(_ tile: String, to target: WorkspaceDropTarget) { edit { $0.materializing(hinge: hinge).moving(tile, to: target) } }
     /// A divider drag: every step resizes, the whole drag is one undo step. Call `endResize()` when it ends.
-    func resize(_ divider: WorkspaceDivider, delta: Double) {
+    /// `safe` and `controls`: the safe area and the receiver's controls as shares of the picture;
+    /// the divider stops where a pane's tabs would go under the controls (`WorkspacePaneReach`).
+    func resize(_ divider: WorkspaceDivider, delta: Double, safe: WorkspaceRect? = nil, controls: [WorkspaceRect] = []) {
         history.beginGroup()
-        edit { WorkspaceGeometry.resizing($0, divider: divider, delta: delta, in: size) }
+        let size = size
+        func points(_ r: WorkspaceRect) -> WorkspaceRect { r.scaled(to: size) }
+        edit { WorkspacePaneReach.resizing($0, divider: divider, delta: delta, in: size, hinge: hinge,
+                                           safe: safe.map(points), avoiding: controls.map(points)) }
     }
 
     func endResize() { history.endGroup() }
@@ -1816,25 +2768,25 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func choose(_ w: CatalogWindowItem, asNewTile: Bool) {
-        guard let host, let source = source(for: w) else { return }
+        guard let source = source(for: w) else { return }
         if holdForLeavingExtend({ [weak self] in self?.choose(w, asNewTile: asNewTile) }) { return }
         if w.inStageStrip, bringStripWindowsForward, inputAllowed() {
             _ = send(WorkspaceRequests.activateWindow(w.id, generation: w.generation))   // the person chose it, and opted in
         }
         let replacing = replacingTile
         closeOverview()
-        if !windowMode { requestWindowMode() }
+        if !windowMode { askForWindowMode() }
         let landscape = size.width >= size.height
         // One window, one tile: choosing a window that's already showing selects its tile,
         // or swaps the two tiles when replacing another one.
-        if let holder = layout.tile(holding: host, windowID: w.id), layout.tiles[holder]?.source?.windowID != w.id,
-           let i = layout.tiles[holder]?.tabs.firstIndex(where: { $0.windowID == w.id }) {
+        if let holder = layout.tile(holding: source), layout.tiles[holder]?.source?.matches(source) != true,
+           let i = layout.tiles[holder]?.tabs.firstIndex(where: { $0.matches(source) }) {
             // It's a background tab: show that tab.
             edit { $0.switchingTab(of: holder, to: i) }
             focus(holder)
             return
         }
-        if let existing = layout.orderedTileIDs.first(where: { layout.tiles[$0]?.source?.host == host && layout.tiles[$0]?.source?.windowID == w.id }) {
+        if let existing = layout.orderedTileIDs.first(where: { layout.tiles[$0]?.source?.matches(source) == true }) {
             let target = replacing ?? (asNewTile ? nil : active)
             if let target, target != existing, let other = layout.tiles[target]?.source, layout.tiles[existing] != nil {
                 edit { l in l.replacingSource(of: target, with: source).replacingSource(of: existing, with: other) }
@@ -1882,6 +2834,40 @@ final class WorkspaceModel: ObservableObject {
 
     private var closeNames: [UInt32: String] = [:]
 
+    /// The overview opened or closed: ask the Mac to report its cursor, renewing the ask every
+    /// `overviewCursorRenewSeconds` (the Mac stops after twice that), and tell it when done.
+    private func overviewCursorWatchChanged() {
+        overviewCursorRenewal?.cancel(); overviewCursorRenewal = nil
+        if displayOverviewOpen {
+            renewOverviewCursorWatch()
+        } else {
+            overviewCursor = nil
+            if canUseDisplayActions { _ = send(WorkspaceRequests.overviewCursorWatch(on: false)) }
+        }
+    }
+
+    private func renewOverviewCursorWatch() {
+        guard displayOverviewOpen, canUseDisplayActions else { return }
+        _ = send(WorkspaceRequests.overviewCursorWatch(on: true))
+        let renewal = DispatchWorkItem { [weak self] in self?.renewOverviewCursorWatch() }
+        overviewCursorRenewal = renewal
+        DispatchQueue.main.asyncAfter(deadline: .now() + DisplayActionsWire.overviewCursorRenewSeconds, execute: renewal)
+    }
+
+    /// Identify Displays (overview): labels on the Mac's screens. Harmless, so no control needed.
+    func identifyDisplays() {
+        guard canUseDisplayActions else { return }
+        _ = send(WorkspaceRequests.identifyDisplays())
+    }
+
+    /// Move Cursor Here (overview): an explicit action, only with control. Never sent for this
+    /// device's own display or another MeowDisplay screen (placeholders).
+    func moveCursor(to display: CatalogDisplayItem) {
+        guard canUseDisplayActions, inputAllowed(),
+              display.overview?.isOwn != true, display.overview?.isMeow != true else { return }
+        _ = send(WorkspaceRequests.moveCursor(toDisplay: display.id))
+    }
+
     /// Lock This Mac: the Mac shows macOS's lock screen (needs control; the Mac says what happened).
     func lockMac() {
         guard canLockMac, lockMacStatus != .locking else { return }
@@ -1898,6 +2884,97 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func clearLockMacStatus() { if lockMacStatus != .locking { lockMacStatus = nil } }
+
+    // MARK: Display arrangement (PROTOCOL.md 6.10)
+
+    /// Sends the edit's changed origins (with the arrangement it was made from). False, and
+    /// nothing sent, unless the Mac offers it, control is held, the edit is valid and changed and
+    /// no other request is under way. The Mac checks all of it again and asks its owner.
+    @discardableResult
+    func requestDisplayArrangement(_ edit: DisplayArrangementEdit) -> Bool {
+        guard canArrangeDisplays, canControlMac, edit.isChanged, edit.validate() == nil,
+              !(displayArrangeStatus?.isInProgress ?? false) else { return false }
+        displayArrangeRequest += 1
+        let req = displayArrangeRequest
+        guard send(DisplayArrangeRequestMessage(req: req, edit: edit).wire) else {
+            displayArrangeStatus = .finished(.failed, reason: nil)
+            return false
+        }
+        displayArrangeStatus = .sending
+        armDisplayArrangeWatchdog(req: req, seconds: 10)
+        return true
+    }
+
+    /// Keep this arrangement: the Mac saves it (needs control there too).
+    func keepDisplayArrangement() {
+        guard case .applied = displayArrangeStatus else { return }
+        guard send(["type": WireMessage.displayArrangeKeep, "req": displayArrangeRequest]) else { return }
+        displayArrangeStatus = .keeping
+    }
+
+    /// Put the old arrangement back now (or withdraw a request the Mac's owner hasn't answered).
+    func revertDisplayArrangement() {
+        switch displayArrangeStatus {
+        case .sending, .awaitingMacConfirm, .applied, .keeping:
+            guard send(["type": WireMessage.displayArrangeRevert, "req": displayArrangeRequest]) else { return }
+            displayArrangeStatus = .reverting
+        default:
+            break
+        }
+    }
+
+    /// Forgets a finished request's outcome (the editor closed or started over).
+    func clearDisplayArrangeStatus() {
+        if !(displayArrangeStatus?.isInProgress ?? false) { displayArrangeStatus = nil }
+    }
+
+    private func displayArrangeStateArrived(_ message: DisplayArrangeStateMessage) {
+        guard message.req == displayArrangeRequest, displayArrangeStatus?.isInProgress == true else { return }
+        switch message.state {
+        case .awaitingMacConfirm:
+            displayArrangeStatus = .awaitingMacConfirm
+            // The Mac's owner has 60 s; past that (and a margin) the Mac has denied it.
+            armDisplayArrangeWatchdog(req: message.req, seconds: DisplayArrangeWire.confirmSeconds + 10)
+        case .applied:
+            let seconds = message.revertIn ?? DisplayArrangeWire.revertSeconds
+            displayArrangeStatus = .applied(revertAt: Date().addingTimeInterval(TimeInterval(seconds)))
+            armDisplayArrangeWatchdog(req: message.req, seconds: seconds + 10)
+        case .kept, .reverted, .denied, .failed:
+            displayArrangeWatchdog?.cancel(); displayArrangeWatchdog = nil
+            displayArrangeStatus = .finished(message.state, reason: message.reason)
+            // The arrangement may have changed (or the catalog was stale): list it again.
+            requestCatalog()
+        }
+    }
+
+    /// No word from the Mac for far longer than any step takes: shown as failed, so the editor
+    /// never waits forever. The Mac reverts an unkept arrangement on its own.
+    private func armDisplayArrangeWatchdog(req: Int, seconds: Int) {
+        displayArrangeWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.displayArrangeRequest == req, self.displayArrangeStatus?.isInProgress == true else { return }
+            self.displayArrangeStatus = .finished(.failed, reason: nil)
+        }
+        displayArrangeWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: work)
+    }
+
+    private func displayArrangeDisconnected() {
+        displayArrangeWatchdog?.cancel(); displayArrangeWatchdog = nil
+        canArrangeDisplays = false
+        switch displayArrangeStatus {
+        case .applied, .reverting:
+            // The Mac puts an unkept arrangement back when the session ends.
+            displayArrangeStatus = .finished(.reverted, reason: DisplayArrangeReason.sessionEnded)
+        case .keeping:
+            // Keep may or may not have reached the Mac: say so rather than guess.
+            displayArrangeStatus = .finished(.failed, reason: DisplayArrangeReason.sessionEnded)
+        case .sending, .awaitingMacConfirm:
+            displayArrangeStatus = .finished(.denied, reason: DisplayArrangeReason.sessionEnded)
+        default:
+            break
+        }
+    }
 
     // MARK: Lock Mac flow (Request Control first when needed; see LockMacFlow)
 
@@ -1983,6 +3060,8 @@ final class WorkspaceModel: ObservableObject {
 
     func exitLocalFullscreen() {
         guard localFullscreen != nil else { return }
+        // Open Fullscreen's pane: what showed before comes back (panes, floats, Mirror/Extend).
+        if appFirst?.isCurrent(fullscreen: localFullscreen) == true { exitAppFirst(); return }
         localFullscreen = nil
         publish(); scheduleSend(immediately: true)
     }
@@ -1997,6 +3076,9 @@ final class WorkspaceModel: ObservableObject {
 
     func beginDrag(_ item: WorkspaceDrag.Item, at global: CGPoint, placement: WorkspacePlacement? = nil) {
         var d = WorkspaceDrag(item: item, location: global)
+        if case .pane(let id, let tab?) = item, let tabs = layout.tiles[id]?.tabs, tabs.indices.contains(tab) {
+            d.tabSource = tabs[tab]
+        }
         d.placement = placement ?? initialPlacement(for: item)
         if d.placement == .float, !canPlace(item, .float) { d.placement = .pane }
         drag = d
@@ -2021,6 +3103,7 @@ final class WorkspaceModel: ObservableObject {
 
     func overFloatZone(_ p: CGPoint) -> Bool {
         canDropToFloat && floatZoneGlobal.width > 0 && floatZoneGlobal.insetBy(dx: -8, dy: -8).contains(p)
+            && !overCancelZone(p) && !overRemoveZone(p)
     }
 
     /// Moves the drag; circling while holding (a circle and a bit, about a second) switches its
@@ -2070,14 +3153,34 @@ final class WorkspaceModel: ObservableObject {
         if drag?.placement == .float { return nil }   // Floating placement: no pane targets
         if !windowMode {
             switch drag?.item { case .window?, .app?: break; default: return nil }
+            let addingDisplay: Bool
+            if case .window(let w)? = drag?.item, WorkspaceSource.isDisplayKey(w.id) {
+                guard let display = currentDisplay(for: w),
+                      canAddDisplayFromMirror(display) else { return nil }
+                addingDisplay = true
+            } else {
+                addingDisplay = false
+            }
             guard desktopPictureGlobal.width > 0, desktopPictureGlobal.contains(p) else { return nil }
             // No display listed (an older Mac): the window simply shows in Window mode.
             guard let desk = desktopLayout() else { return .replace(tile: Self.noDesktop, preview: WorkspaceRect(x: 0, y: 0, width: 1, height: 1)) }
             let g = desktopPictureGlobal
-            let s = WorkspaceSize(width: g.width, height: g.height)
+            let s = desktopDropSpace
             let n = WorkspacePoint(x: (p.x - g.minX) / g.width, y: (p.y - g.minY) / g.height)
-            return WorkspaceGeometry.windowDrop(at: n, layout: desk, frames: WorkspaceGeometry.frames(for: desk, in: s, hinge: nil),
-                                                size: s, labelHeight: Double(labelHeight / g.height), canSplit: true)
+            let frames = WorkspaceGeometry.frames(for: desk, in: s, hinge: nil)
+            let target = WorkspaceGeometry.windowDrop(at: n, layout: desk, frames: frames, size: s,
+                                                      labelHeight: Double(labelHeight / g.height),
+                                                      canSplit: !addingDisplay || canSplitDesktop)
+            // A display dropped in the middle keeps the current Mirror desktop as well.
+            if addingDisplay, case .replace(let tile, let preview)? = target {
+                guard canSplitDesktop else { return .tab(tile: tile, preview: preview) }
+                let edge: WorkspaceEdge = g.width >= g.height ? .right : .bottom
+                let half = edge == .right
+                    ? WorkspaceRect(x: 0.5, y: 0, width: 0.5, height: 1)
+                    : WorkspaceRect(x: 0, y: 0.5, width: 1, height: 0.5)
+                return .split(index: 0, edge: edge, preview: half)
+            }
+            return target
         }
         guard pictureGlobal.width > 0, pictureGlobal.contains(p) else { return nil }
         let n = WorkspacePoint(x: (p.x - pictureGlobal.minX) / pictureGlobal.width, y: (p.y - pictureGlobal.minY) / pictureGlobal.height)
@@ -2089,14 +3192,15 @@ final class WorkspaceModel: ObservableObject {
 
     func overCancelZone(_ p: CGPoint) -> Bool { cancelZoneGlobal.width > 0 && cancelZoneGlobal.insetBy(dx: -8, dy: -8).contains(p) }
 
-    /// Remove from Layout is offered only while repositioning a whole pane that is already in the
-    /// layout (its label, not one of its tabs), with another pane left: never for a window or app
-    /// from Stage Peek, a new pane or a tab. A float being docked (circled into a card) is offered
-    /// Remove from This Device. Either removes it here only; the Mac window is untouched.
+    /// Remove a pane with another pane left, or a tab with another tab left in its pane.
+    /// Only existing layout items qualify. A float being docked can also be removed here.
     var canDropToRemove: Bool {
-        guard windowMode else { return false }
-        switch drag?.item {
-        case .pane(let id, nil)?, .float(let id)?: return canRemoveFromLayout(id)
+        guard windowMode, let drag else { return false }
+        switch drag.item {
+        case .pane(let id, nil), .float(let id): return canRemoveFromLayout(id)
+        case .pane(let id, let index?):
+            guard let tabs = layout.tiles[id]?.tabs, tabs.count > 1, tabs.indices.contains(index) else { return false }
+            return drag.tabSource == tabs[index]
         default: return false
         }
     }
@@ -2122,6 +3226,22 @@ final class WorkspaceModel: ObservableObject {
     func endDrag() -> Bool {
         placementSwitchProgress = 0
         guard let d = drag else { return false }
+        if overCancelZone(d.location) { drag = nil; return false }
+        if case .pane(let id, let tab?) = d.item, layout.tiles[id]?.tabs.indices.contains(tab) != true
+            || layout.tiles[id]?.tabs[tab] != d.tabSource {
+            drag = nil
+            return false
+        }
+        if overRemoveZone(d.location) {
+            drag = nil
+            switch d.item {
+            case .pane(let id, let tab?): removeTab(id, at: tab)
+            case .pane(let id, nil): removeTile(id)
+            case .float(let id): removeFloat(id)
+            default: return false
+            }
+            return true
+        }
         if d.placement == .float {
             drag = nil
             return dropFloating(d)
@@ -2131,21 +3251,11 @@ final class WorkspaceModel: ObservableObject {
             return floatItem(d.item, at: nil)
         }
         let target = dropTarget(forGlobal: d.location)
-        let remove = overRemoveZone(d.location)
         drag = nil
-        if remove, case .pane(let id, nil) = d.item {
-            removeTile(id)   // one undo step; never a request to close the window on the Mac
-            return true
-        }
-        if remove, case .float(let id) = d.item {
-            removeFloat(id)   // the float's own Remove from This Device: the Mac window stays open
-            return true
-        }
         guard let target else { return false }
         switch d.item {
         case .window(let w):
-            // Closed (or its id now names another window) while it was dragged: nothing to place.
-            if let c = catalog, !c.windows.contains(where: { $0.id == w.id && $0.generation == w.generation }) { return false }
+            guard isCurrentDragSource(w) else { return false }
             return place(w, on: target)
         case .pane(let id, let tab):
             if let tab, case .tab(let t, _) = target, t == id { return reorderTab(id, from: tab, at: d.location) }
@@ -2161,6 +3271,15 @@ final class WorkspaceModel: ObservableObject {
             dockFloat(id, to: target)
             return true
         }
+    }
+
+    private func isCurrentDragSource(_ w: CatalogWindowItem) -> Bool {
+        guard let catalog else { return false }
+        if WorkspaceSource.isDisplayKey(w.id) {
+            return currentDisplay(for: w) != nil
+        }
+        // A window that closed or whose id now names another window cannot be placed.
+        return catalog.windows.contains { $0.id == w.id && $0.generation == w.generation }
     }
 
     /// A tab dropped back on its own pane's labels: it goes between the labels either side.
@@ -2225,6 +3344,19 @@ final class WorkspaceModel: ObservableObject {
     private(set) var appOpeningRound = 0
     private var appOpeningTask: Task<Void, Never>?
 
+    /// Open Fullscreen (Stage Peek, #287): the app shown alone, fullscreen on this device, and
+    /// what showed before it, for Exit Fullscreen (nil: none).
+    @Published private(set) var appFirst: WorkspaceAppFirst?
+    /// The one-time note that touch reaches the Mac as mouse and trackpad input (not multitouch).
+    @Published private(set) var appFirstInputNote = false
+    /// The person already confirmed leaving Extend for this Open Fullscreen: its window, placed
+    /// once the app has opened, doesn't ask again.
+    private var appFirstLeftExtend = false
+    /// Open Fullscreen's own request for Window view while the Mac hasn't answered it: the
+    /// reconnect that switch causes doesn't end it, and an Exit before the answer goes back to
+    /// the mode it left once Window view starts (`WorkspaceAppFirstWindowRequest`).
+    private var appFirstWindowRequest = WorkspaceAppFirstWindowRequest()
+
     /// The session's control as the opening needs it (live session and the Mac's grant).
     private var appOpeningControl: WorkspaceAppOpening.Control {
         WorkspaceAppOpening.Control(live: inputAllowed(), state: controlState())
@@ -2245,6 +3377,158 @@ final class WorkspaceModel: ObservableObject {
         guard overviewOpen, !app.bundleID.isEmpty else { return }
         beginAppOpening(bundleID: app.bundleID, name: app.name, tile: replacingTile, drop: nil, requestingControl: requestingControl)
     }
+
+    // MARK: Open Fullscreen (Stage Peek, #287; WorkspaceAppFirst)
+
+    /// Stage Peek offers Open Fullscreen for `app`: Window view is available here, and the app has
+    /// a window to show (which needs no control) or control is granted to open it on the Mac.
+    func canOpenFullscreen(_ app: MacAppItem) -> Bool {
+        guard available, !macLocked, !app.bundleID.isEmpty, let c = catalog, !c.unavailable else { return false }
+        return c.windows.contains { $0.bundleID == app.bundleID && !WorkspaceSource.isDisplayKey($0.id) } || canControlMac
+    }
+
+    /// Open Fullscreen: `app`'s window alone, fullscreen on this device. A window it has is used
+    /// (several: the person picks); with none it opens on the Mac as from the picker, then its
+    /// window is placed. Progress, the choice and failures show over the layout, so Stage Peek
+    /// closes. From Extend it asks first, as any step into Window view.
+    func openAppFullscreen(_ app: MacAppItem) {
+        guard canOpenFullscreen(app) else { return }
+        if holdForLeavingExtend({ [weak self] in self?.openAppFullscreen(app) }) { return }
+        appFirstLeftExtend = leavingExtendConfirmed
+        beginAppFullscreen(bundleID: app.bundleID, name: app.name, reveal: false)
+        stagePeekCloseRequest += 1
+    }
+
+    private func beginAppFullscreen(bundleID: String, name: String, reveal: Bool) {
+        dismissAppOpening()
+        let control = appOpeningControl
+        let (o, step) = WorkspaceAppOpening.startFullscreen(bundleID: bundleID, name: name, reveal: reveal, control: control,
+                                                            windows: catalog?.windows ?? [], now: clock())
+        Log.info("appFirst: requested bundle=\(bundleID) control=\(control) reveal=\(reveal)")
+        appOpening = o
+        appOpeningSlow = false
+        appOpeningRound += 1
+        performAppOpening(step)
+        if appOpening?.isFinished == false { runAppOpeningTimer() }
+    }
+
+    /// The app's window alone in one pane, fullscreen on this device; what showed before is kept
+    /// (`WorkspaceAppFirst.previous`) for Exit Fullscreen. Outside Window view it starts it (from
+    /// Extend once the person confirms). One undo step, as any layout change.
+    private func presentAppFullscreen(_ w: CatalogWindowItem, bundleID: String, name: String) {
+        guard let host, let source = source(for: w) else { return }
+        if !appFirstLeftExtend,
+           holdForLeavingExtend({ [weak self] in self?.presentAppFullscreen(w, bundleID: bundleID, name: name) }) { return }
+        appFirstLeftExtend = false
+        let previous = WorkspaceAppFirst.Previous.current(layout: saved, fullscreen: localFullscreen, windowMode: windowMode,
+                                                          extending: extending(), mirroring: mirroring())
+        let id = "w\(nextTile)"
+        nextTile += 1
+        let session = WorkspaceAppFirst.begin(host: host, bundleID: bundleID, name: name, tile: id, continuing: appFirst,
+                                              fullscreen: localFullscreen, previous: previous)
+        if overviewOpen { closeOverview() }
+        history.record(saved)
+        saved = WorkspaceLayout(preset: .single, tiles: [WorkspaceTile(id: id, source: source)]).compacted()
+        localFullscreen = nil
+        // Set first: what's saved on this device stays the layout from before (`persist`).
+        appFirst = session
+        refreshMissing(); persist(); publish()
+        if !windowMode {
+            // Its own switch reconnects this device; Open Fullscreen survives that one, but only
+            // when the request really went out (and not past its deadline).
+            appFirstWindowRequest.asked(host: host, sent: requestWindowMode(), now: clock())
+        }
+        Log.info("appFirst: fullscreen bundle=\(bundleID) window=\(w.id) tile=\(id) previousMode=\(session.previous.mode?.rawValue ?? "window")")
+        enterLocalFullscreen(id)
+        stagePeekCloseRequest += 1
+        if WorkspaceAppFirst.takeInputNote(defaults) {
+            appFirstInputNote = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.appFirstInputNote = false }
+        }
+    }
+
+    /// Exit Fullscreen from Open Fullscreen (or Exit once its window closed): what showed before
+    /// comes back, the panes and floats, the pane that was fullscreen, and Mirror or Extend when
+    /// Open Fullscreen is what left them.
+    func exitAppFirst() {
+        guard let s = appFirst else { return }
+        appFirst = nil
+        appFirstInputNote = false
+        if appOpening?.fullscreenOnPlace == true { dismissAppOpening() }
+        let p = s.previous
+        // Before the Mac confirmed Window view its switch may still land: then the mode Open
+        // Fullscreen left is asked for once it does (`returnAfterEarlyExit`).
+        if windowMode {
+            appFirstWindowRequest.reset()
+        } else {
+            appFirstWindowRequest.exitedBeforeConfirm(previousMode: p.mode, now: clock())
+        }
+        Log.info("appFirst: exit bundle=\(s.bundleID) ended=\(String(describing: s.ended)) mode=\(p.mode?.rawValue ?? "window")")
+        history.record(saved)
+        saved = removingClosed(from: p.layout).compacted()
+        localFullscreen = p.fullscreen
+        refreshMissing(); persist(); publish()
+        scheduleSend(immediately: true)
+        guard let mode = p.mode else { return }
+        // Only out of Window view: asking for Mirror/Extend otherwise would be a new switch.
+        guard windowMode else {
+            Log.info("appFirst: exit outside Window view; \(mode.rawValue) asked for only if Window view still starts")
+            return
+        }
+        if !requestDisplayMode(mode) { Log.info("appFirst: exit could not ask for \(mode.rawValue); staying in Window view") }
+    }
+
+    /// Exit came before the Mac confirmed Open Fullscreen's Window view, and that switch landed
+    /// anyway: ask once for the mode it left. On the next turn, once the receiver has noted that
+    /// Window view started (only then is Mirror or Extend a real change it sends). Never again
+    /// for this request, so a refusal can't loop.
+    private func returnAfterEarlyExit(to mode: ReceiverDisplayMode) {
+        Log.info("appFirst: Window view started after Exit; asking for \(mode.rawValue)")
+        nextTurn { [weak self] in
+            guard let self, self.windowMode, self.appFirst == nil else { return }
+            if !self.requestDisplayMode(mode) { Log.info("appFirst: could not ask for \(mode.rawValue) after Exit; staying in Window view") }
+        }
+    }
+
+    /// Any other step into Window view (a drop, a pick, a float): where the person wants to be
+    /// now, so an earlier Exit's return no longer applies.
+    private func askForWindowMode() {
+        appFirstWindowRequest.superseded()
+        _ = requestWindowMode()
+    }
+
+    /// Open Fullscreen ends without Exit (the session ended, or Window view ended another way):
+    /// the layout from before comes back here, as saved, and no mode is asked for. Its question
+    /// (window closed) and its note go with it.
+    private func endAppFirstQuietly(reason: String) {
+        guard let s = appFirst else { return }
+        Log.info("appFirst: ended (\(reason)) bundle=\(s.bundleID)")
+        appFirst = nil
+        appFirstWindowRequest.reset()
+        appFirstLeftExtend = false
+        appFirstInputNote = false
+        if localFullscreen == s.tile { localFullscreen = nil }
+        guard s.host == host else { publish(); return }
+        saved = removingClosed(from: s.previous.layout).compacted()
+        refreshMissing(); persist(); publish()
+    }
+
+    /// Its window closed: open the app fullscreen again (Exit still goes back to the same view).
+    func reopenAppFirst() {
+        guard let s = appFirst, s.ended != nil else { return }
+        appFirstLeftExtend = false
+        beginAppFullscreen(bundleID: s.bundleID, name: s.name, reveal: false)
+    }
+
+    /// Its window closed: choose another window for its pane, in Window view as it is now.
+    func chooseAnotherAfterAppFirst() {
+        guard let s = appFirst, s.ended != nil else { return }
+        appFirst = nil
+        persist()   // staying in Window view as it is now: that's what's saved from here
+        openOverview(replacing: arranged.tiles[s.tile] != nil ? s.tile : nil)
+    }
+
+    func dismissAppFirstInputNote() { appFirstInputNote = false }
 
     private func beginAppOpening(bundleID: String, name: String, tile: String?, drop: WorkspaceAppOpening.Drop?, requestingControl: Bool,
                                  reveal: Bool = false) {
@@ -2279,6 +3563,11 @@ final class WorkspaceModel: ObservableObject {
     func retryAppOpening(reveal: Bool = false) {
         guard let o = appOpening, case .failed(let f) = o.phase, f.retryable else { return }
         Log.info("pickerOpen: retry bundle=\(o.bundleID) after=\(f.rawValue) reveal=\(reveal)")
+        if o.fullscreenOnPlace {
+            guard o.offersRetry else { return }
+            beginAppFullscreen(bundleID: o.bundleID, name: o.name, reveal: reveal)
+            return
+        }
         if let drop = o.drop {
             beginAppOpening(bundleID: o.bundleID, name: o.name, tile: o.tile, drop: drop, requestingControl: false, reveal: reveal)
             return
@@ -2336,6 +3625,10 @@ final class WorkspaceModel: ObservableObject {
             appOpeningTask?.cancel(); appOpeningTask = nil
             appOpening = nil
             appOpeningSlow = false
+            if o.fullscreenOnPlace {
+                presentAppFullscreen(w, bundleID: o.bundleID, name: o.name)
+                return
+            }
             if let drop = o.drop {
                 // Exactly as if this window had been dropped there.
                 if let at = drop.floatAt { openFloating(w, at: at) } else { _ = place(w, on: drop.target) }
@@ -2380,12 +3673,12 @@ final class WorkspaceModel: ObservableObject {
             guard let desk = desktopLayout() else { switchTo(w); return true }
             guard let source = source(for: w) else { return false }
             nextTile += 1   // the desktop pane's id
-            let (next, focusTile) = dropping(source, on: target, in: desk)
+            let (next, focusTile) = dropping(source, on: target, in: desk, paneCapacity: desktopDropCapacity)
             history.record(saved)
             saved = next.compacted()
             localFullscreen = nil
             refreshMissing(); persist(); publish()
-            requestWindowMode()
+            askForWindowMode()
             if let focusTile { focus(focusTile) }
             return true
         }
@@ -2475,6 +3768,13 @@ final class WorkspaceModel: ObservableObject {
     /// device): the Mac window then stays where it is, and comes forward only when a key or a
     /// press for it needs it to (never typing into another window meanwhile).
     func focus(_ tile: String, raise: Bool = true) {
+        if tile != active { cancelFloatClose() }
+        if layout.tiles[tile]?.source?.isTrackpad == true {
+            requestedFocus = nil
+            localTrackpadFocus = tile
+            return
+        }
+        localTrackpadFocus = nil
         if layout.tiles[tile] != nil, !layout.isFloat(tile) { lastFocusedPane = tile }
         requestedFocus = tile
         _ = send(WorkspaceRequests.focus(tile, raise: raise))
@@ -2562,7 +3862,7 @@ final class WorkspaceModel: ObservableObject {
         askForApps(opening: true)
         refreshTask = Task { [weak self] in
             while let self, self.browsing {
-                try? await Task.sleep(nanoseconds: self.overviewOpen || self.stagePeekOpen || self.launchpadOpen ? 3_000_000_000 : 5_000_000_000)
+                try? await Task.sleep(nanoseconds: self.overviewOpen || self.stagePeekOpen || self.launchpadOpen || self.displayOverviewOpen ? 3_000_000_000 : 5_000_000_000)
                 guard !Task.isCancelled, self.browsing else { break }
                 self.requestCatalog()
                 self.askForApps(opening: false)
@@ -2617,7 +3917,7 @@ final class WorkspaceModel: ObservableObject {
                                              displayID: { [weak self] in self?.display(for: $0)?.id },
                                              viewEpoch: { [weak self] in self?.viewEpochs[$0] },
                                              floats: canFloat, lifted: canLiftFloats ? liftedFloats.filter { sendable.isFloat($0) } : [],
-                                             watch: heldWindows(host: host)))
+                                             watch: heldWindows(host: host), autoPan: autoPan))
     }
 
     /// Every Mac window held here (shown, another tab, a float tucked or hidden) under the generation
@@ -2665,6 +3965,16 @@ final class WorkspaceModel: ObservableObject {
         if let z = zoomGesture, touched.contains(z.tile) { zoomGesture = nil; zoomPreview = nil }
         for id in result.removed { backdrops[id] = nil; liftedFloats.remove(id); liftWanted.remove(id) }
         saved = result.layout
+        // Open Fullscreen's window closed (or its app quit): never an empty pane left fullscreen.
+        // The fullscreen ends and says so (`appFirst.ended`); the layout under it stays as is.
+        let appFirstRunning = appFirst.map { s in catalog?.apps.contains { $0.bundleID == s.bundleID } ?? false } ?? false
+        if var s = appFirst, s.windowsClosed(emptied: result.emptied, removed: result.removed, fullscreen: localFullscreen,
+                                             appRunning: appFirstRunning) {
+            Log.info("appFirst: window closed bundle=\(s.bundleID) ended=\(String(describing: s.ended))")
+            appFirst = s
+            localFullscreen = nil
+            requestCatalog()
+        }
         refreshMissing()
         persist(); publish(); scheduleSend(immediately: true)
         advanceAppOpening()
@@ -2680,7 +3990,11 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func persist() {
-        guard let host, let data = WorkspaceLayoutRecord(saved).encoded() else { return }
+        guard let host else { return }
+        // During Open Fullscreen the layout from before it is what's kept on this device, so a
+        // relaunch or another Mac never loses the panes the person had (`WorkspaceAppFirst`).
+        let kept = WorkspaceAppFirst.layoutToPersist(saved, session: appFirst, host: host)
+        guard let data = WorkspaceLayoutRecord(kept).encoded() else { return }
         defaults.set(data, forKey: "workspace.layout.\(host)")
     }
 }
@@ -2807,7 +4121,7 @@ extension WorkspaceModel {
             saved = desk.addingFloat(WorkspaceTile(id: id, source: source), frame: newFloatFrame(aspect: aspect, at: center, in: shown)).compacted()
             localFullscreen = nil
             refreshMissing(); persist(); publish()
-            requestWindowMode()
+            askForWindowMode()
             focus(id, raise: false)
             return
         }
@@ -2899,7 +4213,7 @@ extension WorkspaceModel {
     /// the finger and once, a moment behind, by the Mac. Needs `floatLift` and a recent still;
     /// without them the Mac keeps drawing it, as before.
     func liftFloat(_ id: String) {
-        guard layout.isFloat(id) else { return }
+        guard layout.isFloat(id), layout.tiles[id]?.source?.isOverview != true else { return }
         liftWanted.insert(id)
         guard canLiftFloats, !liftedFloats.contains(id), hasFreshStill(id) else { return }
         liftedFloats.insert(id)
@@ -2936,7 +4250,7 @@ extension WorkspaceModel {
     func floatContentTransform(_ id: String, width: Double, height: Double) -> TileContentTransform? {
         guard let tile = layout.tiles[id], let source = windowSize(tile), width > 0, height > 0 else { return nil }
         return TileContentTransform(tile: WorkspaceRect(x: 0, y: 0, width: width, height: height), source: source,
-                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: tile.zoom ?? .identity)
+                                    rotation: tile.rotation, fit: effectiveFit(id), zoom: followedZoom(id) ?? tile.zoom ?? .identity)
     }
 
     /// The float's frame while the finger moves (kept usable; the Mac follows at most ~30 times a second).
@@ -3168,11 +4482,12 @@ extension WorkspaceModel {
     /// The focused float went away (tucked, removed): typing goes to the frontmost shown float,
     /// else the pane focused before it. Nothing is sent to the Mac but the focus.
     private func refocus(after id: String) {
-        guard active == id || requestedFocus == id else { return }
+        guard active == id || requestedFocus == id || localTrackpadFocus == id else { return }
         let next = layout.visibleFloatIDs.last { $0 != id }
             ?? lastFocusedPane.flatMap { layout.orderedTileIDs.contains($0) ? $0 : nil }
             ?? layout.orderedTileIDs.first
         if let next { focus(next, raise: false) }
+        else { localTrackpadFocus = nil }
     }
 
     // MARK: Drag placement (Pane | Floating)
@@ -3214,7 +4529,7 @@ extension WorkspaceModel {
     }
 
     private func floatDropFrame(_ d: WorkspaceDrag, at p: CGPoint) -> WorkspaceRect? {
-        guard d.placement == .float, !overCancelZone(p) else { return nil }
+        guard d.placement == .float, !overCancelZone(p), !overRemoveZone(p) else { return nil }
         let picture = windowMode ? pictureGlobal : desktopPictureGlobal
         guard picture.width > 0, picture.height > 0, picture.contains(p) else { return nil }
         let center = WorkspacePoint(x: (p.x - picture.minX) / picture.width, y: (p.y - picture.minY) / picture.height)
@@ -3260,4 +4575,57 @@ extension WorkspaceModel {
 
 private extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+// MARK: The real Mac pointer in Full Desktop panes
+
+extension WorkspaceModel {
+    /// Where the Mac's real pointer is in each shown Full Desktop pane (picture points), while
+    /// the Trackpad drives it (owner's QA of 9000083): the pane's own picture can lag the
+    /// pointer, so the receiver marks it. `cursor` and `displays` are global Mac points from the
+    /// Trackpad's layout samples. A pane gets a mark only where its picture shows that point
+    /// and no float above it covers it.
+    /// `echo` is where the Mac draws its own full-size cursor (normalized picture), nil while
+    /// it draws none: that pane needs no second mark, and every other pane keeps its own.
+    func realPointerMarks(cursor: CGPoint, displays: [TrackpadDisplayGeometry], picture: CGRect,
+                          echo: CGPoint? = nil) -> [String: CGPoint] {
+        guard windowMode, picture.width > 0, picture.height > 0,
+              let display = displays.first(where: { $0.bounds.contains(cursor) }), display.bounds.width > 0,
+              display.bounds.height > 0 else { return [:] }
+        let frames = self.frames
+        let floats = layout.visibleFloatIDs
+        func onScreen(_ r: WorkspaceRect) -> CGRect {
+            CGRect(x: picture.minX + r.x * picture.width, y: picture.minY + r.y * picture.height,
+                   width: r.width * picture.width, height: r.height * picture.height)
+        }
+        var marks: [String: CGPoint] = [:]
+        for id in layout.orderedTileIDs + floats {
+            guard let tile = layout.tiles[id], let source = tile.source, source.kind == .display,
+                  self.display(for: source)?.id == display.id,
+                  let frame = frames.tiles[id].map(onScreen), frame.width > 0, frame.height > 0,
+                  let transform = floatContentTransform(id, width: Double(frame.width), height: Double(frame.height))
+            else { continue }
+            let u = (cursor.x - display.bounds.minX) / display.bounds.width
+            let v = (cursor.y - display.bounds.minY) / display.bounds.height
+            let local = transform.canvasPoint(fromSource: WorkspacePoint(x: u * transform.source.width,
+                                                                         y: v * transform.source.height))
+            guard let shown = transform.visibleRect,
+                  shown.contains(local) else { continue }
+            let point = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
+            // Under a float that sits above this pane: hidden.
+            let above = layout.isFloat(id) ? floats.drop(while: { $0 != id }).dropFirst() : floats[...]
+            if above.contains(where: { frames.tiles[$0].map(onScreen)?.contains(point) == true }) { continue }
+            marks[id] = point
+        }
+        // The Mac draws its full-size cursor in the frontmost pane under it (front float first,
+        // then the panes in order, as `WindowWorkspaceTargeting.cursorPlacement` does): no
+        // second, small arrow in the pane that shows it. A float app window can hold the echo,
+        // so it's located by where the cursor is drawn, not by which marks there are.
+        guard let echo else { return marks }
+        let drawn = CGPoint(x: picture.minX + echo.x * picture.width, y: picture.minY + echo.y * picture.height)
+        let echoed = floats.reversed().first { frames.tiles[$0].map(onScreen)?.contains(drawn) == true }
+            ?? layout.orderedTileIDs.first { !layout.isFloat($0) && frames.tiles[$0].map(onScreen)?.contains(drawn) == true }
+        if let echoed { marks[echoed] = nil }
+        return marks
+    }
 }

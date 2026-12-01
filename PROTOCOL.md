@@ -548,6 +548,13 @@ changes) so the receiver can build a decoder before any packet arrives:
 
 `cookie` is the AAC AudioSpecificConfig (the MPEG-4 "magic cookie") a
 receiver needs to construct a `CMAudioFormatDescription` (or equivalent).
+The iOS and Mac receivers treat a config (or `0x03` PCM config) whose
+`sampleRate` is outside 7350–768000 Hz, or whose `channelCount` is outside
+1–7, as malformed and drop it, keeping the current audio format; video is
+unaffected. Every AAC frequency-table rate is inside that range, and the Mac
+only builds an AAC config for 1–7 channels (it captures 2), so this changes
+nothing on the wire. (The Android receiver additionally plays only 1–2
+channels and 8000–96000 Hz.)
 
 **`0x02` — packet.** One encoded AAC-LC access unit:
 
@@ -613,7 +620,7 @@ Coordinates use the conventions of section 7.
 
 | `type` | Since | Fields | Purpose |
 |---|---|---|---|
-| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields? | Identify the panel; (re)sent on connect, rotation, or receiver UI preference change |
+| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields?, `effHz`?, `adaptiveTelemetry`?, `cost`?, `saveData`?, `saveDataAnswer`? | Identify the panel; (re)sent on connect, rotation, receiver UI preference change, or a change of the adaptive keys (section 6.20) |
 | `ping` | pv 1 | `t` | Liveness + clock sync probe |
 | `touch` | pv 1 | `phase`, `x`, `y`, `t`? | Finger input |
 | `scroll` | pv 1 | `dx`, `dy` | Two-finger scroll |
@@ -628,13 +635,13 @@ Coordinates use the conventions of section 7.
 | `nativeAppGesture` | pv 10 | `kind` (`magnify` or `rotate`), `phase` (`began`, `changed`, `ended`, or `cancelled`), `delta` (number) | Continuous foreground-app gesture lifecycle |
 | `audioRequest` | pv 12 | `enabled` (bool) | Request Mac system-audio capture on/off for this receiver |
 | `mirrorDisplayRequest` | pv 13 | `selectedUUID`? | Select Auto (absent/null) or a specific stable display UUID as the Mirror capture source |
-| `extendShapeRequest` | pv 14 | `shape`, `useFullDisplay` (bool) | Request an Extend virtual-display shape change (section 6.7) |
+| `extendShapeRequest` | pv 14 | `shape`, `useFullDisplay` (bool), optional `desktopSize` | Request an Extend virtual-display shape change (section 6.7) |
 | `maxFPSRequest` | pv 15 | `enabled` (bool), `maxFPS` (int) | Request this peer's receiver-enforced max-FPS enforcement (section 6.8) |
 | `smartTouchProbe` | pv 20 | `id` (int), `x`, `y` | Smart Touch (Experimental): ask whether the element at a normalized point is scrollable |
 | `sessionInviteResponse` | pv 21 | `id`, `result` | Answer a `sessionInvite` (section 6.9) |
 | `keyboardState` | additive (welcome feature `textCaret`) | `open` (bool) | The on-screen keyboard opened or closed, so the sender can follow the text caret (section 6.11) |
 | `kf` | pv 1 | none | Request an IDR (section 5.3) |
-| `stats` | pv 1 | free-form | Receiver-side telemetry for the sender's log |
+| `stats` | pv 1 | free-form, `diag`?, adaptive telemetry keys? | Receiver-side telemetry for the sender's log and, while announced, the adaptive controller (section 6.20) |
 | `sleeping` | pv 2 | none | Device locked; session ends, reconnect on wake expected |
 | `closing` | pv 2 | none | App quit; session ends for good |
 
@@ -648,10 +655,18 @@ sample. Magnify and rotate lifecycles MAY overlap. A sender MUST ignore a
 `changed`/terminal phase without an active matching `began`.
 
 * `pixelsWide`, `pixelsHigh` (int): the panel size in **physical pixels**,
-  in the panel's **current orientation** (portrait swaps them).
+  in the panel's **current orientation** (portrait swaps them). Each MUST
+  be in 0...32768 (0: not measured yet; the sender then uses its fallback
+  size).
 * `scale` (number): the device's UI scale factor (2 or 3 on Apple
   hardware). The sender uses it to pick a sensible point-size for the
-  virtual display.
+  virtual display. It MUST be in 0.25...16.
+* A sender refuses a `hello` whose `pixelsWide`, `pixelsHigh` or `scale` is
+  outside those ranges and ends the session (no device has such a panel),
+  and ignores a `hello` that doesn't parse (a field of the wrong JSON type,
+  or a fractional or out-of-range integer) as if it was never sent. The
+  other numeric fields are optional hints the sender bounds where it uses
+  them.
 * `device` (string, optional): device kind for UI text: `"iPhone"` or
   `"iPad"` from the iOS receiver, `"Mac"` from the Mac receiver,
   `"Android"` from the Android receiver. Free-form; a sender MUST NOT gate
@@ -874,7 +889,9 @@ rather than disappearing.
 diagnosable from one log file. The official receiver sends it every ~5 s
 with fields like `transport`, `fps`, `mbps`, `e2e50`, `e2e95`, `enc50`,
 `rtt`, `stalls`, `dec50`, `ph50`, `ph95`, `offsetKnown`. No field is
-normative; senders MUST accept any object.
+normative; senders MUST accept any object. While streaming diagnostics are
+on, the official receiver adds `diag` (section 6.2.1). While the Mac announces
+adaptive mode, it sends `stats` every ~2 s with the telemetry keys of section 6.20.
 
 **`sleeping`** and **`closing`** let the
 sender distinguish "device locked, it will come back" (keep listening for a
@@ -901,7 +918,7 @@ section 4.
 | `type` | Since | Fields | Purpose |
 |---|---|---|---|
 | `pong` | pv 1 | `t`, `mt` | Clock-sync reply |
-| `ping` | pv 1 | `drops`?, `encDrops`?, `netDrops`?, `pending`?, `inp50`?, `inp95`?, `capFps`? | Liveness + sender health |
+| `ping` | pv 1 | `drops`?, `encDrops`?, `netDrops`?, `pending`?, `inp50`?, `inp95`?, `capFps`?, `diag`?, `adaptive`? | Liveness + sender health; `adaptive` announces section 6.20 |
 | `cursor` | pv 1 | `x`?, `y`?, `v` | Cursor position/visibility |
 | `cursorImg` | pv 1 | `nw`, `nh`, `ax`, `ay`, `png` | Cursor sprite |
 | `welcome` | pv 2 | `pv`, `min` | Sender's side of the version handshake |
@@ -914,7 +931,7 @@ section 4.
 | `videoState` | pv 9 | `enabled` (bool), `width`, `height` | Mac-authoritative video state and retained mapping geometry |
 | `audioState` | pv 12 | `enabled` (bool) | Mac-authoritative confirmed system-audio production state |
 | `mirrorDisplayState` | pv 13 | `selectedUUID`?, `displays` (array) | Mac-authoritative confirmed Mirror capture-source selection + display inventory |
-| `extendShapeState` | pv 14 | `shape`, `useFullDisplay` (bool) | Mac-authoritative confirmed active Extend shape (section 6.7) |
+| `extendShapeState` | pv 14 | `shape`, `useFullDisplay` (bool), `desktopSize` (always sent by a Mac that supports it) | Mac-authoritative confirmed active Extend shape (section 6.7) |
 | `smartTouchProbeResult` | pv 20 | `id` (int), `scrollable` (bool), `windowDrag` (bool, optional) | Reply to `smartTouchProbe` |
 | `maxFPSState` | pv 15 | `enabled` (bool), `maxFPS`, `availableTiers` (array), `encoderSafeFPS`, `requestedFPS`, `effectiveFPS`, `reason` | Mac-authoritative confirmed max-FPS enforcement + diagnostic ceilings (section 6.8) |
 | `mirrorUnavailable` | pv 17 | `reason` (currently always `noUsablePhysicalDisplay`) | Mirror has no usable physical display (headless Mac) — offer the receiver a chance to switch to Extend |
@@ -931,12 +948,85 @@ of the reply. See section 8.1.
 the receiver's performance overlay: `encDrops`/`netDrops` (frames dropped
 at the encoder / network stage), `drops` (legacy combined counter, superseded
 by `encDrops`), `pending` (in-flight sends), `inp50`/`inp95` (input latency
-percentiles, ms), `capFps` (capture rate). All fields optional,
-informational only. Note the asymmetry: the receiver's `ping` solicits a
-`pong`; the sender's does not.
+percentiles, ms), `capFps` (capture rate), and `diag` while streaming
+diagnostics are on (section 6.2.1). All fields optional, informational
+only. Note the asymmetry: the receiver's `ping` solicits a `pong`; the
+sender's does not.
+
+#### 6.2.1 Streaming diagnostics summary (`diag`)
+
+Optional and additive: no `pv` bump, no welcome feature. An end with
+streaming diagnostics switched on (docs/performance/diagnostics.md) adds a
+`diag` object to messages it already sends: the sender to its `ping`
+(every ~2 s), the receiver to its `stats` (every ~5 s, ~2 s under adaptive streaming). A peer that does not
+know it ignores it; absence means "no diagnostics" and changes nothing. It
+never affects trust, input, capture, encoding or presentation; it only feeds
+the other end's diagnostics view and its bottleneck classifier.
+
+`diag` is `{"v":1, ...}` with numbers only (rounded to 0.1), all optional,
+describing the sending end's last completed 5 s window (until the first
+window completes, the window so far: then `wseq` is absent). Unknown `v` or
+keys are ignored; values are clamped to 0…1,000,000 and anything that is not
+a number is dropped.
+
+- Both ends: `wseq` (the window's number, 1, 2, … per recorder, never
+  reused below the 1,000,000 value ceiling: a recorder that runs past it,
+  about 58 days of 5 s windows, sends 1,000,000 for every later window, as it
+  does in `wps`; absent while the window is partial). The receiver sends its
+  `stats` every ~5 s, or every ~2 s while the Mac announces adaptive mode
+  (6.20). At ~2 s the same window is usually reported two or three times
+  (count it once); at ~5 s about once, and because the two cadences drift
+  a window is sometimes never reported.
+- In the sender's `ping`: `tgt` (target FPS), `capU` (complete capture
+  frames/s; absent without display capture, e.g. Window view), `idle` (share
+  of capture callbacks reporting idle), `hz` (source refresh, when known),
+  `sub` (encoder submissions/s), `enc95` (encode ms), `snd95` (send
+  completion ms), `busy` (encoder-busy share of admitted frames), `bp`
+  (send-backpressure share), `cmp95` (Window view compose ms), `cmpFps`
+  (composites/s).
+- In the receiver's `stats`: `wid` (a random number per receiver session:
+  with `wseq` it names one window), `wps` (the sender `wseq` the receiver had
+  last received when this window began; absent if none had arrived: a
+  sender `wseq` the sender completed at or after some moment proves, by
+  causality alone, that the receiver window began after that moment),
+  `arrFps`, `arr50`/`arr95` (frame arrival interval ms), `gap250` (arrival
+  gaps over 250 ms), `enqFps` (frames enqueued for presentation/s), `qAge95`
+  (presenter queue age ms), `dec95`/`decN` (decode ms and samples, Metal path
+  only), `rtt` (control round trip p50, ms) and `jit` (its jitter, ms: a
+  session value, not a window value, sent only after 8 RTT samples); and,
+  only while the receiver reads or searches for the Performance Lab
+  fixture's frame-ID strip (docs/performance/performance-lab.md): `fidU`
+  (source-unique fixture frames/s), `fidDup`, `fidSkip` (duplicate and
+  provably missing IDs; these three only in a window where a strip was read),
+  `fidBad` (unreadable strips), `fidUnx` (frames not examined while the
+  reader searched for a lost strip) and `fid95` (interval between unique
+  fixture frames, p95 ms).
+
+Removed (nothing read them): `dup`, `enc50`, `age95` (sender) and `qMax`,
+`fidN` (receiver). A peer that still sends them is ignored as before; an
+older peer that sends no `wseq`/`wid`/`wps` is still understood (its
+summaries just cannot be counted once per window or tied to a moment).
+
+The frame header fields `cap`/`snd` are unchanged.
 
 **`cursor`**: `v` is 1 (visible) or 0 (hidden). When visible, `x`, `y`
 give the normalized position (section 7); when hidden they MAY be absent.
+In Mirror and Extend the official sender's hidden reports carry `x`, `y`
+while the Mac cursor is on another display: normalized to the receiver's
+display, so outside 0..1, with `"why":"display"`. They are at most 30 per
+second and only when the position changed. A receiver MAY use them to point
+at the cursor (an off-screen locator) and MUST NOT draw the cursor itself
+from a hidden report; receivers that ignore them behave as before. They
+also carry `rx`, `ry` (optional, four decimals, 0..1): where the
+receiver's own pointer input takes over on its display while the Mac
+cursor is elsewhere, normalized like `x`, `y`. A receiver MAY mark that
+point; it is never a cursor position, and `"why":"pane"` reports do not
+carry it. A visible report's `x`, `y` are always inside 0..1. In Window mode, while the
+Mac cursor is over no pane and the receiver is not driving the workspace
+pointer, hidden reports carry `x`, `y` in canvas coordinates extended from
+the active pane's mapping, with `"why":"pane"` and that pane's visible
+rectangle `px`, `py`, `pw`, `ph` (normalized to the canvas), at the same
+rate limit; a plain hidden report follows when this stops applying.
 The cursor rides the control path rather than being baked into the video
 so it moves at input rate, not at video latency; the official sender reads
 the Mac cursor every 8 ms and sends a position whenever its four-decimal
@@ -973,7 +1063,11 @@ reconnect, and SHOULD retire it on a local deadline rather than wait forever.
 
 **`mirrorUnavailable`** (Mac → receiver, pv 17): sent instead of immediately
 failing the session when `mode` is `mirror` and the Mac has no usable
-physical display (e.g. lid closed, no external monitor). This is purely
+physical display (e.g. lid closed, no external monitor, or displays still
+asleep after a wake). Before sending it the Mac asks macOS once to wake its
+displays (the public user-activity call Wake & Connect also uses) and waits
+up to 8s for a physical display to become stably usable; if one does, Mirror
+starts and no offer is sent. This is purely
 additive UX around a known limitation — it does not add a new mode-switch
 mechanism. A receiver that understands it MAY present an offer to switch to
 Extend; accepting sends the EXISTING `displayModeRequest` (`mode: extend`)
@@ -982,8 +1076,11 @@ The Mac holds the authenticated connection open for a bounded window
 (currently 30s) waiting for that request before failing Mirror with its
 normal error; a receiver that declines, disconnects, or simply never
 responds gets the exact same outcome a receiver that never saw the offer at
-all would. Receivers below pv 17 are never sent this message and see
-today's immediate Mirror failure.
+all would. If a physical display becomes stably usable during that window,
+the Mac starts Mirror by itself and sends `displayModeState`, so a receiver
+MAY let the user wait instead of choosing (the offer is then moot).
+Receivers below pv 17 are never sent this message and see today's immediate
+Mirror failure (after the same bounded wait for a display).
 
 **`videoRequest` / `videoState`** (pv 9) control video production without
 changing the logical session. When disabled, the sender stops capture,
@@ -994,6 +1091,14 @@ when no decoder format exists. A receiver MUST discard the previously
 presented frame when it receives `enabled: false`. Re-enabling starts a fresh
 encoder stream with SPS/PPS and an IDR. Receivers MUST NOT send `videoRequest`
 below pv 9; senders keep video enabled for older receivers.
+
+When the Mac advertises `preserveCaptureMode`, a mobile receiver may include
+`preserveCaptureMode: true` with `enabled: false`. The Mac keeps active
+capture assignments and any live Extend display identities while pausing
+video. A subsequent Video On resumes those assignments in the same sessions.
+A receiver can include `resumeWindow: true` with `enabled: true` when it knows
+the Mac supports Window mode. The Mac selects Window for that receiver before
+rebuilding its capture. Other receivers retain their assignments.
 
 **`audioRequest` / `audioState`** (pv 12) control Mac system-audio capture
 independently of video, per receiver — each receiver's own request, not a
@@ -1206,7 +1311,8 @@ physical panel aspect verbatim (`hello.pixelsWide/High` halved per axis).
 `pv` 14 lets either end choose a Mac-like shape instead, with the Mac
 remaining the authority that actually builds the virtual display.
 
-Both messages carry the same two fields:
+Both messages carry the same fields (the first two are required, the third
+is optional):
 
 * `shape` (string): one of `"automatic"`, `"16:10"`, `"16:9"`, `"3:2"`,
   `"4:3"`, `"5:4"`, `"21:9"`, `"32:9"`, `"1:1"`. Senders MUST ignore a
@@ -1215,6 +1321,17 @@ Both messages carry the same two fields:
   `true` resolves to the receiver's own physical panel aspect (the pre-`pv`-14
   behavior); `false` (the default) resolves to a fixed 16:10. Ignored for
   every explicit ratio.
+* `desktopSize` (string, optional): `"standard"`, `"larger"` or `"largest"`
+  — how large text appears on the Extend desktop. The Mac publishes a
+  smaller virtual desktop in points (factor 1.0 / 0.8 / 0.65 of the
+  standard size, each axis rounded down to even); the capture is still
+  2 x points, so macOS renders at 2x and only the pixel count drops. An
+  absent or unrecognized value means `"standard"`. A Mac that supports it
+  MUST include `desktopSize` in every `extendShapeState`; its presence is
+  how a receiver learns the Mac supports it (no `pv` bump, no `welcome`
+  feature), and a receiver MUST NOT offer a Desktop Size control until it has
+  seen one. A peer that does not know the field ignores it. A request that
+  omits `desktopSize` leaves the Mac's current Desktop Size unchanged.
 
 **`extendShapeRequest`** (receiver -> Mac) asks the Mac to change the active
 Extend shape. The Mac owns the transition exactly like
@@ -1227,7 +1344,10 @@ shape from stream dimensions. Receivers MUST NOT send this below `pv` 14.
 shape/Full-Display setting — after a Mac-originated change (e.g. its own
 Settings UI), after honoring a receiver request, and on every newly
 established session. A receiver MUST treat it as authoritative rather than
-assuming its own request was honored verbatim.
+assuming its own request was honored verbatim. In particular, if a Desktop
+Size change could not be applied and the Mac rolled back to the last usable
+mode, `extendShapeState` reports the `desktopSize` actually in effect so the
+receiver's picker snaps back.
 
 Changing the resolved aspect changes the virtual display's **point**
 dimensions only; the encoded stream is still separately subject to the
@@ -1449,14 +1569,28 @@ mode alike (admitted session, `hello.ws`, Window mode allowed on the Mac), so a
 receiver's switcher and search open over the desktop without changing the
 mode. One identity ledger serves every mode: a window keeps its `gen` when the
 receiver later switches to Window mode with it. `windowCatalog` also carries
-`displays` `[{id, name, w, h, main, virtual}]`. Stills are queued in the order
+`displays` `[{id, name, w, h, main, virtual}]`, plus optional, additive keys
+(older receivers ignore them) describing the Mac's arrangement: `x`, `y` (frame
+origin in global points, may be negative), `scale` (pixels per point; omitted
+when unknown), `hz` (refresh rate, only when > 0), `mirrorOf` (display id this
+one mirrors; omitted otherwise), `meow` (a MeowDisplay virtual display of any
+session) and `own` (a virtual display of this session; implies `meow`). `meow`
+and `own` come from the sender's display registry, never from names. Stills are queued in the order
 asked (the latest request first; nothing is dropped while a batch runs) and a
 fresh still is answered from the Mac's cache; a still that can't be taken now
 is answered with the last real one and `stale: true`, or `unavailable: true`
 with `reason` `offscreen` (minimized, hidden) or `failed`. `ids` may hold 48,
 `max` is 64–640, `icons` 48, and optional `displays` (display ids) are
 answered with `displayThumbnail {id, jpeg}` (MeowDisplay's own windows are
-never in a display still). Receivers bound stills at 256 KiB base64.
+never in a display still). Receivers bound ordinary stills at 256 KiB base64.
+A zoomed Overview may add `detail: {id, maxSide, region?}` with one real display
+ID and a requested longest side of 960, 1280, or 1600 pixels. Deep zoom may
+specify `region` as four ordered, integral edges from 0 to 64 of the display's
+width and height. The Mac captures that region first in the same rate-limited
+batch and echoes the requested side as `detail` and the edges as `detailRegion`
+in its `displayThumbnail`. Detailed stills are bounded at 700,000 base64
+characters and the sampled region's native pixel size. Older Macs ignore the
+extra request field and continue sending the ordinary still.
 `appCatalogRequest {rev?}` is answered with `appCatalog {rev, apps}` — every
 launchable app the Mac finds (Spotlight's index of the app folders, a folder
 scan when Spotlight is off), one per bundle id, Finder first, at most 900:
@@ -1478,6 +1612,89 @@ Launchpad), not on every catalog refresh. `windowAction` also takes
 The Mac brings a tile's minimized or hidden window back only when the tile
 first shows it that way; a window minimized later stays minimized until
 `activate`.
+
+**Display arrangement.** Optional and additive (no `pv` bump): offered only
+when the Mac's `welcome.features` lists `displayArrange` (sent with the other
+browsing features, so only while Window mode is allowed on the Mac). A receiver
+edits the catalog's `displays` and asks the Mac to move them; the Mac changes
+its arrangement only with public Quartz Display Services, never through System
+Settings.
+
+- Receiver → Mac: `displayArrangeRequest {req, origins, base}`. `origins`
+  `[{id, x, y}]` are the new frame origins (global points, whole numbers) of
+  the displays that move, with the main display at 0,0 (a receiver that moved
+  the main display translates everything so it stays there). `base`
+  `[{id, x, y, w, h}]` is every drawn display (mirror members folded into
+  their primary) of the catalog the receiver edited. At most 16 entries each.
+- Mac → receiver: `displayArrangeState {req, state, reason?, revertIn?}` with
+  `state` one of `awaitingMacConfirm`, `applied` (`revertIn`: seconds, 15),
+  `kept`, `reverted`, `denied` or `failed`.
+- Receiver → Mac: `displayArrangeKeep {req}` (keep the applied arrangement) or
+  `displayArrangeRevert {req}` (put the old one back now; before the Mac's
+  owner answered it withdraws the request: `denied` `requested`).
+
+The Mac acts on a request only from an admitted session with control (the
+input grant; otherwise `denied` `control`) and one at a time across all
+sessions (`denied` `busy`). `base` must match the Mac's current displays
+exactly (`denied` `stale`), and the result must be valid against them:
+whole-point origins within ±32768, no overlap, every display sharing an edge
+with the rest, a mirror member never moved apart from its primary, and another
+session's MeowDisplay screen never moved (`denied` with `invalidOrigin`,
+`overlap`, `disconnected`, `mirrorMember`, `notMovable`, `unknownDisplay`,
+`noMain`, `empty` or `malformed`). Then the Mac sends `awaitingMacConfirm` and
+asks its owner in a prompt on the Mac (which device asks, what moves; Rearrange
+/ Don't Allow, only real input on the Mac answers Rearrange). Don't Allow,
+closing it or 60 s without an answer is `denied` (`declined`, `timeout`).
+After Rearrange the Mac checks control and the displays again, applies the
+origins for this login session only and reads the arrangement back: anything
+macOS placed differently is undone and reported `failed` `notApplied`
+(`configurationError` when macOS refused). Otherwise it sends `applied` with
+`revertIn` 15. `displayArrangeKeep` within that time, with control, saves the
+same arrangement permanently (`kept`). Revert, the timer, Keep without control
+or after the displays changed, and the session ending all restore the previous
+origins (`reverted` with `requested`, `timeout`, `control` or
+`displaysChanged`; nothing is sent once the session is gone). A `reason` is at
+most 32 characters; receivers show unknown ones as a generic failure. After
+`kept` or `reverted` the receiver asks for `windowCatalog` again.
+
+Ask Every Time is the default on the Mac. A Mac owner can approve this
+operation in advance for one paired receiver's pinned public key. In that
+case a valid request can go directly to `applied`. The current input grant,
+paired key and display topology are rechecked before Apply and Keep. Withdrawing
+preapproval ends a pending arrangement from that approval.
+
+**Stage Peek with video off.** `welcome.workspaceFeatures` can include
+`trackpadStagePeek` and `trackpadPeekText`. The latter allows a receiver
+to require text-only catalog replies. Older peers keep reading `features`.
+Requests for a window catalog, app catalog, app icon, app launch or window activation
+carry a `trackpadStagePeek` UUID for that opening. A separate metadata-only
+browser accepts them while video is off and the currently admitted connection
+has control. Catalog replies echo the UUID. Text-only window records carry
+window ID, generation, bundle, app name, and title. The receiver may request
+installed app icons with a tagged `windowThumbnailRequest` whose window list
+is empty. The sender only reads its icon list on this path and replies with
+tagged `appIcon` messages. A receiver discards these replies from any other
+opening or after it loses control.
+
+**Trackpad tab in Window mode.** A receiver can add a local Trackpad tab when
+the Mac advertises `workspaceTrackpad` in `welcome.workspaceFeatures`. The
+tab never appears in the Mac’s workspace capture request. Its relative
+pointer and scroll messages use `trackpadPoints: true` and
+`workspaceTrackpad: true` to select desktop-relative input. The Mac rechecks
+the session input grant, active Window mode, and desktop permissions for
+these messages. The same marker permits the existing control-gated
+`trackpadLayoutWatch` to run while Window video stays on.
+
+**Extended display in Window mode.** `welcome.workspaceFeatures` can include
+`workspaceExtendedDisplay`. An admitted receiver with control can ask for
+`workspaceExtendedDisplayRequest {request, action, width?, height?, shape?,
+size?}` in video-enabled Window mode. `request` is a UUID. `create` supplies
+usable receiver dimensions in pixels, an Extend shape and a Desktop Size;
+`remove` releases the session's added display. The Mac replies with
+`workspaceExtendedDisplayState {request, status, display?, uuid?}` where `status`
+is `ready`, `removed` or `unavailable`. The ready display becomes an ordinary
+display-source tab after it appears in the catalog as a display owned by
+that session. The monitor is released when the Window session ends.
 
 **Tiles.** `workspaceRequest {tiles, focus?}` replaces this receiver's
 workspace. Each tile: `id` (1–32 ASCII letters, digits, `-`, `_`), `host`,
@@ -1531,6 +1748,38 @@ the owner answers on the Mac), `stillOpen`, `stale` (not that window any
 more), `control` (no input grant: View Only cannot close), `accessibility`
 (the Mac lacks the permission), `noButton` or `ambiguous` (more than one
 window matched; nothing was pressed). A fresh `windowCatalog` follows.
+
+**Display actions** (welcome feature `displayArrange`, the same entry as
+display arrangement editing; Window mode allowed, admitted sessions): `displayIdentify {}` shows a label (the
+display's position in the latest `windowCatalog` `displays`, main first,
+and its name) on each listed Mac screen for about 3 s; at most one every
+2 s; no control needed. `cursorToDisplay {id}` moves the Mac cursor to the
+centre of a display from the latest listing; it needs control (checked
+again right before the move), at most 4 per second; any other id, or a
+display that moved since the listing, is ignored. Neither has a reply; the
+cursor report shows the move. While a session is browsing, the Mac also
+sends a fresh `windowCatalog` when its displays change (attached, removed,
+rearranged or resized), so an overview never keeps an old arrangement.
+Physical display entries can include a stable `uuid` for saved display panes
+and tabs. A receiver resolves that UUID to the current listed display ID before
+sending `workspaceRequest`. The request still uses the current numeric `display`
+ID, and older senders and layouts can continue using the listed ID.
+
+**Overview cursor** (same entry, `displayArrange`; sessions that pass the same
+gates as `windowThumbnailRequest`: `hello.ws`, Window mode allowed, video on,
+admitted, content not hidden, not paused). Receiver → Mac:
+`overviewCursorWatch {on}` while the overview is open; the receiver sends
+`on: true` when it opens, again every 60 s, and `on: false` when it closes.
+While a watch is on the Mac sends `overviewCursor {x, y, d?}`: the Mac cursor
+in global points (the coordinate space of `windowCatalog` `displays`, y down),
+rounded to 0.1, and `d`, the id of the listed display it is on (left out when
+on none). At most 10 per second and only when `x`, `y` or `d` changed since the
+last one; the first one follows the watch at once. The watch ends on `on: false`,
+on disconnect, when the session is paused, Video Off, or not admitted, when the
+Mac's content is hidden (lock, Privacy Shield), and 120 s after the last
+`on: true`. A receiver ignores a message with a missing or non-finite `x` or
+`y`, and reads a missing or invalid `d` as "no display". Neither message
+has a reply and neither needs control.
 
 **Fill Window on Mac / Restore Previous Size on Mac** (welcome feature
 `windowFrame`, listed only while Window mode is allowed; Window mode only).
@@ -1651,6 +1900,28 @@ never missing. `lift` on a tiled pane, or from a receiver that hasn't sent
 `hello.ws` 2, is ignored. `workspaceState` echoes `lift: true` on a lifted
 float. A receiver never sends `lift` to a Mac without `floatLift`; there the
 Mac keeps drawing a moving float a moment behind the finger, as before.
+
+**Overview pane** (welcome feature `overviewPane`, additive, no `pv` bump). A
+tile sent with `"overview": true` and neither `window` nor `display` shows
+every Mac display (except MeowDisplay's own virtual displays and mirrors)
+where it sits in the Mac's arrangement, each from its own live display
+capture at the pixels it covers in the pane. At most one per layout (a second
+is `duplicateWindow`); with no listed display it is `unavailable`, as it is
+on a Mac without the feature (no `window`). Overview stays upright and uses
+the pane's `fit` and `zoom` fields. The entire arrangement is the source,
+with a zoom range of 0.7 to 8 and its centre normalized to the arrangement
+bounds. Manual pan can expose empty canvas. Pointer motion may move the
+live view to keep the cursor in view. `workspaceState` echoes `overview: true`,
+the applied camera as `zoom: [scale, cx, cy]`, and the accepted request's
+`view` epoch for newer senders. Input
+while the pane is focused: `pointer` `moveRelative` moves the real cursor by
+`dx`/`dy` canvas pixels divided by the camera's scale, across displays and
+kept on one (a gap lands on the nearest display); `down`/`up` click at the
+cursor; `scroll` scrolls at the cursor, 2 canvas pixels per point at every
+zoom; an absolute touch lands on the display under it. The captures leave the
+cursor out; the cursor placement maps the real cursor into the focused
+Overview pane, so the receiver draws it there once. A receiver never sends
+`overview` to a Mac without `overviewPane`.
 
 Saved layouts (`WorkspaceLayoutRecord`, shared with Android's vectors) stay
 `schema` 3 and byte-identical while a layout has no floats. A layout with
@@ -1930,7 +2201,9 @@ authenticated install id, or the Mac's) and that origin's own sequence number
 * `lc` is a Lamport counter and `vv` the causal context: the newest event the
   origin had seen from every other origin when it copied. `ch` hashes the
   content, so copying what is already the shared clipboard makes no event.
-  `at` is informational and never used for ordering.
+  `at` is informational and never used for ordering. `s`, `lc` and every `vv`
+  value are at most 2^53; an event with a larger one is dropped (the Apple
+  apps; the same bound applies to `seen` in `join`).
 * `items` are the copied items, each with up to 6 representations: `t` one of
   `text`, `url`, `html`, `rtf`, `png`, `jpeg` (unknown kinds are skipped),
   `n` its size, `h` the first 16 hex digits of its SHA-256, and either the
@@ -2167,9 +2440,14 @@ Mechanics at a glance (the policy behind them lives in COMPATIBILITY.md):
 | 22 (additive) | Window workspaces (section 6.10): `hello.ws`, `welcome.features: ["window"]`, catalog/thumbnail/workspace messages, `displayModeRequest`/`displayModeState` `window`; gated by capability, no bump |
 | 22 (additive) | Floating panes (section 6.10): `hello.ws` 2, `welcome.features: ["windowFloat"]`, `workspaceRequest`/`workspaceState` tile `layer: "float"` and `z`, saved-layout `schema` 4 `floats`; gated by capability, no bump, ws-1 receivers unchanged |
 | 22 (additive) | Lifted floats (section 6.10): `welcome.features: ["floatLift"]`, float tile `lift: true` (left out of the picture and input while the receiver draws it); gated by capability, no bump |
+| 22 (additive) | Overview pane (section 6.10): `welcome.features: ["overviewPane"]`, tile `overview: true` (every display in its arrangement, the Mac's camera in `zoom`); gated by capability, no bump |
 | 22 (additive) | Text caret (section 6.11): `welcome.features: ["textCaret"]`, `keyboardState`, `textCaret`; gated by capability, no bump |
 | 22 (additive) | Tailscale addresses (section 6.17): `welcome.features: ["remoteEndpoints"]`, `hello.remoteEndpoints`, `remoteEndpoints`; gated by capability, no bump |
 | 22 (additive) | Exact key modifiers: `welcome.features: ["exactKeyModifiers"]`, `keyboard` `exactModifiers` on `press`/`down`/`up`; gated by capability, no bump |
+| 23 | Trackpad `pointer` messages may carry `trackpadPoints: true` and `confined: true/false`. Relative motion then uses Quartz points. The sender honours confinement only with video on and a single display source, and applies its existing authorization to every event. Trackpad presses and scrolls follow the desktop cursor when confinement is off. Older peers retain the video-pixel path. |
+| 23 (additive) | `welcome.features: ["trackpadLayout"]` allows a receiver to send `trackpadLayoutWatch` with `on: true` while video is off, renewing the five-second subscription as needed, or `on: false` to stop. The Mac sends `trackpadLayoutState` on changes at up to 30 Hz with at most 16 active desktop display records excluding mirrored copies (`id`, `x`, `y`, `w`, `h`, optional `name`) and an optional measured `cursor` (`x`, `y`). The records can include an active Extend display that remains reachable by the pointer. Positions are global Quartz points. The Mac checks admission, control and desktop privacy before sending, and uses no video capture for this data. |
+| 23 (additive) | `welcome.features: ["scrollAtCursor"]` allows the receiver to send `scroll` with `scrollAtCursor: true`. Deltas are receiver points. The Mac scrolls at the actual cursor without moving it, including in Window mode. The normal input grant and privacy gates still apply. |
+| 23 (additive) | An absolute hardware pointer press in Window mode may include normalized workspace `x` and `y` with the existing `pointer` `down`. The Mac verifies the target and sends the press once. Relative Trackpad presses still follow the actual cursor. Older peers ignore the additional fields and use the preceding move. |
 
 ---
 
@@ -2275,6 +2553,11 @@ This file is versioned by git; the authoritative change log is
 | 2026-10-30 | Additive: Unified Clipboard (`clip`, `welcome.features` `"clipboard"`, section 6.15) |
 | 2026-11-06 | Additive, no `pv` change: `keyboard` `exactModifiers` on `press`/`down`/`up`, `welcome.features` `exactKeyModifiers` |
 | 2026-11-06 | Additive, no `pv` change: Fill Window on Mac / Restore Previous Size on Mac (section 6.10), `welcome.features` `windowFrame`, `windowFrame`, `windowFrameResult`, `workspaceState` tile `restore` |
+| 2026-11-15 | Additive, no `pv` change: hidden `cursor` reports may carry `x`, `y` outside 0..1 with `"why":"display"` and optional `rx`, `ry`; Window mode `"why":"pane"` with `px`, `py`, `pw`, `ph` (section 6.2, `cursor`) |
+| 2026-11-15 | Additive, no `pv` change: optional `desktopSize` (`"standard"` / `"larger"` / `"largest"`) on `extendShapeRequest` / `extendShapeState` (section 6.7); presence in the state means supported, older peers ignore it |
+| 2026-11-15 | Additive, no `pv` change: display arrangement editing (section 6.10), `welcome.features` `displayArrange`, `displayArrangeRequest`, `displayArrangeState`, `displayArrangeKeep`, `displayArrangeRevert` |
+| 2026-11-15 | Additive, no `pv` change: display actions under `welcome.features` `displayArrange`: `displayIdentify`, `cursorToDisplay`; `windowCatalog` resent on display changes while browsing (section 6.10) |
+| 2026-11-15 | Additive, no `pv` change: overview cursor under `welcome.features` `displayArrange`: `overviewCursorWatch`, `overviewCursor` (section 6.10) |
 ### 6.16 Lock This Mac (`lockMac` / `lockMacResult`)
 
 Offered when the Mac's `welcome.features` lists `lockMac`; works in every display mode.
@@ -2347,6 +2630,33 @@ Optional and additive: no `pv` bump. The Mac lists `"macLockState"` in `welcome.
   password. Receivers show an opaque locked screen, forget stills, window names and anything in
   progress (drags, Stage Peek, pickers), keep the layout, and ask for the window list again after
   the unlock.
+
+### 6.18.1 Display sleep (`macDisplaySleep`)
+
+Mac -> receiver: `{"type":"macDisplaySleep","asleep":Bool}`. Sent to the admitted receiver when
+the Mac's displays go to sleep or wake, and once on every admission, first or re-admission, as a
+snapshot of where they stand (a new session can start while they already sleep, and sleep usually
+drops the transport, so the connection that heard the change is gone). The snapshot reports and
+never wakes. Additive: a receiver that doesn't
+know it ignores it, and a receiver that never hears it assumes the displays are awake.
+
+A session can outlive display sleep: the transport stays up or reconnects in a dark wake, but
+there is nothing to capture. On `asleep: true` a receiver drops its last picture and shows that
+the Mac is asleep, with one explicit action that sends `promoteInteractiveWake` (the request Wake
+& Connect sends). The Mac never wakes itself for a connected viewer. On `asleep: false` capture
+resumes through the existing wake paths, and `macLockState` decides what may be shown.
+
+Only an explicit request wakes the Mac. The Mac decides this per admitted connection, from the
+`intent` of that connection's own `sessionInvite` (6.9, `manual` only for a Connect or Wake &
+Connect the user asked for, on the receiver or on the Mac), never from a label or from discovery
+metadata, and only once the connection is authenticated and admitted. A start that finds no
+display (Mirror or Window) wakes the displays once for a `manual` session. An `automatic` one
+(auto-connect, a redial, an unsolicited Mac-side dial, any re-admission after the first) never
+does: it stays admitted and authenticated, the Mac reports `asleep: true`, and the start keeps
+waiting while the displays sleep, so it neither fails nor offers Extend. It captures when macOS
+wakes by itself or when the user sends `promoteInteractiveWake`, which keeps working unchanged
+for either kind of session. A manual intent never carries over to a later connection or
+invitation. Authentication, pairing and input consent are not affected.
 
 ### 6.19 Lock screen control (`lockScreenRequest`, `macLockState.lockScreen`)
 
@@ -2451,6 +2761,41 @@ doesn't know `gone` ignores it.
   an undoable edit, and undo never brings a closed window back. A window that closed while
   disconnected isn't removed (it shows as unavailable, as before).
 
+#### 6.10 addendum: Auto-Pan (`workspaceRequest` `autoPan`, `pointer` `autoPan`, `workspaceState` `asked`)
+
+Additive: a Mac that doesn't know `autoPan` ignores it (on the request and on pointer moves); a
+receiver that doesn't know `asked` ignores it.
+
+- Receiver → Mac, in `workspaceRequest`: `"autoPan":{"panes":B,"overview":B,"floats":B}`, which
+  Window-mode views follow this receiver's relative pointer near their edges:
+  a `pointer` `moveRelative` with `trackpadPoints`, or with `"autoPan":true` (any relative move
+  this receiver makes in Window mode — Trackpad mode, Direct Touch's precision move — over a
+  window or Full Desktop pane or a float, whose moves go in canvas pixels without `trackpadPoints`).
+  Views that may follow:
+  window and Full Desktop panes, the Overview pane, floating panes. A missing key inside the
+  object is false. A request without `autoPan` (older receivers) keeps the earlier behaviour: the
+  Overview pane follows, nothing else does.
+- Following uses the Overview pane's rule (`EdgeAutoPan`): within 12% of the pane's shorter side
+  of its edge, the view moves just enough to keep the pointer there, never past the picture's
+  edges, never zooming; a view panned past an edge by hand stays unless following brings it back.
+  The pointer then moves over the pane's whole picture, not only what shows. Absolute input
+  (touches, a pointer over the picture) and relative moves with neither `trackpadPoints` nor
+  `autoPan` (older receivers) never move a window or display pane's view on the Mac. The pointer
+  `autoPan` flag alone moves nothing: which views follow is the request's.
+- Absolute input needs nothing new on the wire. A receiver may scroll a zoomed or filled pane while
+  a finger or mouse pointer is held at its edge (`EdgeAutoScroll`): it changes the pane's `zoom`
+  centre through ordinary `workspaceRequest`s, exactly as a two-finger pan does, and moves the
+  pointer back under the finger with ordinary absolute `pointer` moves. (Receivers since 2.2,
+  2026-11: Round 9; before that only Trackpad mode's moves carried `autoPan`.)
+- Mac → receiver, in `workspaceState`, for a window or display pane (or float) whose view
+  followed and a frame drawing it went out: `zoom` is that drawn view, `"asked":[scale,cx,cy]` the
+  requested zoom it moved from and `view` the request's view epoch it answers (until such a frame,
+  the state reports the asked view with no `asked`). The Mac keeps the followed view while the
+  receiver keeps asking for that zoom, rotation and fit for the same pane (a move or resize keeps
+  it); any other request, or a new pane generation, drops it. The receiver starts its next pinch or
+  pan, and draws a float it holds, from `zoom` while `view` is the epoch it last sent for that pane
+  and `asked`, `rotation` and `fit` match what it asks for.
+
 #### 6.10 addendum: Add to Current Stage (`windowAction` `addToStage`)
 
 `{"type":"windowAction","action":"addToStage","window":ID,"gen":G}` (needs control, Window mode):
@@ -2488,3 +2833,116 @@ Detection (macOS 27, no public API says so): a window owned by WindowManager or 
 a whole display (CGWindowList) gates an Accessibility check for WindowManager's `mc.display`
 group or the Dock's `mc` group. Polled twice a second only while a Window-mode session is live.
 Older Macs never send the field; older receivers ignore it and see paused panes as before.
+
+### 6.20 Adaptive Automatic and "Use less data" (#123)
+
+Optional and additive: no `pv` bump, no welcome feature, no new message type. Every key below
+rides on a message that already exists. A peer that does not know a key ignores it; absence means
+today's behaviour. Garbage or out-of-range values read as absent: every number is range-checked as
+a double before the Mac converts it, so `1e300`, `-1e300`, NaN, infinities, a string, a bool or an
+object in a number's place is simply absent, never a crash. The hello's existing `scale` is used for
+the readability floor only inside 0.5…8. Numbers are JSON numbers; a JSON bool is never accepted
+where a number is expected (and the reverse). Thresholds and the real-world
+effect are untuned and PENDING HARDWARE (docs/performance/adaptive-streaming.md).
+
+**Receiver `hello`** (re-sent when a value the Mac uses changes: `effHz`, `adaptiveTelemetry`, the
+`cost` class or confidence, `saveData` or `saveDataAnswer`. A change of the `iface` kind alone does
+not re-send. The official receivers check on their ~2 s ping tick and re-send at most once per 5 s
+since the last hello, carrying the latest values, so a flapping value cannot cause a hello storm.
+A hello sent for another reason carries the current values and resets that interval):
+
+- `effHz` (int 1…240): the screen's current effective refresh. iOS: the screen's
+  `maximumFramesPerSecond`, at most 60 while Low Power Mode is on. Mac Receiver: the main
+  `NSScreen.maximumFramesPerSecond`. Absent: the Mac negotiates FPS exactly as before
+  (`maxFPS` only).
+- `adaptiveTelemetry` (int, `1`; a later version up to 10000 also counts): the receiver adds the telemetry keys below to `stats` while the
+  Mac announces adaptive mode. Only honoured together with a valid `effHz`; the official receivers
+  always send both or neither. Absent: the Mac keeps its fixed Automatic policy for this receiver.
+- `cost` (object): a cost hint for the receiver's own media connection path,
+  `{"cost":C,"conf":F,"iface":I}`. C is `unmetered`, `expensive`, `constrained` (Low Data Mode) or
+  `unknown`; F is `low`, `medium` or `high` (high = the connection's own path); I is `wifi`,
+  `wired`, `cellular`, `tunnel` or `unknown`. A tunnel (Tailscale) is never reported as cellular;
+  through a tunnel "not expensive" is `unknown`. Class and flags only: never an SSID, address,
+  interface name or carrier. Missing or invalid `cost`/`conf`: the hint is ignored; an invalid
+  `iface` reads as `unknown`.
+- `saveData` (`"off"`, `"on"` or `"auto"`): the receiver's "Use less data" setting. iOS and the Mac
+  Receiver send it (Automatic until the user picks another value). Absent (a build that predates the
+  setting, Android) = today's behaviour (never data-saving).
+- `saveDataAnswer` (`"saveData"` or `"keepQuality"`): the remembered answer to the one-time
+  suggestion, or the explicit full-quality choice in Settings. Absent: not answered. Only iOS sends
+  it: the Mac Receiver has no mobile-data suggestion, so in Automatic it saves data only on clear Low
+  Data Mode (at either end).
+
+**Mac `ping`**: `"adaptive":1` while the Mac runs the adaptive controller for this session (the
+Mac's Adaptive Automatic (Beta) switch is on and its Streaming Mode is Automatic). Any other value
+or absence means not announced. A receiver that sees it sends `stats` every ~2 s instead of every
+~5 s and adds the keys below; a ping without it, or no ping for 6 s, returns to the old cadence and
+the old `stats` content.
+
+**Receiver `stats`** while announced (window = the time since the previous `stats`):
+
+| Key | Meaning |
+| --- | --- |
+| `win` | window length in seconds (0.5…30); required for the others to be read |
+| `deliveredFps` | frames that reached the presentation hand-off, per second |
+| `decodedFps`, `enqFps` | decoded / enqueued frames per second (defined; the official receivers do not send them yet) |
+| `dec95` | decode time p95 in ms (Metal path only) |
+| `presAge`, `late` | presenter queue age (ms) and late drops (defined; not sent yet) |
+| `jit` | mean change between consecutive control round trips in the window, ms (`rtt` is the existing key) |
+
+`rtt` keeps its meaning and its whole-millisecond rounding: the last control round trip, so 0 means
+under 0.5 ms (Thunderbolt, the same Mac) or no `pong` yet. The Mac's controller treats one 0 as
+unknown and three 0 samples in a row as a 0 ms baseline, so a sub-millisecond link can still show
+network headroom.
+| `thermal` | 0 nominal, 1 fair, 2 serious, 3 critical |
+| `lowPower` | bool, Low Power Mode |
+
+**What the Mac does with them.** Custom mode: exactly today's behaviour. With the Beta switch off,
+old receivers (no keys) get exactly today's behaviour. With the Beta switch on, a receiver that
+sends `effHz` + `adaptiveTelemetry` gets a per-receiver controller: FPS changes take the live
+capture update (which also recreates the encoder at the new rate), bitrate changes recreate the
+encoder session (with a keyframe), and raster changes restart that receiver's capture. Rate limits,
+per receiver and whatever caused the change (the controller, a data-policy change, a thermal or
+policy clamp, a reset on reconnect, or a receiver switching between sending the telemetry keys and
+not): at most one raster raise per 20 s after the previous adaptive capture restart (counted from
+when that restart really ran), and at most one bitrate change per 4 s. The controller's own lower
+raster (a severe step down or a failed probe's revert) is not held. A change inside its limit waits
+and the latest wanted point applies when the limit has passed; the parts of a change that are not
+limited (FPS, and bitrate outside its own limit) apply at once. After 30 s without receiver `stats`
+telemetry, the receiver gets today's fixed point again, through the same limits, until telemetry
+resumes. A raster step whose captured size equals the current one
+(the receiver's decode ceiling, `maxEncodeWide/High`) is not a restart. The bitrate never goes above
+the Best target (18 Mbps). **Source cap (switch on only):** the Mac never captures above the
+source's own refresh in Mirror (the mirrored display's refresh) and Extend (the virtual display's),
+for every receiver, old receivers without the keys included (they otherwise keep today's fixed
+point). A reading below 24 Hz counts as unknown (no cap). Window view has no source cap.
+
+**Leaving data saving (Automatic only, per receiver).** A data-policy change toward saving (from
+`saveData`, `cost`, `saveDataAnswer` or the Mac's own Low Data Mode, described next) applies at once.
+A change back to full quality applies only once saving has been in effect for 20 s, and then as one
+step: if it restarts capture, it also waits for the 20 s restart limit (at most one more 20 s), so
+its FPS and bitrate normally do not return ahead of its raster (after 40 s the return no longer
+waits, and a raster still inside the restart limit follows later). Until then the Mac keeps saving and keeps the
+latest request; a request to save again cancels it, and the last request always wins. Saving set
+before the first capture starts is left at once. A receiver that flips the preference or its cost
+hint on every hello therefore costs at most one capture restart and about three capture or encoder
+updates in all per 20 s, not one update per hello. With the Adaptive Automatic switch on and a
+receiver that sends telemetry, turning saving on can lower a raster the controller raised a moment
+before, so there the bound is two capture restarts per 20 s. Old receivers (no `saveData`) and Custom are not
+affected.
+
+"Use less data" works with the switch off too: in Automatic, the Mac uses a conservative point
+(Balanced raster and bitrate, at most 60 FPS) for that receiver when `saveData` is `on`, or `auto`
+with clear Low Data Mode evidence, or `auto` with clear metered evidence and
+`saveDataAnswer:"saveData"`. Evidence from both ends counts, with one limit on the Mac's side: Low
+Data Mode set on the Mac (its media connection's `isConstrained`) counts like the receiver's own;
+a metered Mac path (`isExpensive`) alone never changes quality. The Mac reads its own path before
+the first capture is configured whenever the path is already known. `saveData:"off"` is full
+quality always, Low Data Mode included (a deliberate, reversible override). `keepQuality` (the "No"
+answer, or Full Quality under On Mobile Data) only means "don't save on mobile data": with
+`saveData:"auto"`, Low Data Mode at either end still saves. A capture restart caused by a data-policy
+change (not by the controller) happens at most once per 20 s per receiver; a raster that changes
+again inside that time waits, and the latest one applies when the 20 s have passed, so a flapping
+path or hint cannot restart capture repeatedly. A change that needs no restart (FPS, bitrate)
+applies at once. Saving data never stops or refuses a stream. Android sends none of these keys yet
+(parity gap).

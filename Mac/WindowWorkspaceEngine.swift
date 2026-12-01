@@ -15,6 +15,41 @@ import UniformTypeIdentifiers
 
 // MARK: - One window's stream
 
+/// A pane stream's capture size and rate (#256).
+struct TileCaptureSettings: Equatable, Sendable {
+    var width: Int
+    var height: Int
+    var fps: Int
+
+    init(size: CGSize, fps: Int) {
+        width = Int(size.width)
+        height = Int(size.height)
+        self.fps = max(fps, 1)
+    }
+}
+
+/// How one `WindowTileCapture.applyRequested()` ended (#256).
+enum TileRetuneOutcome: Equatable, Sendable {
+    /// The stream now has the latest request.
+    case applied
+    /// It already had it.
+    case unchanged
+    /// A change already running for this stream takes the request up.
+    case coalesced
+    /// ScreenCaptureKit refused the latest change (its error code). The stream keeps what it had.
+    case failed(Int)
+    /// The stream stopped. Nothing was applied to it after that.
+    case stopped
+}
+
+/// One `WindowTileCapture.applyRequested()`: how it ended, and how many changes it recorded as
+/// applied on the way. A call that takes up coalesced requests can apply more than one, and one
+/// can be applied before a later one fails (#256).
+struct TileRetuneResult: Equatable, Sendable {
+    var outcome: TileRetuneOutcome
+    var accepted = 0
+}
+
 final class WindowTileCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     /// One captured frame: the pixels, where the source's content sits in them (ScreenCaptureKit
     /// pads to the configured size, e.g. 1200x656 content in a 1200x800 buffer, measured), and
@@ -46,17 +81,29 @@ final class WindowTileCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     /// Set by `stop()`, never cleared: a capture stopped while it was still starting must
     /// not come up afterwards with nobody holding its stream.
     private var stopRequested = false
-    private var config = SCStreamConfiguration()
+    /// Under `lock`. What the engine last asked this stream for, in the order it decided (#256).
+    private var requested: TileCaptureSettings?
+    /// Under `lock`. What the live stream really has: set at start and by each change
+    /// ScreenCaptureKit accepted for this stream, never by a refused or stale one.
+    private var applied: TileCaptureSettings?
+    /// Under `lock`. One configuration change at a time per stream; requests made meanwhile
+    /// are taken up by the change already running, latest first.
+    private var applying = false
     private let outputQueue = DispatchQueue(label: "meow.workspace.tile", qos: .userInteractive)
     var onFrame: (@Sendable () -> Void)?
     var onStop: (@Sendable (Int) -> Void)?
     /// A status other than `.complete` changed (suspended, idle, blank...).
     var onStatus: (@Sendable (SCFrameStatus) -> Void)?
+    /// Applies a configuration to the live stream: ScreenCaptureKit's `updateConfiguration`.
+    /// Tests pass their own, so no capture runs there.
+    private let reconfigure: @Sendable (SCStream, SCStreamConfiguration) async throws -> Void
 
-    init(tileID: String, windowID: UInt32, assignmentGeneration: UInt64) {
+    init(tileID: String, windowID: UInt32, assignmentGeneration: UInt64,
+         reconfigure: @escaping @Sendable (SCStream, SCStreamConfiguration) async throws -> Void = { try await $0.updateConfiguration($1) }) {
         self.tileID = tileID
         self.windowID = windowID
         self.assignmentGeneration = assignmentGeneration
+        self.reconfigure = reconfigure
         // The first-frame wait counts from now: a Full Desktop pane asks macOS for its content
         // before its stream exists, and with no start time the watch called it stalled at once.
         health = Health(startedAt: ProcessInfo.processInfo.systemUptime)
@@ -76,20 +123,30 @@ final class WindowTileCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unch
                         size: size, fps: fps)
     }
 
-    private func start(filter: SCContentFilter, size: CGSize, fps: Int) async throws {
-        config.width = Int(size.width)
-        config.height = Int(size.height)
-        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(max(fps, 1)))
+    /// The stream's whole configuration for `settings`. Every change sends all of it, so a
+    /// live change never resets the rest (#172).
+    static func configuration(_ settings: TileCaptureSettings) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.width = settings.width
+        config.height = settings.height
+        config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(settings.fps))
         config.showsCursor = false   // the receiver draws one workspace pointer
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.queueDepth = 3
         config.capturesAudio = false
         if #available(macOS 14.2, *) { config.ignoreShadowsSingleWindow = true }
-        let s = SCStream(filter: filter, configuration: config, delegate: self)
+        return config
+    }
+
+    private func start(filter: SCContentFilter, size: CGSize, fps: Int) async throws {
+        let settings = TileCaptureSettings(size: size, fps: fps)
+        let s = SCStream(filter: filter, configuration: Self.configuration(settings), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
         let installed = lock.withLock { () -> Bool in
             guard !stopRequested else { return false }
             stream = s
+            requested = settings
+            applied = settings
             health = Health(startedAt: ProcessInfo.processInfo.systemUptime)
             return true
         }
@@ -103,21 +160,80 @@ final class WindowTileCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         }
     }
 
-    /// Re-size or re-rate without restarting: the last frame stays.
-    /// Returns true when the stream was reconfigured.
-    @discardableResult
-    func update(size: CGSize, fps: Int) async -> Bool {
-        guard let s = lock.withLock({ stream }) else { return false }
-        let newInterval = CMTime(value: 1, timescale: Int32(max(fps, 1)))
-        guard Int(size.width) != config.width || Int(size.height) != config.height || newInterval != config.minimumFrameInterval else { return false }
-        config.width = Int(size.width)
-        config.height = Int(size.height)
-        config.minimumFrameInterval = newInterval
-        try? await s.updateConfiguration(config)
-        return true
+    /// Re-size or re-rate without restarting (the last frame stays), step one: records what the
+    /// tile wants now. Call it where the engine decides (its queue), so a later decision always
+    /// wins whatever order the tasks applying them run in. Returns true when the live stream
+    /// doesn't have these settings yet, so `applyRequested()` should run.
+    func request(size: CGSize, fps: Int) -> Bool {
+        let wanted = TileCaptureSettings(size: size, fps: fps)
+        return lock.withLock {
+            guard stream != nil, !stopRequested else { return false }
+            requested = wanted
+            return wanted != applied
+        }
     }
 
-    var configuredSize: CGSize { CGSize(width: config.width, height: config.height) }
+    /// Step two: brings the live stream to the latest requested settings, one change at a time.
+    /// A change that fails is not recorded as applied, so the next request for the same settings
+    /// tries again; nothing retries on its own. A stream stopped meanwhile is left alone.
+    func applyRequested() async -> TileRetuneResult {
+        var outcome = TileRetuneOutcome.unchanged
+        var accepted = 0
+        var claimed = false
+        while true {
+            let next = lock.withLock { () -> (SCStream, TileCaptureSettings)? in
+                guard !stopRequested, let stream else {
+                    if claimed { applying = false }
+                    outcome = .stopped
+                    return nil
+                }
+                if !claimed {
+                    // A change is already running: it takes this request up when it finishes.
+                    guard !applying else { outcome = .coalesced; return nil }
+                    applying = true
+                    claimed = true
+                }
+                guard let wanted = requested, wanted != applied else { applying = false; return nil }
+                return (stream, wanted)
+            }
+            guard let next else { return TileRetuneResult(outcome: outcome, accepted: accepted) }
+            let (s, wanted) = next
+            do {
+                try await reconfigure(s, Self.configuration(wanted))
+                let recorded = lock.withLock { () -> Bool in
+                    // Only this stream, still running, has it now.
+                    guard !stopRequested, stream === s else { return false }
+                    applied = wanted
+                    return true
+                }
+                if recorded { accepted += 1 }
+                outcome = .applied
+            } catch {
+                let code = (error as NSError).code
+                let retry = lock.withLock { () -> Bool in
+                    // A newer request came in while this one failed: try that one. Each try
+                    // answers a new request, so this can't spin.
+                    if !stopRequested, stream === s, let latest = requested, latest != wanted { return true }
+                    applying = false
+                    return false
+                }
+                if !retry {
+                    let stopped = lock.withLock { stopRequested || stream !== s }
+                    return TileRetuneResult(outcome: stopped ? .stopped : .failed(code), accepted: accepted)
+                }
+                outcome = .failed(code)
+            }
+        }
+    }
+
+    /// What the live stream has (nil before it started and after it stopped).
+    var appliedSettings: TileCaptureSettings? { lock.withLock { stream == nil ? nil : applied } }
+
+    /// Tests: a stream that was never started stands in for a live one, at `size` and `fps`.
+    func installStreamForTesting(_ s: SCStream, size: CGSize, fps: Int) {
+        let settings = TileCaptureSettings(size: size, fps: fps)
+        lock.withLock { stream = s; requested = settings; applied = settings }
+    }
 
     func stop() async {
         let s = lock.withLock { () -> SCStream? in
@@ -212,6 +328,15 @@ final class WorkspaceCompositor {
         var overlay: Overlay? = nil
         /// Where the source's content sits in `frame`, in pixels (top-left). Nil: all of it.
         var content: CGRect? = nil
+        /// An Overview pane: each display drawn into its own rectangle (canvas pixels, top-left),
+        /// clipped to the pane, over the canvas background. Nil for every other pane.
+        var parts: [Part]? = nil
+    }
+
+    struct Part {
+        var rect: WorkspaceRect
+        var frame: CVPixelBuffer?
+        var content: CGRect? = nil
     }
 
     struct Overlay {
@@ -281,6 +406,22 @@ final class WorkspaceCompositor {
         for item in items {
             let px = item.rect.pixelAligned(in: WorkspaceSize(width: size.width, height: size.height))
             let tileCI = CGRect(x: px.x, y: size.height - px.maxY, width: px.width, height: px.height)
+            if let parts = item.parts {
+                var tile = background.cropped(to: tileCI)
+                for part in parts {
+                    let r = part.rect
+                    let clip = CGRect(x: r.x, y: size.height - r.maxY, width: r.width, height: r.height).intersection(tileCI)
+                    guard !clip.isNull, clip.width > 0, clip.height > 0 else { continue }
+                    guard let frame = part.frame else { tile = placeholder.cropped(to: clip).composited(over: tile); continue }
+                    // The display's whole content (a unit square) onto its rectangle in the pane.
+                    tile = place(frame, content: part.content, covering: CGRect(x: 0, y: 0, width: 1, height: 1), clip: clip) {
+                        WorkspacePoint(x: r.x + $0.x * r.width, y: r.y + $0.y * r.height)
+                    }.composited(over: tile)
+                }
+                if item.dimmed { tile = dim.cropped(to: tileCI).composited(over: tile) }
+                image = tile.composited(over: image)
+                continue
+            }
             guard let frame = item.frame, let t = item.transform else {
                 image = placeholder.cropped(to: tileCI).composited(over: image)
                 continue
@@ -410,6 +551,53 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     private var catalog: [UInt32: WindowCatalogEntry] = [:]
     private var assignments: [WorkspaceTileAssignment] = []
     private var captures: [String: WindowTileCapture] = [:]
+    /// The Overview pane's captures, by tile then display (one per display; each counts against
+    /// `globalCaptureLimit`), and when a display's capture may start again after it stopped.
+    private var overviewCaptures: [String: [UInt32: WindowTileCapture]] = [:]
+    private var overviewRetry: [UInt32: (attempts: Int, notBefore: TimeInterval)] = [:]
+    /// Under `inputLock`: live Overview displays, the camera and the last position of the Mac cursor.
+    private var overviewDisplays: [OverviewPaneLayout.Display] = []
+    private struct OverviewCamera {
+        let generation: UInt64
+        let viewEpoch: Int
+        let requested: WorkspacePaneZoom
+        var applied: WorkspacePaneZoom
+    }
+    private var overviewCamera: OverviewCamera?
+    private var overviewStatePending = false   // queue
+    /// Under `inputLock`: window and Full Desktop panes (floats too) whose view followed the
+    /// pointer (Auto-Pan), kept while the receiver asks for the view they moved from: the same
+    /// pane, zoom, turn and fit. A pane move or resize keeps it.
+    private struct PaneCamera {
+        let generation: UInt64
+        let requested: WorkspacePaneZoom
+        let rotation: WorkspaceRotation
+        let fit: WorkspaceFit
+        var applied: WorkspacePaneZoom
+    }
+    private var paneCameras: [String: PaneCamera] = [:]
+    /// `queue`: a followed view waits to be drawn; the state that tells the receiver goes out
+    /// right after the frame that shows it (`composeTick`), at most every `paneStateInterval`.
+    private var paneStateAfterFrame = false
+    private var lastPaneStateAt: TimeInterval = 0
+    /// `queue`: per followed pane, the view the last composed frame drew and the view asked for
+    /// then. State echoes this, never a camera not yet drawn, so a receiver gesture starts from
+    /// a picture it has.
+    private var drawnPaneViews: [String: DrawnPaneView] = [:]
+    private struct DrawnPaneView: Equatable {
+        let generation: UInt64
+        let viewEpoch: Int
+        let requested: WorkspacePaneZoom
+        let zoom: WorkspacePaneZoom
+    }
+    /// What a frame composed now draws for `a`'s followed view (nil: it shows the asked view).
+    private static func drawnView(_ a: WorkspaceTileAssignment) -> DrawnPaneView? {
+        a.requestedZoom.map { DrawnPaneView(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch, requested: $0, zoom: a.zoom) }
+    }
+    private static let paneStateInterval: TimeInterval = 0.03
+    /// Under `inputLock`: a `paneCamerasMoved` is already queued.
+    private var paneCameraPending = false
+    private var overviewCursor: (point: WorkspacePoint, at: TimeInterval)?
     /// A sheet open on a tile's window ("Save changes?"), captured beside it and drawn over it.
     private var sheetCaptures: [String: WindowTileCapture] = [:]
     private var sheetFrames: [UInt32: CGRect] = [:]
@@ -485,9 +673,13 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     /// The receiver speaks floating panes (`hello.ws` >= 2) and this Mac offers them: a tile
     /// with `layer: "float"` may overlap. Fixed for the session.
     let allowFloats: Bool
+    /// The session's streaming diagnostics (#123); measurement only.
+    private let diagnostics: StreamDiagnosticsRecorder?
 
     init(hostID: String, canvas: CGSize, fps: Int, browser: WindowBrowserService, allowFloats: Bool = false,
-         stageManager: any StageManagerCoordinating = StageManagerController.shared) {
+         stageManager: any StageManagerCoordinating = StageManagerController.shared,
+         diagnostics: StreamDiagnosticsRecorder? = nil) {
+        self.diagnostics = diagnostics
         self.hostID = hostID
         self.browser = browser
         self.stageManager = stageManager
@@ -557,9 +749,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             liveLock.withLock { liveWhole = [:] }
             composeTimer?.cancel(); composeTimer = nil
             refreshTimer?.cancel(); refreshTimer = nil
-            let all = Array(captures.values) + Array(sheetCaptures.values)
+            let all = Array(captures.values) + Array(sheetCaptures.values) + overviewCaptures.values.flatMap(\.values)
             captures.removeAll()
             sheetCaptures.removeAll()
+            overviewCaptures.removeAll()
             Self.releaseBudget(all.count)
             Task {
                 for c in all { await c.stop() }
@@ -579,9 +772,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 running = false
                 composeTimer?.cancel(); composeTimer = nil
                 refreshTimer?.cancel(); refreshTimer = nil
-                let all = Array(captures.values) + Array(sheetCaptures.values)
+                let all = Array(captures.values) + Array(sheetCaptures.values) + overviewCaptures.values.flatMap(\.values)
                 captures.removeAll()
                 sheetCaptures.removeAll()
+                overviewCaptures.removeAll()
                 Self.releaseBudget(all.count)
                 for id in assignments.map(\.tileID) where tileState[id] == "live" { tileState[id] = "waiting" }
                 Task { for c in all { await c.stop() } }
@@ -629,6 +823,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         // Static windows produce no frames; resend ~1/s so a lost frame heals.
         guard dirty || now - lastComposeAt >= 1 else { return }
+        let staticResend = !dirty
+        let diagnosticsOn = diagnostics?.isEnabled == true
+        let composeStartMs = diagnosticsOn ? StreamDiagnosticsClock.nowMs() : 0
+        let composeSignpost = StreamDiagnosticsSignposts.begin("Compose", enabled: diagnosticsOn)
+        defer { StreamDiagnosticsSignposts.end("Compose", composeSignpost) }
         dirty = false
         lastComposeAt = now
         updateCaptureExtents(now: now)
@@ -638,6 +837,19 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         // A lifted float isn't drawn (the receiver draws it under the finger); its view is echoed
         // once it is drawn again.
         let items = assignments.filter(\.isOnCanvas).map { a -> WorkspaceCompositor.Item in
+            if a.isOverview {
+                // Every display into its rectangle at the camera now (the cursor may just have moved it).
+                let layout = inputLock.withLock { overviewLayout(a) }
+                let caps = overviewCaptures[a.tileID] ?? [:]
+                let parts = layout?.displays.map { d -> WorkspaceCompositor.Part in
+                    let c = caps[d.id]
+                    let f = c?.assignmentGeneration == a.assignmentGeneration ? c?.latestFrame() : nil
+                    return .init(rect: layout?.rect(for: d) ?? d.bounds, frame: f?.pixels, content: f?.content)
+                } ?? []
+                if parts.contains(where: { $0.frame != nil }) { drawn[a.tileID] = a.viewEpoch }
+                return WorkspaceCompositor.Item(rect: a.rect, transform: nil, frame: nil, sourceSize: .zero,
+                                                dimmed: tileState[a.tileID] == "paused", parts: parts)
+            }
             let capture = captures[a.tileID]
             let frame = capture?.assignmentGeneration == a.assignmentGeneration ? capture?.latestFrame() : nil
             let state = tileState[a.tileID]
@@ -660,8 +872,25 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                                             overlay: overlay, content: frame?.content)
         }
         for (tile, sheet) in inTree { dropSheetInTree(tile: tile, sheet: sheet) }
+        var didDeliver = false
         if let buffer = compositor.compose(items) {
+            didDeliver = true
+            if diagnosticsOn, let diagnostics {
+                let now = StreamDiagnosticsClock.nowMs()
+                let floats = assignments.filter { $0.isOnCanvas && $0.isFloat }.count
+                diagnostics.recordCompose(durationMs: now - composeStartMs, staticResend: staticResend, tiles: items.count,
+                                          floats: floats, dimmed: items.filter(\.dimmed).count,
+                                          withFrame: items.filter { $0.frame != nil }.count, at: now)
+            }
             deliverFrame?(buffer)
+            for a in assignments where a.isOnCanvas && !a.isOverview {
+                let view = Self.drawnView(a)
+                // A followed view drawn for the first time (whichever path set it): tell the receiver.
+                if view != drawnPaneViews[a.tileID] {
+                    if view != nil { paneStateAfterFrame = true }
+                    drawnPaneViews[a.tileID] = view
+                }
+            }
             // The receiver holds its instant local zoom until a frame with its latest view is out.
             let changed = drawn.filter { echoedViews[$0.key] != $0.value }
             if !changed.isEmpty {
@@ -669,11 +898,28 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 sendMessage?(["type": WireMessage.workspaceView, "tiles": changed])
             }
         }
+        // Nothing drawn while a followed view waits: the next tick tries again.
+        if !didDeliver, assignments.contains(where: { $0.isOnCanvas && !$0.isOverview && Self.drawnView($0) != drawnPaneViews[$0.tileID] }) {
+            dirty = true
+        }
+        // A view Auto-Pan moved is now drawn: the receiver hears of it (coalesced; a later tick
+        // sends what is still waiting, and that tick composes because `dirty` stays set). Nothing
+        // drawn (no buffer): it waits for a frame that is.
+        if paneStateAfterFrame {
+            if didDeliver, now - lastPaneStateAt >= Self.paneStateInterval {
+                paneStateAfterFrame = false
+                lastPaneStateAt = now
+                sendState()
+            } else {
+                dirty = true
+            }
+        }
     }
 
     // MARK: Messages from the receiver (admitted session only; MacSender gates)
 
-    func handle(type: String, message obj: [String: Any], inputGranted: Bool) {
+    func handle(type: String, message obj: [String: Any], inputGranted: Bool,
+                stillAllowed: @escaping @Sendable () -> Bool = { true }) {
         queue.async { [self] in
             // Paused, Video Off or no admitted receiver: no titles, stills or changes.
             guard running, !stopped else { return }
@@ -699,7 +945,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                     Log.info("workspace: window action \(obj["action"] as? String ?? "?") ignored: this session has no control")
                     return
                 }
-                performWindowAction(obj)
+                performWindowAction(obj, stillAllowed: stillAllowed)
             case WireMessage.menuRequest:
                 // A pane's app menus: a control feature (reading them alone is of no use, and
                 // Open Recent lists file names), so only with this session's input grant.
@@ -714,6 +960,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 Log.info("workspace: tile=\(tile) retry asked by the receiver")
                 recovery[tile] = nil
                 if let c = captures[tile] { captures[tile] = nil; Self.releaseBudget(1); Task { await c.stop() } }
+                if let caps = overviewCaptures.removeValue(forKey: tile) {
+                    overviewRetry.removeAll()
+                    Self.releaseBudget(caps.count)
+                    Task { for c in caps.values { await c.stop() } }
+                }
                 setState(tile, "waiting")
                 ensureCaptures()
                 sendState(force: true)
@@ -787,7 +1038,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     /// panes that follow an app aren't windows that close).
     private var watchedWindows: Set<WindowGoneTracker.Watch> {
         watchedByReceiver.union(assignments.compactMap { a in
-            a.displayID == nil && a.follow == .window ? WindowGoneTracker.Watch(window: a.windowID, generation: a.windowGeneration) : nil
+            a.isWindow && a.follow == .window ? WindowGoneTracker.Watch(window: a.windowID, generation: a.windowGeneration) : nil
         })
     }
 
@@ -815,10 +1066,16 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         reconcileFrameMemory(snap)
         followApps(snap)
         var frames: [UInt32: CGRect] = [:]
+        updateOverviewCamera()   // displays plugged, unplugged or rearranged
         let previousFrames = inputLock.withLock { targeting.windowFrames }
         let previousStates = tileState
         let displayFrames = browser.displayFrames()
         for a in assignments {
+            if a.isOverview {
+                // The arrangement's bounds (set by `updateOverviewCamera`).
+                if let f = previousFrames[a.windowID] { frames[a.windowID] = f }
+                continue
+            }
             if let display = a.displayID {
                 // A desktop tile: the display's bounds; gone when the display is unplugged.
                 if let f = displayFrames[display] {
@@ -898,7 +1155,11 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             changed = true
         }
         if changed {
-            if inputLock.withLock({ targeting.update(assignments: assignments) }) { releaseHeldInput?() }
+            let release = inputLock.withLock { () -> Bool in
+                assignments = applyingPaneCameras(assignments)
+                return targeting.update(assignments: assignments)
+            }
+            if release { releaseHeldInput?() }
         }
     }
 
@@ -912,11 +1173,13 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                                                         previous: previous, nextGeneration: &nextGeneration, displays: displayFrames,
                                                         allowFloats: allowFloats)
         assignments = result.assignments
+        updateOverviewCamera(receivedRequest: true)
         rejected = result.rejected
         watchedByReceiver = Self.parseWatch(obj["watch"])
         let sources = WindowAudioSources.of(assignments)
         if sources != lastAudioSources { lastAudioSources = sources; onAudioSources?(sources) }
         for id in Array(tileState.keys) where !assignments.contains(where: { $0.tileID == id }) { tileState[id] = nil }
+        for id in Array(drawnPaneViews.keys) where !assignments.contains(where: { $0.tileID == id }) { drawnPaneViews[id] = nil }
         for id in Array(recovery.keys) where !assignments.contains(where: { $0.tileID == id }) { recovery[id] = nil }
         for id in Array(echoedViews.keys) where !assignments.contains(where: { $0.tileID == id }) { echoedViews[id] = nil }
         // Geometry from the catalog right away, so a new tile draws on the next tick.
@@ -925,6 +1188,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }, uniquingKeysWith: { a, _ in a })
         let release = inputLock.withLock { () -> Bool in
             targeting.windowFrames.merge(knownFrames) { _, new in new }
+            targeting.autoPan = WorkspaceAutoPanWire(wire: obj[WorkspaceAutoPanWire.key])
+            assignments = applyingPaneCameras(assignments)
             let r = targeting.update(assignments: assignments)
             if let focus = obj["focus"] as? String { targeting.setActive(focus) }
             return r
@@ -948,11 +1213,12 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 Task { await capture.stop() }
             }
         }
+        ensureOverviewCaptures()
         guard running else { return }
         let active = inputLock.withLock { targeting.keyboardTarget?.tileID }
         let coverage = WorkspaceCaptureBudget.coverage(assignments)
         let now = ProcessInfo.processInfo.systemUptime
-        for a in assignments where captures[a.tileID] == nil && tileState[a.tileID] != "closed" {
+        for a in assignments where !a.isOverview && captures[a.tileID] == nil && tileState[a.tileID] != "closed" {
             if let r = recovery[a.tileID], r.generation != a.assignmentGeneration { recovery[a.tileID] = nil }
             if let r = recovery[a.tileID], r.failed || now < r.notBefore { continue }
             let source = CaptureSource(window: a.displayID == nil ? snapshot?.scWindows[a.windowID] : nil,
@@ -1125,16 +1391,226 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
 
     private func retuneCaptures() {
+        retuneOverviewCaptures()
         let active = inputLock.withLock { targeting.keyboardTarget?.tileID }
         let coverage = WorkspaceCaptureBudget.coverage(assignments)
         for a in assignments {
             guard let capture = captures[a.tileID] else { continue }
             let fps = budgetFPS(a, active: active, coverage: coverage, available: tileState[a.tileID] != "offscreen")
             let size = captureSize(for: a)
+            // Recorded here, in the engine's order; applied off the queue, one change at a
+            // time per stream. Only a change ScreenCaptureKit accepted counts (#256).
+            guard capture.request(size: size, fps: max(fps, 1)) else { continue }
             Task { [weak self] in
-                if await capture.update(size: size, fps: max(fps, 1)) { self?.queue.async { self?.reconfigurations += 1 } }
+                let result = await capture.applyRequested()
+                self?.queue.async {
+                    // Every change ScreenCaptureKit accepted, including coalesced ones and one
+                    // applied before a later change failed.
+                    self?.reconfigurations += result.accepted
+                    switch result.outcome {
+                    case .failed(let code):
+                        // The stream keeps its settings; the next retune asks again. A stream
+                        // that died reports it through `onStop` and recovers there.
+                        Log.info("workspace: tile=\(capture.tileID) capture retune failed code=\(code)")
+                    case .applied, .unchanged, .coalesced, .stopped: break
+                    }
+                }
             }
         }
+    }
+
+    // MARK: Overview pane
+
+    /// Under `inputLock`. The Overview pane's layout now: its displays, its place on the canvas and the camera.
+    private func overviewLayout(_ a: WorkspaceTileAssignment) -> OverviewPaneLayout? {
+        guard a.isOverview, !overviewDisplays.isEmpty else { return nil }
+        let pane = a.rect.scaled(to: WorkspaceSize(width: targeting.canvas.width, height: targeting.canvas.height))
+        let applied = overviewCamera?.generation == a.assignmentGeneration ? overviewCamera?.applied : nil
+        return OverviewPaneLayout(displays: overviewDisplays, pane: pane, zoom: applied ?? a.zoom, fit: a.fit)
+    }
+
+    /// Under `inputLock`. Where the real cursor is: where this engine last put it while it is still
+    /// moving it (posted events may not have landed yet), else the Mac's own, kept on a display.
+    private func overviewCursorPoint(_ layout: OverviewPaneLayout) -> WorkspacePoint {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let c = overviewCursor, now - c.at < 0.25 { return c.point }
+        let g = CGEvent(source: nil).map { WorkspacePoint(x: $0.location.x, y: $0.location.y) } ?? overviewCursor?.point ?? layout.center
+        return layout.clampToDisplays(g) ?? g
+    }
+
+    /// Under `inputLock`. A new camera for the Overview pane: kept here and in the targeting (its zoom).
+    private func setOverviewCamera(_ layout: OverviewPaneLayout, tile: String) {
+        let zoom = layout.paneZoom
+        overviewCamera?.applied = zoom
+        targeting.setZoom(zoom, tile: tile)
+        if let u = layout.union { targeting.windowFrames[WorkspaceSource.overviewKey] = CGRect(x: u.x, y: u.y, width: u.width, height: u.height) }
+    }
+
+    /// `queue`. Reconcile the arrangement, preserving the live view across repeated requests.
+    /// A new viewport or assignment takes its saved Fit/Fill, scale and centre from the receiver.
+    private func updateOverviewCamera(receivedRequest: Bool = false) {
+        guard let i = assignments.firstIndex(where: \.isOverview) else {
+            inputLock.withLock { overviewCamera = nil; overviewCursor = nil; targeting.windowFrames[WorkspaceSource.overviewKey] = nil }
+            return
+        }
+        let displays = browser.overviewDisplays()
+        let a = assignments[i]
+        let zoom = inputLock.withLock { () -> WorkspacePaneZoom? in
+            overviewDisplays = displays
+            let changed = overviewCamera?.generation != a.assignmentGeneration ||
+                (receivedRequest && (overviewCamera?.viewEpoch != a.viewEpoch || overviewCamera?.requested != a.zoom))
+            if changed {
+                overviewCamera = OverviewCamera(generation: a.assignmentGeneration, viewEpoch: a.viewEpoch,
+                                                requested: a.zoom, applied: a.zoom)
+            }
+            guard let layout = overviewLayout(a), layout.union != nil else {
+                targeting.windowFrames[a.windowID] = nil
+                return nil
+            }
+            setOverviewCamera(layout, tile: a.tileID)
+            return layout.paneZoom
+        }
+        if let zoom { assignments[i].zoom = zoom }
+    }
+
+    /// `queue`. The cursor moved the Overview's camera: the next frame and the captures follow it.
+    private func overviewCameraMoved() {
+        guard let i = assignments.firstIndex(where: \.isOverview) else { return }
+        let a = assignments[i]
+        guard let zoom = inputLock.withLock({ () -> WorkspacePaneZoom? in
+            guard let z = overviewLayout(a)?.paneZoom else { return nil }
+            targeting.setZoom(z, tile: a.tileID)   // in case the targeting took `assignments` meanwhile
+            return z
+        }) else { return }
+        assignments[i].zoom = zoom
+        dirty = true
+        retuneOverviewCaptures()
+        // Keep the next receiver gesture anchored to the live camera. Coalesce pointer-rate updates.
+        if !overviewStatePending {
+            overviewStatePending = true
+            queue.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self else { return }
+                self.overviewStatePending = false
+                if self.running { self.sendState() }
+            }
+        }
+    }
+
+    /// `queue`. Each display's capture size and rate for the Overview pane now.
+    private func overviewPlan(_ a: WorkspaceTileAssignment, _ layout: OverviewPaneLayout) -> [UInt32: OverviewPaneCapturePlan.Request] {
+        let active = inputLock.withLock { targeting.keyboardTarget?.tileID }
+        let fps = budgetFPS(a, active: active, coverage: WorkspaceCaptureBudget.coverage(assignments), available: true)
+        let scales = Self.activeDisplayScales()
+        let backing = Dictionary(layout.displays.map { d in
+            (d.id, WorkspaceCaptureSizing.backingScale(source: CGRect(x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height),
+                                                       displays: scales))
+        }, uniquingKeysWith: { a, _ in a })
+        return OverviewPaneCapturePlan.requests(layout, backingScales: backing, fps: fps)
+    }
+
+    /// `queue`. One display capture per display the Overview pane shows; the rest stopped.
+    private func ensureOverviewCaptures() {
+        let overview = running ? assignments.first(where: \.isOverview) : nil
+        let wanted: Set<UInt32> = overview == nil ? [] : Set(inputLock.withLock { overviewDisplays.map(\.id) })
+        for (tile, caps) in overviewCaptures {
+            for (id, c) in caps where tile != overview?.tileID || c.assignmentGeneration != overview?.assignmentGeneration || !wanted.contains(id) {
+                overviewCaptures[tile]?[id] = nil
+                Self.releaseBudget(1)
+                dirty = true
+                Task { await c.stop() }
+            }
+            if overviewCaptures[tile]?.isEmpty == true { overviewCaptures[tile] = nil }
+        }
+        guard let a = overview, let layout = inputLock.withLock({ overviewLayout(a) }) else { return }
+        let plan = overviewPlan(a, layout)
+        let now = ProcessInfo.processInfo.systemUptime
+        var limited = false
+        for d in layout.displays where overviewCaptures[a.tileID]?[d.id] == nil {
+            guard now >= overviewRetry[d.id]?.notBefore ?? 0, let display = browser.scDisplay(d.id), let request = plan[d.id] else { continue }
+            guard Self.reserveBudget() else { limited = true; continue }
+            let tile = a.tileID, id = d.id
+            let capture = WindowTileCapture(tileID: tile, windowID: id, assignmentGeneration: a.assignmentGeneration)
+            capture.onFrame = { [weak self] in
+                self?.queue.async {
+                    guard let self, self.overviewCaptures[tile]?[id] === capture else { return }
+                    self.dirty = true
+                    self.overviewRetry[id] = nil
+                    if self.tileState[tile] != "live" { self.setState(tile, "live"); self.sendState() }
+                }
+            }
+            capture.onStop = { [weak self] code in
+                self?.queue.async { self?.overviewCaptureEnded(capture, display: id, reason: "stopped code=\(code)") }
+            }
+            overviewCaptures[tile, default: [:]][id] = capture
+            Log.info("workspace: tile=\(tile) overview capture start display=\(id) size=\(Int(request.size.width))x\(Int(request.size.height)) fps=\(request.fps)")
+            Task { [weak self] in
+                do {
+                    try await capture.start(display: display, size: request.size, fps: request.fps)
+                    let current = await self?.isCurrentOverview(capture, display: id) ?? false
+                    if !current { await capture.stop() }
+                } catch {
+                    let code = (error as NSError).code
+                    self?.queue.async { self?.overviewCaptureEnded(capture, display: id, reason: "start failed code=\(code)") }
+                }
+            }
+        }
+        let live = overviewCaptures[a.tileID]?.values.contains { $0.hasFrame } ?? false
+        setState(a.tileID, live ? "live" : limited ? "limit" : "waiting")
+    }
+
+    /// `queue`. A display's capture stopped or failed to start: started again on a later listing, backing off.
+    private func overviewCaptureEnded(_ capture: WindowTileCapture, display id: UInt32, reason: String) {
+        guard overviewCaptures[capture.tileID]?[id] === capture else { return }
+        overviewCaptures[capture.tileID]?[id] = nil
+        Self.releaseBudget(1)
+        dirty = true
+        let attempts = (overviewRetry[id]?.attempts ?? 0) + 1
+        let delay = TileCaptureWatch.retryDelay(attempt: attempts) ?? TileCaptureWatch.backoff.last ?? 16
+        overviewRetry[id] = (attempts, ProcessInfo.processInfo.systemUptime + delay)
+        Log.info("workspace: tile=\(capture.tileID) overview display=\(id) \(reason): restart in \(delay) s")
+    }
+
+    private func isCurrentOverview(_ capture: WindowTileCapture, display id: UInt32) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in continuation.resume(returning: !stopped && overviewCaptures[capture.tileID]?[id] === capture) }
+        }
+    }
+
+    /// `queue`. The Overview's captures at the pixels each display covers in the pane now.
+    private func retuneOverviewCaptures() {
+        guard let a = assignments.first(where: \.isOverview), let caps = overviewCaptures[a.tileID], !caps.isEmpty,
+              let layout = inputLock.withLock({ overviewLayout(a) }) else { return }
+        let plan = overviewPlan(a, layout)
+        for (id, capture) in caps {
+            guard let r = plan[id], capture.request(size: r.size, fps: r.fps) else { continue }
+            Task { [weak self] in
+                let result = await capture.applyRequested()
+                self?.queue.async { self?.reconfigurations += result.accepted }
+            }
+        }
+    }
+
+    /// Under `inputLock`. Relative motion in the Overview pane: the real cursor moves by the finger's
+    /// movement through the camera (the receiver's pointer speed is already in `dx`/`dy`), across
+    /// every display, kept on one, and the view follows it near the pane's edges.
+    private func moveOverviewCursor(_ a: WorkspaceTileAssignment, dx: Double, dy: Double) -> CGPoint? {
+        guard var layout = overviewLayout(a) else { return nil }
+        let base = overviewCursorPoint(layout)
+        let v = layout.globalVector(fromPane: dx, dy)
+        guard let g = layout.clampToDisplays(WorkspacePoint(x: base.x + v.x, y: base.y + v.y)) else { return nil }
+        overviewCursor = (g, ProcessInfo.processInfo.systemUptime)
+        let followed = targeting.autoPan.overview ? layout.following(cursor: g) : layout
+        if followed.center != layout.center {
+            layout = followed
+            setOverviewCamera(layout, tile: a.tileID)
+            queue.async { [weak self] in self?.overviewCameraMoved() }
+        }
+        // The workspace pointer stays on the cursor (Trackpad mode draws it there).
+        let q = layout.panePoint(fromGlobal: g)
+        if targeting.canvas.width > 0, targeting.canvas.height > 0 {
+            targeting.placePointer(at: WorkspacePoint(x: q.x / targeting.canvas.width, y: q.y / targeting.canvas.height))
+        }
+        return CGPoint(x: g.x, y: g.y)
     }
 
     /// The tile's source in global points: its window's frame, or its display's bounds. A window's
@@ -1310,8 +1786,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     private func setState(_ tile: String, _ state: String) { tileState[tile] = state }
 
     private func sendState(force: Bool = false) {
-        let (t, decision) = inputLock.withLock {
-            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID))
+        let (t, decision, cameras) = inputLock.withLock {
+            (targeting, deferredRaise.reported(keyboardDecision, active: targeting.keyboardTarget?.tileID), paneCameras)
         }
         let tiles: [[String: Any]] = assignments.map { a in
             let entry = catalog[a.windowID]
@@ -1331,6 +1807,22 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             // What the Mac accepted for a floating pane (only ever set for a receiver that sent one).
             if a.isFloat { tile["layer"] = "float"; tile["z"] = a.z }
             if a.isLifted { tile["lift"] = true }
+            // Overview gestures anchor to the applied camera for the current view revision.
+            if a.isOverview {
+                tile["overview"] = true
+                tile["view"] = a.viewEpoch
+            } else if let asked = a.requestedZoom, cameras[a.tileID]?.generation == a.assignmentGeneration {
+                // Followed the pointer (Auto-Pan): the view last drawn for this asked-for view (the
+                // asked one until a moved view is drawn).
+                if let d = drawnPaneViews[a.tileID], d.generation == a.assignmentGeneration,
+                   d.viewEpoch == a.viewEpoch, d.requested == asked {
+                    tile["zoom"] = d.zoom.wire
+                    tile[WorkspaceFollowedView.askedKey] = asked.wire
+                    tile["view"] = a.viewEpoch   // the request this answers
+                } else {
+                    tile["zoom"] = asked.wire
+                }
+            }
             if let d = a.displayID {
                 tile["display"] = Int(d)
                 tile["app"] = "Desktop"
@@ -1370,7 +1862,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
 
     // MARK: Window actions (need this session's input grant)
 
-    private func performWindowAction(_ obj: [String: Any]) {
+    private func performWindowAction(_ obj: [String: Any], stillAllowed: @escaping @Sendable () -> Bool) {
         guard let action = obj["action"] as? String else { return }
         switch action {
         case "stageManager":
@@ -1391,7 +1883,10 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             // Exit Mission Control, asked by a person with control (the caller checks the grant).
             // The Mac checks it is open right now and only then sends Escape: never a blind toggle.
             guard obj["exit"] as? Bool == true else { return }
-            DispatchQueue.global(qos: .userInitiated).async { MissionControlMonitor.exit() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard stillAllowed() else { return }
+                MissionControlMonitor.exit(stillAllowed: stillAllowed)
+            }
         case "addToStage":
             // Confirmed on the device by a person with control (the caller checks the grant):
             // Stage Manager's own Add to Stage on the strip item holding exactly this window.
@@ -1408,14 +1903,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 }
             }
         case "activate":
-            guard let id = (obj["window"] as? Int).flatMap({ UInt32(exactly: $0) }), let entry = catalog[id],
+            guard stillAllowed(), !missionControlOpen, !MissionControlMonitor.shared.isOpen,
+                  !MissionControlMonitor.isOpenNow(), stillAllowed(),
+                  let id = (obj["window"] as? Int).flatMap({ UInt32(exactly: $0) }), let entry = catalog[id],
                   (obj["gen"] as? Int).flatMap({ UInt64(exactly: $0) }) == entry.generation else { return }
-            if entry.availability == .offscreen {
+            if entry.availability == .offscreen, !entry.inStageStrip {
                 // Show on Mac for a minimized or hidden window: bring it back first, then forward.
-                let (pid, frame, title) = (entry.pid, entry.frame, entry.title)
                 DispatchQueue.main.async {
-                    Self.restoreQuietly(pid: pid, frame: frame, title: title)
-                    Self.raise(pid: pid, frame: frame)
+                    Self.restoreOffscreen(entry, stillAllowed: stillAllowed)
                 }
                 refreshSoon()
             } else {
@@ -1571,6 +2066,66 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         }
     }
 
+    // MARK: Auto-Pan in window and Full Desktop panes
+
+    /// Under `inputLock`. `list` with each followed pane's latest view in place of the one asked
+    /// for, while it is the same pane and the receiver still asks for the view it moved from
+    /// (compared with what was asked, never with an earlier followed view); every other camera
+    /// is dropped.
+    private func applyingPaneCameras(_ list: [WorkspaceTileAssignment]) -> [WorkspaceTileAssignment] {
+        var out = list
+        var kept: [String: PaneCamera] = [:]
+        for i in out.indices {
+            let a = out[i]
+            guard let c = paneCameras[a.tileID], c.generation == a.assignmentGeneration,
+                  c.rotation == a.rotation, c.fit == a.fit, a.askedZoom == c.requested else {
+                if a.requestedZoom != nil { out[i].zoom = a.askedZoom; out[i].requestedZoom = nil }
+                continue
+            }
+            kept[a.tileID] = c
+            out[i].requestedZoom = c.requested
+            out[i].zoom = c.applied
+        }
+        paneCameras = kept
+        return out
+    }
+
+    /// Under `inputLock`. The pointer moved these panes' views (`WorkspaceInputTargeting.follow`).
+    private func notePaneFollow(_ followed: [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)]) {
+        for (tile, move) in followed {
+            guard let a = targeting.assignment(tile) else { continue }
+            if var c = paneCameras[tile], c.generation == a.assignmentGeneration, c.rotation == a.rotation, c.fit == a.fit {
+                c.applied = move.now
+                paneCameras[tile] = c
+            } else {
+                paneCameras[tile] = PaneCamera(generation: a.assignmentGeneration, requested: move.asked,
+                                               rotation: a.rotation, fit: a.fit, applied: move.now)
+            }
+        }
+    }
+
+    /// `queue`. The pointer moved a pane's view: the next frame draws it, and the receiver hears
+    /// of it (coalesced) so its next gesture starts from the picture it sees. The capture is of
+    /// the whole window at the same scale, so it needs no change.
+    private func paneCamerasMoved() {
+        let cameras = inputLock.withLock { () -> [String: PaneCamera] in
+            paneCameraPending = false
+            return paneCameras
+        }
+        var changed = false
+        for i in assignments.indices {
+            let a = assignments[i]
+            guard let c = cameras[a.tileID], c.generation == a.assignmentGeneration, a.askedZoom == c.requested,
+                  a.zoom != c.applied else { continue }
+            assignments[i].requestedZoom = c.requested
+            assignments[i].zoom = c.applied
+            changed = true
+        }
+        guard changed else { return }
+        // The next frame draws it; the receiver is told after that frame (`composeTick`).
+        dirty = true
+    }
+
     /// A sheet capture that shows its whole window: stop it, its window's capture has the sheet.
     private func dropSheetInTree(tile: String, sheet: UInt32) {
         guard let capture = sheetCaptures[tile], capture.windowID == sheet else { return }
@@ -1597,11 +2152,37 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
 
     // MARK: InputTargetMapper (network queue, under the injector's lock)
 
+    /// Under the input lock. Absolute scrolls use the tile under the pointer. The relative
+    /// Overview cursor can sit off-canvas and still scroll on the focused Mac desktop.
+    private var overviewScrollAssignment: WorkspaceTileAssignment? {
+        if pointerDriven, let a = targeting.assignment(targeting.relativeTile), a.isOverview { return a }
+        if let a = targeting.scrollTile, a.isOverview { return a }
+        return nil
+    }
+
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint? {
+        inputLock.withLock { targeting.followsRelativeInput = followsView }
+        return mapPointer(phase: phase, x: nil, y: nil, dx: dx, dy: dy)
+    }
+
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint? {
         inputLock.lock()
         defer { inputLock.unlock() }
         let p = WorkspacePoint(x: x ?? 0, y: y ?? 0)
         if phase == .hover || phase == .drag { pointerDriven = x == nil }
+        if phase == .scroll, pointerDriven, let a = overviewScrollAssignment, let layout = overviewLayout(a) {
+            let g = overviewCursorPoint(layout)
+            return CGPoint(x: g.x, y: g.y)
+        }
+        if x == nil, phase != .scroll, let a = targeting.assignment(targeting.relativeTile), a.isOverview {
+            if phase == .hover || phase == .drag {
+                // The Overview pane moves the real cursor across every display.
+                return moveOverviewCursor(a, dx: dx, dy: dy)
+            }
+            guard let layout = overviewLayout(a), targeting.resolveOverviewButton(phase, tile: a.tileID) else { return nil }
+            let g = overviewCursorPoint(layout)
+            return CGPoint(x: g.x, y: g.y)
+        }
         let target: WorkspaceInputTargeting.Target?
         switch phase {
         case .down: target = x == nil ? targeting.resolveAtPointer(.down) : targeting.resolve(.down, at: p)
@@ -1609,7 +2190,28 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         case .up: target = x == nil ? targeting.resolveAtPointer(.up) : targeting.resolve(.up, at: p)
         case .scroll: target = targeting.resolveAtPointer(.scroll)
         }
+        let followed = targeting.takeFollowedTiles()
+        if !followed.isEmpty {
+            notePaneFollow(followed)
+            if !paneCameraPending {
+                paneCameraPending = true
+                queue.async { [weak self] in self?.paneCamerasMoved() }
+            }
+        }
         guard var target else { return nil }
+        if target.windowID == WorkspaceSource.overviewKey, let a = targeting.assignment(target.tileID), let layout = overviewLayout(a) {
+            var point = WorkspacePoint(x: target.point.x, y: target.point.y)
+            if phase == .drag || phase == .up {
+                guard let g = layout.clampToDisplays(point) else { return nil }
+                point = g
+            }
+            guard layout.containsDisplayPoint(point) else {
+                if phase == .down { targeting.cancelBinding() }
+                return nil
+            }
+            overviewCursor = (point, ProcessInfo.processInfo.systemUptime)
+            return CGPoint(x: point.x, y: point.y)
+        }
         if phase == .up { return target.point }   // a release always goes through
         if WorkspaceSource.isDisplayKey(target.windowID) {
             // A desktop tile: input lands wherever it is on that display, as in Mirror. Nothing
@@ -1631,7 +2233,9 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
                 target.point = again.point
             }
         }
-        if phase == .down, !target.activates, !isTopmost(target.windowID, at: target.point, cached: false) {
+        if phase == .down, !target.activates,
+           (NSWorkspace.shared.frontmostApplication?.processIdentifier != target.pid
+            || !isTopmost(target.windowID, at: target.point, cached: false)) {
             // The active tile's window was covered on the Mac since (someone
             // clicked another app there): a press in its tile brings it back,
             // as a press on another tile does.
@@ -1645,11 +2249,14 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             // Bounded wait for the window to come to the front, so the press
             // that activated it is delivered once, to it.
             let deadline = ProcessInfo.processInfo.systemUptime + 0.25
-            while !isTopmost(target.windowID, at: target.point, cached: false), ProcessInfo.processInfo.systemUptime < deadline {
+            while ProcessInfo.processInfo.systemUptime < deadline,
+                  (NSWorkspace.shared.frontmostApplication?.processIdentifier != target.pid
+                   || !isTopmost(target.windowID, at: target.point, cached: false)) {
                 usleep(10_000)
             }
         }
-        guard isTopmost(target.windowID, at: target.point, cached: phase == .hover || phase == .drag) else {
+        guard phase != .down || NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              isTopmost(target.windowID, at: target.point, cached: phase == .hover || phase == .drag) else {
             // Something covers the window here (another app, a panel): send
             // nothing rather than click into the wrong window.
             if phase == .down { targeting.cancelBinding() }
@@ -1668,11 +2275,28 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
 
     func scrollVector(dx: Double, dy: Double) -> CGVector {
-        inputLock.withLock { targeting.sourceVector(dx: dx, dy: dy) }
+        inputLock.withLock { () -> CGVector in
+            // The Overview scrolls as a trackpad does: as far at every zoom.
+            if overviewScrollAssignment != nil {
+                let s = OverviewPaneLayout.scrollPixelsPerPoint
+                return CGVector(dx: dx / s, dy: dy / s)
+            }
+            return targeting.sourceVector(dx: dx, dy: dy)
+        }
     }
 
     func locate(x: Double, y: Double) -> CGPoint? {
-        inputLock.withLock { targeting.globalPoint(at: WorkspacePoint(x: x, y: y)) }
+        inputLock.withLock {
+            let p = WorkspacePoint(x: x, y: y)
+            guard let g = targeting.globalPoint(at: p) else { return nil }
+            if let a = targeting.tile(at: p), a.isOverview, let layout = overviewLayout(a),
+               !layout.containsDisplayPoint(WorkspacePoint(x: g.x, y: g.y)) { return nil }
+            return g
+        }
+    }
+
+    func cancelBinding() {
+        inputLock.withLock { targeting.cancelBinding() }
     }
 
     func keyboardTargetReady() -> Bool {
@@ -1724,10 +2348,65 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         inputLock.withLock { targeting.canvasPoint(forGlobal: g) }
     }
 
-    /// The cursor the receiver draws: in Trackpad mode the workspace pointer (in the focused
-    /// pane, always shown there), otherwise the Mac's own cursor while it is over a pane.
-    func cursorPlacement(forGlobal g: CGPoint) -> (x: Double, y: Double, kx: Double, ky: Double, rotation: Int)? {
-        inputLock.withLock { pointerDriven ? targeting.pointerPlacement() : targeting.cursorPlacement(forGlobal: g) }
+    /// The cursor the receiver draws: in Trackpad mode, while this receiver may move the
+    /// pointer, the workspace pointer (in the focused pane, always shown there); otherwise
+    /// the Mac's own cursor while it is over a pane. A receiver that can't move the pointer
+    /// (View Only, no grant, paused, lock screen) never sees the workspace pointer as the
+    /// cursor: nothing moves it, so it would sit at its resume spot (the pane's centre at
+    /// first) while the real Mac cursor is elsewhere.
+    ///
+    /// With the Overview pane focused, it is always the Mac's own cursor, in that pane: its captures
+    /// leave the cursor out (`showsCursor` false, as every pane's), so the receiver draws it there once.
+    func cursorPlacement(forGlobal g: CGPoint, receiverMayMovePointer: Bool) -> (x: Double, y: Double, kx: Double, ky: Double, rotation: Int)? {
+        inputLock.withLock { () -> (x: Double, y: Double, kx: Double, ky: Double, rotation: Int)? in
+            if let id = targeting.relativeTile, let a = targeting.assignment(id), a.isOverview,
+               let layout = overviewLayout(a) {
+                guard layout.containsDisplayPoint(WorkspacePoint(x: g.x, y: g.y)) else { return nil }
+                return targeting.cursorPlacement(forGlobal: g, in: id)
+            }
+            // A Trackpad pane moves the real Mac cursor itself (not the workspace pointer): while
+            // it's in use the marks follow that cursor, and the workspace pointer is kept there so
+            // they stay put once it goes idle.
+            if Self.desktopTrackpadActive(lastInput: desktopTrackpadAt, now: ProcessInfo.processInfo.systemUptime) {
+                guard let p = targeting.cursorPlacement(forGlobal: g) else { return nil }
+                targeting.placePointer(at: WorkspacePoint(x: p.x, y: p.y))
+                return p
+            }
+            return Self.reportsWorkspacePointer(pointerDriven: pointerDriven, receiverMayMovePointer: receiverMayMovePointer)
+                ? targeting.pointerPlacement() : targeting.cursorPlacement(forGlobal: g)
+        }
+    }
+
+    /// Where the real Mac cursor is relative to the active pane while it is over none, for the
+    /// receiver's off-pane locator. Nil while the report is the workspace pointer (the receiver
+    /// moves that one itself).
+    func offPaneCursor(forGlobal g: CGPoint, receiverMayMovePointer: Bool) -> (x: Double, y: Double, pane: WorkspaceRect)? {
+        inputLock.withLock {
+            Self.reportsWorkspacePointer(pointerDriven: pointerDriven, receiverMayMovePointer: receiverMayMovePointer)
+                ? nil : targeting.offPaneCursor(forGlobal: g)
+        }
+    }
+
+    /// When a Trackpad pane last moved the real Mac cursor (system uptime), under `inputLock`.
+    private var desktopTrackpadAt: TimeInterval = -.infinity
+    /// How long after a Trackpad pane's last motion the cursor report follows the real cursor.
+    static let desktopTrackpadHold: TimeInterval = 0.5
+
+    /// A Trackpad pane just moved the real Mac cursor (relative motion with `desktopTrackpad`).
+    func noteDesktopTrackpadInput() {
+        inputLock.withLock { desktopTrackpadAt = ProcessInfo.processInfo.systemUptime }
+    }
+
+    /// Whether a Trackpad pane is in use now: its last motion at `lastInput` is within
+    /// `desktopTrackpadHold` of `now`. Pure, for tests.
+    static func desktopTrackpadActive(lastInput: TimeInterval, now: TimeInterval, hold: TimeInterval = desktopTrackpadHold) -> Bool {
+        lastInput.isFinite && now >= lastInput && now - lastInput <= hold
+    }
+
+    /// Whether the cursor report is the workspace pointer (a receiver resume position)
+    /// rather than the Mac's real cursor. Pure, for tests.
+    static func reportsWorkspacePointer(pointerDriven: Bool, receiverMayMovePointer: Bool) -> Bool {
+        pointerDriven && receiverMayMovePointer
     }
 
     /// The receiver's input mode from its hello: Trackpad shows the pane cursor from the start.
@@ -1742,7 +2421,7 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     }
 
     private func activateBounded(_ a: WorkspaceTileAssignment) {
-        guard a.displayID == nil, let frame = inputLock.withLock({ targeting.windowFrames[a.windowID] }) else { return }
+        guard a.isWindow, let frame = inputLock.withLock({ targeting.windowFrames[a.windowID] }) else { return }
         Self.raise(pid: a.pid, frame: frame)
     }
 
@@ -1927,6 +2606,43 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         return window != nil
     }
 
+    /// Resolve the original window again after the consent round trip, before touching AX.
+    static func restoreOffscreen(_ target: WindowCatalogEntry, stillAllowed: () -> Bool) {
+        guard stillAllowed(), !MissionControlMonitor.isOpenNow(), AXIsProcessTrusted(),
+              let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], target.windowID) as? [[String: Any]])?
+                .first(where: { ($0[kCGWindowNumber as String] as? UInt32) == target.windowID }),
+              (info[kCGWindowOwnerPID as String] as? Int32) == target.pid,
+              (info[kCGWindowIsOnscreen as String] as? Bool) != true,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds),
+              framesMatch(frame, target.frame) else { return }
+
+        let axApp = AXUIElementCreateApplication(target.pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.15)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return }
+        let matches = windows.filter { window in
+            guard let candidate = axFrame(window), framesMatch(candidate, frame) else { return false }
+            var title: CFTypeRef?
+            AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
+            return target.title.isEmpty || (title as? String) == target.title
+        }
+        guard matches.count == 1, let window = matches.first,
+              let app = NSRunningApplication(processIdentifier: target.pid),
+              app.bundleIdentifier == target.bundleID else { return }
+        var minimized: CFTypeRef?
+        let canUnminimize = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success
+            && minimized as? Bool == true
+        guard (canUnminimize || app.isHidden), stillAllowed() else { return }
+        if canUnminimize,
+           AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) != .success { return }
+        if app.isHidden { app.unhide() }
+        guard stillAllowed() else { return }
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        app.activate()
+    }
+
     /// Only an unambiguous match: one AX window with this frame (and title).
     /// Unhides the app (without activating it) and un-minimizes the one matching window.
     static func restoreQuietly(pid: Int32, frame: CGRect, title: String) {
@@ -2065,7 +2781,7 @@ enum WindowAudioSources: Equatable, Sendable {
     case apps(Set<Int32>)
 
     static func of(_ assignments: [WorkspaceTileAssignment]) -> WindowAudioSources {
-        if assignments.contains(where: { $0.displayID != nil }) { return .everything }
+        if assignments.contains(where: { $0.displayID != nil || $0.isOverview }) { return .everything }
         return .apps(Set(assignments.map(\.pid).filter { $0 > 0 }))
     }
 }

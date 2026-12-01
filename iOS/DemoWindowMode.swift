@@ -41,6 +41,32 @@ final class DemoWindowWorkspace: ObservableObject {
                      tint: Color(red: 0.95, green: 0.45, blue: 0.2), symbol: "calendar"),
     ]
 
+    /// UI tests only (`-demoStagePeek`): Stage Peek over the sample Mac, as a live session has it.
+    /// The demo otherwise leaves it out (its toolbar stands in for it). DEBUG builds only.
+    static var stagePeekForTesting: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-demoStagePeek")
+        #else
+        false
+        #endif
+    }
+
+    /// The sample Mac's installed apps, for Stage Peek's apps bar and All Apps: more than a row,
+    /// two different apps with the same name, a long name, and no icons (the sample Mac sends
+    /// none, so each shows its placeholder).
+    static let apps: [(bundle: String, name: String)] = [
+        ("com.apple.finder", "Finder"), ("com.apple.Safari", "Safari"), ("com.apple.Notes", "Notes"),
+        ("com.apple.Terminal", "Terminal"), ("com.apple.Music", "Music"), ("com.apple.iCal", "Calendar"),
+        ("com.apple.mail", "Mail"), ("com.apple.Maps", "Maps"), ("com.apple.Photos", "Photos"),
+        ("com.apple.reminders", "Reminders"), ("com.apple.TextEdit", "TextEdit"), ("com.apple.Preview", "Preview"),
+        ("com.apple.calculator", "Calculator"), ("com.apple.Dictionary", "Dictionary"), ("com.apple.FaceTime", "FaceTime"),
+        ("com.apple.iWork.Pages", "Pages"), ("com.apple.iWork.Numbers", "Numbers"), ("com.apple.iWork.Keynote", "Keynote"),
+        ("com.example.sample.notes", "Notes"),
+        ("com.example.sample.longname", "Sample App With A Very Long Name For Testing Truncation"),
+        ("com.apple.systempreferences", "System Settings"), ("com.apple.ActivityMonitor", "Activity Monitor"),
+        ("com.apple.Console", "Console"), ("com.apple.DiskUtility", "Disk Utility"),
+    ]
+
     let model: WorkspaceModel
     @Published private(set) var drawn: [Drawn] = []
     /// The window the last touch on the picture reached (the sample Mac's own hit test).
@@ -108,6 +134,8 @@ final class DemoWindowWorkspace: ObservableObject {
             sendState()
         case WireMessage.windowCatalogRequest:
             sendCatalog()
+        case WireMessage.appCatalogRequest:
+            sendApps()
         default:
             break   // stills, backdrops, menus: the sample Mac has none
         }
@@ -125,6 +153,17 @@ final class DemoWindowWorkspace: ObservableObject {
                                     "hostFocus": active == nil ? "noActiveTile" : "deliver", "rejected": [String: String]()]
         if let active { state["active"] = active }
         if let event = WorkspaceEvent.parse(type: WireMessage.workspaceState, state) { model.apply(event) }
+    }
+
+    private func sendApps() {
+        let windows = Dictionary(grouping: Self.windows, by: \.bundle).mapValues(\.count)
+        let apps = Self.apps.map { a -> [String: Any] in
+            var m: [String: Any] = ["bundle": a.bundle, "name": a.name]
+            if let n = windows[a.bundle] { m["running"] = true; m["windows"] = n }
+            return m
+        }
+        let list: [String: Any] = ["type": WireMessage.appCatalog, "rev": 1, "apps": apps]
+        if let event = WorkspaceEvent.parse(type: WireMessage.appCatalog, list) { model.apply(event) }
     }
 
     private func sendCatalog() {
@@ -167,7 +206,17 @@ struct DemoWindowModeView: View {
     private var toolbarCentreY: CGFloat {
         let bottom = min(area.maxY, safe.maxY, reservations.screen.height > 0
                          ? reservations.screen.height - CGFloat(WorkspaceFloatGeometry.systemEdgeClearance) : area.maxY)
-        let y = bottom - CGFloat(WorkspaceFloatGeometry.touchDepth + WorkspaceFloatGeometry.tabSpacing) - 4 - toolbarHeight / 2
+        var y = bottom - CGFloat(WorkspaceFloatGeometry.touchDepth + WorkspaceFloatGeometry.tabSpacing) - 4 - toolbarHeight / 2
+        // Above the receiver's controls under it, lowest first: on the Duo's Strip it sat on the
+        // tray's top row (9000088).
+        let half = max(toolbarFrame.width, 200) / 2
+        let origin = reservations.screen.origin
+        let controls = reservations.controls.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
+            .filter { $0.minX < area.midX + half && $0.maxX > area.midX - half && $0.midY > area.midY }
+            .sorted { $0.maxY > $1.maxY }
+        for control in controls where control.minY < y + toolbarHeight / 2 + 4 {
+            y = min(y, control.minY - 8 - toolbarHeight / 2)
+        }
         return max(y, area.minY + toolbarHeight / 2)
     }
 
@@ -187,7 +236,9 @@ struct DemoWindowModeView: View {
                 .accessibilityLabel(Text("Sample Mac windows"))
                 .accessibilityValue(Text("\(workspace.drawn.count) windows drawn"))
                 .accessibilityIdentifier("demoWindowPicture")
-            WorkspaceChromeView(model: model, picture: area, inputAllowed: inputAllowed, safeArea: safe)
+            WorkspaceChromeView(model: model, picture: area, inputAllowed: inputAllowed, safeArea: safe,
+                                controls: (localToolbarFrame.map { [$0] } ?? []) + localReservedControls)
+                .stepsAside(forAllApps: model.launchpadOpen)
             toolbar
                 .background(GeometryReader { g in
                     Color.clear
@@ -195,10 +246,26 @@ struct DemoWindowModeView: View {
                         .onChange(of: g.frame(in: .global)) { toolbarFrame = $0; toolbarHeight = $0.height }
                 })
                 .position(x: area.midX, y: toolbarCentreY)
+                .stepsAside(forAllApps: model.launchpadOpen)
         }
         .onAppear { workspace.start(); publishReservations() }
         .onChange(of: reservations) { _ in publishReservations() }
         .onChange(of: toolbarFrame) { _ in publishReservations() }
+    }
+
+    /// The toolbar in this view's own space (it is placed at `toolbarCentreY`), so pane menus and
+    /// chips keep clear of it. Nil until it has been measured.
+    private var localToolbarFrame: CGRect? {
+        guard !toolbarFrame.isEmpty else { return nil }
+        return CGRect(x: area.midX - toolbarFrame.width / 2, y: toolbarCentreY - toolbarHeight / 2,
+                      width: toolbarFrame.width, height: toolbarHeight)
+    }
+
+    /// The receiver's controls (the tray, the Function Tray…) in this view's own space: panes'
+    /// tabs, dividers and floats' title pills keep clear of them, as in a live session.
+    private var localReservedControls: [CGRect] {
+        let origin = reservations.screen.origin
+        return reservations.controls.filter { !$0.isNull && !$0.isEmpty }.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
     }
 
     private func publishReservations() {

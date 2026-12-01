@@ -47,10 +47,25 @@ previous head, for pull requests into main or release/*, and whenever git or
 this script fails. A changed file containing the upstream App Store listing ID
 also gets the mac job, wherever it is (MacTests/AppStoreTests scans for it).
 
+Batched dev pushes (--anchors): tests.yml runs one dev push at a time, and of
+the pushes that arrive meanwhile only the newest waits, so a burst of merges
+is tested once, as the combined result. Each job is then judged against its own anchor, the newest ancestor
+on which it passed (dev_anchors.py lists them), and runs if anything it needs
+changed since then; a job with no anchor runs (select_from_anchors).
+
+UI tests (ios_ui_tests): the classes the ios-duo job runs. Every CI class,
+except for pull requests into dev or a feature branch, which run only the
+UI tests that target their change (ui_selection.py), and none at all, dropping
+the ios-duo job, when nothing targets it. The dev integration gate then runs
+every class on the merged result.
+
 Usage:
   classify_pr_paths.py --github OUTPUT    tests.yml: reads GITHUB_EVENT_NAME,
                                           GITHUB_REF, GITHUB_BASE_REF and
                                           PUSH_BEFORE, diffs HEAD^1..HEAD
+  classify_pr_paths.py --github OUTPUT --anchors ANCHORS_JSON
+                                          tests.yml, pushes to dev: per job,
+                                          diffs its anchor..HEAD
   classify_pr_paths.py CHANGED_PATHS_NUL GITIGNORE_DIFF [GITHUB_OUTPUT]
                                           the interface earlier tests.yml
                                           copies call; also writes the
@@ -59,6 +74,7 @@ Usage:
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -175,6 +191,9 @@ def gitignore_change_is_safe(diff: str) -> bool:
 
 def path_jobs(path: str, gitignore_diff: str = "") -> Optional[frozenset]:
     """The jobs one changed path needs, or None for full CI."""
+    # StreamDiagnosticsTests verifies this document's metric/threshold contract.
+    if path == "docs/performance/diagnostics.md":
+        return frozenset({"mac", "release_tooling"})
     if is_documentation(path) or path in ISSUE_FORMS or path in GITHUB_PAGES or is_readme_image(path):
         return NOTHING
     if is_press_kit(path):
@@ -252,26 +271,135 @@ def read_worktree(path: str) -> Optional[bytes]:
     return file.read_bytes() if file.is_file() else None
 
 
-def select_from_git(env: dict[str, str]) -> tuple[frozenset, str]:
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def read_anchors(path: str) -> dict[str, list[str]]:
+    """The --anchors file that dev_anchors.py writes: for each job, the dev
+    commits (newest first) on which that job passed. Anything malformed
+    raises, and tests.yml then runs full CI."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not set(data) <= ALL:
+        raise ValueError("anchors: expected an object keyed by job")
+    for job, shas in data.items():
+        if not isinstance(shas, list) or not all(isinstance(s, str) and SHA.fullmatch(s) for s in shas):
+            raise ValueError(f"anchors: {job} must be a list of commit SHAs")
+    return data
+
+
+def changed_between(base: str) -> tuple[list[str], str]:
+    """Paths changed from `base` to HEAD, and the .gitignore diff."""
+    # --no-renames lists both sides of a rename, so code can't leave as a doc.
+    raw = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD")
+    paths = [part.decode("utf-8") for part in raw.split(b"\0") if part]
+    diff = git("diff", "--no-renames", "-U0", base, "HEAD", "--", ".gitignore").decode("utf-8", "replace")
+    return paths, diff
+
+
+def is_ancestor(sha: str) -> bool:
+    """True when `sha` is HEAD or one of its ancestors. Needs the history (tests.yml
+    fetches all of it for pushes to dev); a commit git doesn't have is not one."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode == 0
+
+
+def select_from_anchors(anchors: dict[str, list[str]]) -> tuple[frozenset, str]:
+    """Pushes to dev, which tests.yml batches: a newer push cancels the run for
+    an older one, so a burst of merges is tested once, as the combined result.
+
+    Each job is judged on its own, against its anchor: the newest commit that is
+    HEAD or an ancestor of it on which that job passed in an earlier dev run. The
+    job runs unless nothing it needs (the rules above) changed from its anchor to
+    HEAD; a job with no anchor runs. So every change since a job last passed is
+    tested by that job, whether or not the runs for the commits in between
+    finished. No changes at all since the anchor (a re-run) runs the job again.
+    The iOS build is a step of the mac job, so it brings the mac job."""
+    needed: set[str] = set()
+    notes: list[str] = []
+    selections: dict[str, frozenset] = {}
+    for job in JOBS:
+        anchor = next((sha for sha in anchors.get(job, []) if is_ancestor(sha)), None)
+        if anchor is None:
+            needed.add(job)
+            notes.append(f"{job}: no earlier pass")
+            continue
+        if anchor not in selections:
+            paths, diff = changed_between(anchor)
+            selections[anchor] = select_jobs(paths, read_worktree, diff)[0]
+        if job in selections[anchor]:
+            needed.add(job)
+            notes.append(f"{job}: changed since {anchor[:12]}")
+        else:
+            notes.append(f"{job}: unchanged since {anchor[:12]}")
+    if "ios_build" in needed:
+        needed.add("mac")
+    return frozenset(needed), "batched dev push; " + "; ".join(notes)
+
+
+def select_from_git(env: dict[str, str], anchors: Optional[dict[str, list[str]]] = None) -> tuple[frozenset, str]:
     """Selection for the checked-out commit, whose first parent is the PR's
-    base (the synthetic merge commit's) or dev's previous head."""
+    base (the synthetic merge commit's) or dev's previous head. With anchors, a
+    push to dev is judged per job against them instead (select_from_anchors)."""
     try:
         parent = git("rev-parse", "--verify", "--quiet", "HEAD^1^{commit}").decode().strip()
     except subprocess.CalledProcessError:
         return ALL, "no base commit"
+    if anchors is not None:
+        if env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF") == "refs/heads/dev":
+            return select_from_anchors(anchors)
+        return ALL, "anchors are only for pushes to dev"
     reason = full_ci_reason(env.get("GITHUB_EVENT_NAME", ""), env.get("GITHUB_REF", ""),
                             env.get("GITHUB_BASE_REF", ""), env.get("PUSH_BEFORE", ""), parent)
     if reason:
         return ALL, reason
-    # --no-renames lists both sides of a rename, so code can't leave as a doc.
-    raw = git("diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD")
-    paths = [part.decode("utf-8") for part in raw.split(b"\0") if part]
-    diff = git("diff", "--no-renames", "-U0", "HEAD^1", "HEAD", "--", ".gitignore").decode("utf-8", "replace")
+    paths, diff = changed_between("HEAD^1")
     return select_jobs(paths, read_worktree, diff)
 
 
-def output_lines(jobs: frozenset, reason: str) -> list[str]:
-    return [f"{job}={str(job in jobs).lower()}" for job in JOBS] + ["reason=" + " ".join(reason.splitlines())]
+def output_lines(jobs: frozenset, reason: str, ui_tests: str = "") -> list[str]:
+    return ([f"{job}={str(job in jobs).lower()}" for job in JOBS] + [f"ios_ui_tests={ui_tests}"]
+            + ["reason=" + " ".join(reason.splitlines())])
+
+
+def git_text(*args: str) -> Optional[str]:
+    try:
+        return git(*args).decode("utf-8", "replace")
+    except subprocess.CalledProcessError:
+        return None
+
+
+def import_ui_selection():
+    """ui_selection.py from beside this file (python3 -I leaves this directory
+    off sys.path). tests.yml copies both from the base branch; a missing copy
+    fails the classifier, and tests.yml then runs full CI."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import ui_selection
+    return ui_selection
+
+
+def ui_tests_for(env: dict[str, str], jobs: frozenset) -> tuple[frozenset, str, str]:
+    """The UI test classes the ios-duo job runs (ios_ui_tests), the jobs (without
+    ios_ui when no class runs) and why."""
+    ui_selection = import_ui_selection()
+    if "ios_ui" not in jobs:
+        return jobs, "", ""
+    base_ref = env.get("GITHUB_BASE_REF", "")
+    fast = env.get("GITHUB_EVENT_NAME") == "pull_request" and base_ref != "main" and not base_ref.startswith("release/")
+    if not fast or jobs == ALL:
+        return jobs, " ".join(ui_selection.CI_CLASSES), ""
+    paths, diff = changed_between("HEAD^1")
+    # Paths that need no job (documentation) reach no UI test.
+    ui_paths = [p for p in paths if (needed := path_jobs(p, diff)) is None or "ios_ui" in needed]
+    classes, why = ui_selection.select(
+        ui_paths,
+        lambda p: Path(p).read_text(encoding="utf-8", errors="replace") if Path(p).is_file() else None,
+        lambda p: git_text("show", f"HEAD^1:{p}"))
+    tests = " ".join(c for c in ui_selection.CI_CLASSES if c in classes)
+    if any(p.startswith(ui_selection.TEST_DIR) for p in ui_paths):
+        # The mac job's iOS build compiles every UI test, run or not.
+        jobs = jobs | {"ios_build", "mac"}
+    return (jobs if tests else jobs - {"ios_ui"}), tests, "UI tests: " + why
 
 
 def append(path: str, lines: list[str]) -> None:
@@ -280,13 +408,22 @@ def append(path: str, lines: list[str]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] == "--github":
-        jobs, reason = select_from_git(dict(os.environ))
-        lines = output_lines(jobs, reason)
+    github = len(argv) == 3 and argv[1] == "--github"
+    batched = len(argv) == 5 and argv[1] == "--github" and argv[3] == "--anchors"
+    if github or batched:
+        anchors = read_anchors(argv[4]) if batched else None
+        env = dict(os.environ)
+        jobs, reason = select_from_git(env, anchors)
+        jobs, ui_tests, ui_reason = ui_tests_for(env, jobs)
+        if ui_reason:
+            reason = f"{reason}; {ui_reason}"
+        lines = output_lines(jobs, reason, ui_tests)
         append(argv[2], lines)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             selected = ", ".join(job for job in JOBS if job in jobs) or "none"
-            append(os.environ["GITHUB_STEP_SUMMARY"], [f"Selected Tests jobs: {selected}", "", f"Why: {reason}"])
+            append(os.environ["GITHUB_STEP_SUMMARY"], [
+                f"Selected Tests jobs: {selected}", f"Duo UI test classes: {ui_tests or 'none on this run'}",
+                "", f"Why: {reason}"])
         print(", ".join(lines))
         return 0
     if len(argv) not in (3, 4) or argv[1].startswith("-"):

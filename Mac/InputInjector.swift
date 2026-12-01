@@ -72,6 +72,7 @@ final class InputInjector {
     // same clickState, matching the CGEvent convention AppKit/WebKit expect
     // across one press.
     private var pointerHeldButton: CGMouseButton?
+    private var pointerHeldOnDesktop = false
     private var pointerHeldClickCount: Int64 = 1
     // A real event source (vs nil) plus non-zero clickState on down/up: menu
     // tracking treats sourceless/zero-click synthetic clicks as malformed — menus
@@ -115,6 +116,12 @@ final class InputInjector {
     private var targetMapper: InputTargetMapper?
     // A mapped point for the tablet path, which positions by `screenPoint`.
     private var mappedOverride: CGPoint?
+    // Mirror/Extend: where pointer input starts while the Mac cursor is on another display
+    // (`DisplayReentryPoint`). Per injector, so per session and target display.
+    private var reentry = DisplayReentryPoint()
+    /// Tests only: where the Mac cursor is. Nil: the real cursor.
+    var cursorLocator: (() -> CGPoint)?
+    var desktopDisplayBounds: ((CGPoint) -> CGRect?)?
 
     /// Install or remove the window-workspace mapper. Held input is released
     /// first: nothing pressed under one mapping is released under another.
@@ -162,6 +169,8 @@ final class InputInjector {
     private func cancelActiveInputLocked() {
         let point = currentCursor()
         scrollRemainder.reset()
+        // Window mode: the release of a cancelled drag never arrives, so its binding ends here.
+        targetMapper?.cancelBinding()
 
         if isDown {
             if let event = CGEvent(
@@ -188,6 +197,7 @@ final class InputInjector {
                 event.setIntegerValueField(.mouseEventClickState, value: pointerHeldClickCount)
                 eventSink.post(event)
                 pointerHeldButton = nil
+                pointerHeldOnDesktop = false
             }
         }
 
@@ -251,8 +261,8 @@ final class InputInjector {
                 return
             }
         } else {
-            let bounds = CGDisplayBounds(displayID)   // global CG coords, y-down
-            point = InputCoordinateMapper.point(x: x, y: y, in: bounds)
+            let g = displayGeometry()   // global CG coords, y-down
+            point = InputCoordinateMapper.point(x: x, y: y, in: g.bounds, pixelScale: g.scale)
         }
 
         let type: CGEventType
@@ -296,12 +306,19 @@ final class InputInjector {
 
     /// dx/dy in display pixels, natural-scrolling sign from the phone.
     /// Scroll events take points, so convert via the display's pixel scale.
-    func handleScroll(dx: Double, dy: Double) {
+    func handleScroll(dx: Double, dy: Double, desktopTrackpad: Bool = false, atCurrentCursor: Bool = false) {
         inputLock.lock()
         defer { inputLock.unlock() }
         guard inputIsAllowed() else { return }
         let whole: (dx: Int32, dy: Int32)
-        if let mapper = targetMapper {
+        if atCurrentCursor {
+            // Edge-strip deltas are receiver points. The event uses the actual
+            // pointer position even in Window mode and never moves the pointer.
+            whole = scrollRemainder.take(dxPoints: dx, dyPoints: dy)
+        } else if desktopTrackpad {
+            let g = displayGeometry()
+            whole = scrollRemainder.take(dxPoints: dx / g.scale, dyPoints: dy / g.scale)
+        } else if let mapper = targetMapper {
             // The tile under the workspace pointer, only where its window is
             // frontmost; the Mac pointer moves onto it first (no focus change).
             guard let p = mapper.mapPointer(phase: .scroll, x: nil, y: nil, dx: 0, dy: 0) else { return }
@@ -314,9 +331,14 @@ final class InputInjector {
             let v = mapper.scrollVector(dx: dx, dy: dy)
             whole = scrollRemainder.take(dxPoints: v.dx, dyPoints: v.dy)
         } else {
-            let bounds = CGDisplayBounds(displayID)
-            let scale = bounds.width > 0 ? Double(CGDisplayPixelsWide(displayID)) / bounds.width : 2
-            whole = scrollRemainder.take(dxPoints: dx / scale, dyPoints: dy / scale)
+            let g = displayGeometry()
+            // Scroll the receiver's display, never the one the cursor was left on.
+            guard let start = reentry.origin(cursor: currentCursor(), in: g.bounds, pixelScale: g.scale) else { return }
+            if !start.cursorOnDisplay {
+                guard pointerHeldButton == nil, !isDown else { return }
+                postMouseMoved(to: start.point)
+            }
+            whole = scrollRemainder.take(dxPoints: dx / g.scale, dyPoints: dy / g.scale)
         }
         guard whole.dx != 0 || whole.dy != 0 else { return }
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
@@ -324,6 +346,7 @@ final class InputInjector {
                                   wheel1: whole.dy,
                                   wheel2: whole.dx,
                                   wheel3: 0) else { return }
+        if atCurrentCursor { event.location = currentCursor() }
         event.flags = heldModifiers.flags   // see `MouseEventFlags`'s doc
         eventSink.post(event)
     }
@@ -343,30 +366,62 @@ final class InputInjector {
             postPointerMotion(to: point)
             return
         }
-        let bounds = CGDisplayBounds(displayID)
-        let point = InputCoordinateMapper.point(x: x, y: y, in: bounds)
+        let g = displayGeometry()
+        let point = InputCoordinateMapper.point(x: x, y: y, in: g.bounds, pixelScale: g.scale)
+        reentry.note(point, in: g.bounds)
         postPointerMotion(to: point)
     }
 
-    /// Relative cursor move (`PointerCommand.moveRelative`) — `dx`/`dy` in
-    /// video pixels, same convention as `handleScroll`. Moves from the
-    /// Mac's own current cursor position, never the touch location.
-    func handlePointerMoveRelative(dx: Double, dy: Double) {
+    /// Native Trackpad motion uses desktop points. Legacy relative input and a
+    /// confined Trackpad use the selected display's re-entry point.
+    /// `followsView`: a Window-mode pane's view may follow this move (Auto-Pan); by default only
+    /// Trackpad points do (`WorkspaceAutoPanWire.followsView`).
+    func handlePointerMoveRelative(dx: Double, dy: Double, trackpadPoints: Bool = false, desktopTrackpad: Bool = false,
+                                   followsView: Bool? = nil) {
         inputLock.lock()
         defer { inputLock.unlock() }
         guard inputIsAllowed(.pointerMove) else { return }
-        if let mapper = targetMapper {
-            // The workspace pointer moves freely across tiles; the Mac pointer
-            // follows only where that is safe (see WorkspaceInputTargeting).
-            guard let point = mapper.mapPointer(phase: pointerHeldButton == nil ? .hover : .drag, x: nil, y: nil, dx: dx, dy: dy) else { return }
+        guard dx.isFinite, dy.isFinite else { return }
+        if desktopTrackpad {
+            guard let point = InputCoordinateMapper.desktopRelativePoint(
+                from: currentCursor(), dx: dx, dy: dy, displayAt: desktopDisplayBounds ?? Self.activeDisplayBounds
+            ) else { return }
             postPointerMotion(to: point)
             return
         }
-        let bounds = CGDisplayBounds(displayID)
-        let scale = bounds.width > 0 ? Double(CGDisplayPixelsWide(displayID)) / bounds.width : 2
-        let current = currentCursor()
-        let point = CGPoint(x: current.x + dx / scale, y: current.y + dy / scale)
+        if let mapper = targetMapper {
+            // The workspace pointer moves freely across tiles; the Mac pointer
+            // follows only where that is safe (see WorkspaceInputTargeting).
+            guard let point = mapper.mapRelativePointer(phase: pointerHeldButton == nil ? .hover : .drag, dx: dx, dy: dy,
+                                                        followsView: followsView ?? trackpadPoints) else { return }
+            postPointerMotion(to: point)
+            return
+        }
+        let g = displayGeometry()
+        guard let start = reentry.origin(cursor: currentCursor(), in: g.bounds, pixelScale: g.scale) else { return }
+        let divisor = trackpadPoints ? 1 : g.scale
+        let point = InputCoordinateMapper.clamp(CGPoint(x: start.point.x + dx / divisor, y: start.point.y + dy / divisor),
+                                                into: g.bounds, pixelScale: g.scale)
+        reentry.note(point, in: g.bounds)
         postPointerMotion(to: point)
+    }
+
+    private static func activeDisplayBounds(at point: CGPoint) -> CGRect? {
+        var display = CGDirectDisplayID()
+        var count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(point, 1, &display, &count) == .success,
+              count > 0, CGDisplayIsActive(display) != 0 else { return nil }
+        let bounds = CGDisplayBounds(display)
+        return bounds.contains(point) ? bounds : nil
+    }
+
+    /// A plain move with no button, bringing the cursor onto this display before a press or
+    /// scroll that started while it was elsewhere.
+    private func postMouseMoved(to point: CGPoint) {
+        guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                 mouseCursorPosition: point, mouseButton: .left) else { return }
+        move.flags = heldModifiers.flags   // see `MouseEventFlags`'s doc
+        eventSink.post(move)
     }
 
     private func postPointerMotion(to point: CGPoint) {
@@ -391,8 +446,11 @@ final class InputInjector {
     /// Presses `button` down at the Mac's *current* cursor position —
     /// never a touch location, matching the chord/precision-tap product
     /// rule ("the physical centroid of the fingers should not teleport the
-    /// cursor").
-    func handlePointerDown(button: PointerButton, clickCount: Int) {
+    /// cursor"). Mirror/Extend: only on this display. With the cursor on
+    /// another display it is first moved to this session's re-entry point,
+    /// so a click never lands on a display the receiver isn't showing.
+    func handlePointerDown(button: PointerButton, clickCount: Int, desktopTrackpad: Bool = false,
+                           workspacePoint: CGPoint? = nil) {
         inputLock.lock()
         defer { inputLock.unlock() }
         guard inputIsAllowed(.pointerButton(button)) else { return }
@@ -400,12 +458,20 @@ final class InputInjector {
         let cgButton: CGMouseButton = button == .left ? .left : .right
         let type: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
         let point: CGPoint
-        if let mapper = targetMapper {
-            guard let mapped = mapper.mapPointer(phase: .down, x: nil, y: nil, dx: 0, dy: 0) else { return }
+        if desktopTrackpad {
+            point = currentCursor()
+        } else if let mapper = targetMapper {
+            guard let mapped = mapper.mapPointer(phase: .down, x: workspacePoint.map { Double($0.x) },
+                                                  y: workspacePoint.map { Double($0.y) },
+                                                  dx: 0, dy: 0) else { return }
             point = mapped
         } else {
-            point = currentCursor()
+            let g = displayGeometry()
+            guard let start = reentry.origin(cursor: currentCursor(), in: g.bounds, pixelScale: g.scale) else { return }
+            if !start.cursorOnDisplay { postMouseMoved(to: start.point) }
+            point = start.point
         }
+        guard inputIsAllowed(.pointerButton(button)) else { return }
         let clickState = Int64(max(clickCount, 1))
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: point, mouseButton: cgButton) else { return }
@@ -421,6 +487,7 @@ final class InputInjector {
         eventSink.post(event)
         pointerHeldButton = cgButton
         pointerHeldClickCount = clickState
+        pointerHeldOnDesktop = desktopTrackpad
     }
 
     /// Releases `button` at the Mac's current cursor position.
@@ -433,7 +500,7 @@ final class InputInjector {
         let cgButton: CGMouseButton = button == .left ? .left : .right
         // Window mode: the release always ends the workspace's drag binding,
         // even when its press was refused (nothing was pressed on the Mac).
-        let mapped = targetMapper?.mapPointer(phase: .up, x: nil, y: nil, dx: 0, dy: 0)
+        let mapped = pointerHeldOnDesktop ? nil : targetMapper?.mapPointer(phase: .up, x: nil, y: nil, dx: 0, dy: 0)
         // Only the episode that pressed it releases it (an unlock in between released it already).
         guard releaseIsAllowed() else { return }
         guard pointerHeldButton == cgButton else { return }   // no matching down (already released)
@@ -445,6 +512,7 @@ final class InputInjector {
         event.flags = heldModifiers.flags   // see `MouseEventFlags`'s doc
         eventSink.post(event)
         pointerHeldButton = nil
+        pointerHeldOnDesktop = false
     }
 
     func handleProximity(entering: Bool, x: Double, y: Double) {
@@ -750,7 +818,7 @@ final class InputInjector {
         ev.setIntegerValueField(.mouseEventSubtype, value: Int64(CGEventMouseSubtype.tabletPoint.rawValue))
         ev.setIntegerValueField(.tabletEventDeviceID, value: deviceID)
         ev.setDoubleValueField(.mouseEventPressure, value: pressure)
-        ev.setIntegerValueField(.tabletEventPointPressure, value: Int64((pressure * 65535.0).rounded()))
+        ev.setIntegerValueField(.tabletEventPointPressure, value: TabletPressure.pointPressure(pressure))
         ev.setDoubleValueField(.tabletEventTiltX, value: tiltX)
         ev.setDoubleValueField(.tabletEventTiltY, value: tiltY)
         ev.setDoubleValueField(.tabletEventRotation, value: rotation)
@@ -825,12 +893,40 @@ final class InputInjector {
 
     private func screenPoint(nx: Double, ny: Double) -> CGPoint {
         if let mappedOverride { return mappedOverride }
-        let bounds = CGDisplayBounds(displayID)
-        return CGPoint(x: bounds.minX + nx * bounds.width,
-                       y: bounds.minY + ny * bounds.height)
+        let g = displayGeometry()
+        return InputCoordinateMapper.point(x: nx, y: ny, in: g.bounds, pixelScale: g.scale)
     }
 
     private func currentCursor() -> CGPoint {
-        CGEvent(source: source)?.location ?? .zero
+        if let cursorLocator { return cursorLocator() }
+        return CGEvent(source: source)?.location ?? .zero
+    }
+
+    /// This display's bounds (global points) and pixels per point (2 when unknown).
+    private func displayGeometry() -> (bounds: CGRect, scale: Double) {
+        let bounds = CGDisplayBounds(displayID)
+        let scale = bounds.width > 0 ? Double(CGDisplayPixelsWide(displayID)) / bounds.width : 2
+        return (bounds, scale > 0 ? scale : 2)
+    }
+
+    /// Mirror/Extend: where receiver input takes over on this display while the Mac cursor is
+    /// elsewhere (`DisplayReentryPoint`), normalized to the display: the last spot the cursor
+    /// was seen here, else the centre. Normalized, so it is right for the display's current
+    /// bounds. Read only, and safe from any thread (the cursor echo poll reads it off the
+    /// input path).
+    func reentryNormalizedPoint() -> CGPoint {
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        return reentry.normalized ?? CGPoint(x: 0.5, y: 0.5)
+    }
+
+    /// Mirror/Extend: the Mac cursor was seen at `p` (global points). When that is on this
+    /// display it becomes this session's re-entry point (`DisplayReentryPoint`). Read only:
+    /// never moves the cursor.
+    func noteCursor(_ p: CGPoint) {
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        guard targetMapper == nil else { return }
+        reentry.note(p, in: CGDisplayBounds(displayID))
     }
 }

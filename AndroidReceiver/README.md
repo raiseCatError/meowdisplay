@@ -2,8 +2,7 @@
 
 ## Availability and requirements
 
-Android 2.0 is in **Google Play closed testing**, not a public production release.
-[Request early access](https://meowdisplay.app/android/early-access).
+Android 2.0 is available on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android).
 It requires **Android 10 or later** and [MeowDisplay 2.0 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg)
 (macOS 14+). The main Mac app shares and receives; use its sharing role to
 connect an Android receiver.
@@ -78,7 +77,4 @@ Earlier real-device testing was reported; **additional Android physical QA
 for the 2.0 release-candidate process was waived by the maintainer**. This
 does not imply every device or advanced function was verified.
 
-Android 2.0 is in **Google Play closed testing**
-([request early access](https://meowdisplay.app/android/early-access)). It is
-not in public production on Google Play; closed testing and production are
-separate milestones.
+Android 2.0 (versionCode 2000001) is public on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android).

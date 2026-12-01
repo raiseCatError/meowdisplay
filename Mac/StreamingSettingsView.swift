@@ -12,7 +12,7 @@ struct StreamingSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Video Streaming", isOn: Binding(
                         get: { controller.videoEnabled },
-                        set: { controller.requestVideoEnabled($0) }))
+                        set: { controller.requestVideoEnabled($0, preserveCaptureMode: true) }))
                     Text("Stop screen capture and streaming while keeping connected-device controls active.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -34,6 +34,14 @@ struct StreamingSettingsView: View {
                     Text(controller.streamingMode.explanation)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if controller.streamingMode == .automatic {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Adaptive Automatic (Beta)", isOn: $controller.adaptiveAutomaticBeta)
+                        Text("Adjusts frame rate, bitrate and resolution for each device from what its stream measures, never above Automatic's usual quality. Off: Automatic uses its fixed settings. Changing it restarts the streams. Not yet tuned on real hardware.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if controller.streamingMode == .custom {
                     VStack(alignment: .leading, spacing: 4) {
@@ -132,7 +140,10 @@ struct StreamingSettingsView: View {
                                 LabeledContent("A/V Sync",
                                     value: "\(session.receiverAVSyncOffsetMs >= 0 ? "+" : "")\(session.receiverAVSyncOffsetMs) ms")
                             }
-                            LabeledContent("Route", value: entry.route?.rawValue ?? "—")
+                            LabeledContent("Active Connection", value: entry.routeLabel ?? ActiveConnectionStatus.unknown.label)
+                            if let session = controller.session(for: entry.id) {
+                                AdaptiveStreamUsageRows(monitor: session.sender.adaptive.monitor)
+                            }
                             // Pause/Resume here means exactly what the label
                             // says: MacSender.pauseDisplay() stops capture
                             // (video + audio) while the connection stays up
@@ -156,5 +167,26 @@ struct StreamingSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Per-device video data sent and, when active, the adaptive or data-saving
+/// operating point (#123). Refreshes every 2 s.
+private struct AdaptiveStreamUsageRows: View {
+    let monitor: AdaptiveStreamingMonitor
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let snapshot = monitor.snapshot()
+            VStack(alignment: .leading, spacing: 2) {
+                LabeledContent("Video Data Sent", value: AdaptiveUsageText.payload(snapshot))
+                Text("App video payload only, not what a carrier bills.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let plan = AdaptiveUsageText.plan(snapshot) {
+                    LabeledContent("Operating Point", value: plan)
+                }
+            }
+        }
     }
 }

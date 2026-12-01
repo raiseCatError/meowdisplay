@@ -75,6 +75,10 @@ private struct ReceiverOverviewPage: View {
                     Spacer()
                 }
                 .accessibilityElement(children: .combine)
+                ReceiverActiveConnectionRow(status: ActiveConnectionStatus.current(
+                    connected: receiver.connected,
+                    connecting: receiver.session.phase == .connecting || receiver.session.phase == .reconnecting,
+                    path: receiver.connectionPath))
                 if let peerMessage {
                     Label(peerMessage, systemImage: "exclamationmark.triangle")
                         .font(.caption)

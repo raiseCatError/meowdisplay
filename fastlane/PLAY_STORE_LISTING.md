@@ -149,6 +149,9 @@ To test a live session: install MeowDisplay on a Mac with macOS 14 or later (htt
 
 ## Testing track
 
+Android 2.0 (versionCode 2000001) is now in production on Google Play. The
+requirement below is kept as the record of how production access was gained.
+
 The developer account is a personal account created after 13 November 2023:
 production access needs a **closed test with at least 12 testers opted in
 for 14 consecutive days**, then **Apply for production** on the Dashboard

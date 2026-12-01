@@ -2,8 +2,8 @@
 
 **MeowDisplay 2.0 is the stable Mac and iPhone/iPad release.** The main Mac
 app shares and receives; the separate Receiver-only app remains available.
-Android 2.0 is in closed testing and works with Mac 2.0 or later (it doesn't get the 2.1 features; see [COMPATIBILITY.md](COMPATIBILITY.md)). Android requires Android 10+ and has no USB
-transport. See [platform availability](README.md#platform-availability--november-2-2026).
+Android 2.0 is on Google Play and works with Mac 2.0 or later (it doesn't get the 2.1 features; see [COMPATIBILITY.md](COMPATIBILITY.md)). Android requires Android 10+ and has no USB
+transport. See [platform availability](README.md#platform-availability).
 
 
 What each receiving app can do today: iPhone/iPad (iOS), Android, and Mac Receiver.
@@ -71,6 +71,11 @@ Release availability and implementation rows reconciled on 2026-11-02 against
 | Viewport rotation, Snap Rotation | Yes | No | — | Android draws on a SurfaceView, which can't rotate |
 | Picture in Picture | Yes | Yes | — | Android verified physically |
 | Performance overlay | Yes | Yes | Yes | Android shows fps, bitrate, decode, latency, rtt, drops. Mac Receiver: System → Performance Overlay |
+| Display arrangement map in Stage Peek | Yes | No | No | Uses the catalog's display positions (`x`, `y`, `scale`, `hz`, `mirrorOf`, `own`, `meow`); older Macs keep the grid. Unit-tested and built, no physical QA yet |
+| Full-screen display overview (pan, zoom, Fit All, select) | Yes | No | No | Unit-tested and built, no physical QA yet |
+| Edit display arrangement | Yes | No | No | Needs control and the `displayArrange` feature. The Mac's owner confirms on the Mac; without Keep the Mac reverts after `revertIn` seconds. Unit-tested and built, no physical QA yet |
+| Identify displays, Move Cursor Here | Yes | No | No | Part of the `displayArrange` feature; Move Cursor Here needs control. Unit-tested and built, no physical QA yet |
+| Mac cursor shown in the display overview | Yes | No | No | The Mac reports it only while the overview is open (renewed every 60 s, stops 120 s after the last renewal). Unit-tested and built, no physical QA yet |
 
 ## Audio
 
@@ -92,6 +97,9 @@ Release availability and implementation rows reconciled on 2026-11-02 against
 | Command shortcuts | Yes | Partial | Yes | Android needs Control Key Types ⌘ (Android keeps Meta for itself) |
 | Typing goes only to the active tile's window | Yes | Yes | Yes | Mac checks focus; verified with Android |
 | Typing strip above the keyboard; Zoom While Typing follows the Mac's text caret | Yes | Yes | — | Strip checked on both phones; caret follow needs Accessibility on the Mac and is unit-tested only |
+| Receiver input keeps the Mac cursor on the receiver's display (Mirror, Extend) | Yes | Yes | Yes | Mac-side change, so every receiver gets it. Unit-tested, no physical QA yet |
+| Off-display cursor locator, re-entry ring | Yes | No | Yes | Android ignores the extra `cursor` fields safely. Unit-tested and built, no physical QA yet |
+| Off-pane cursor locator (Window mode) | Yes | No | Yes | Unit-tested and built, no physical QA yet |
 
 ## Files and clipboard
 

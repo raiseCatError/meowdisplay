@@ -2,8 +2,8 @@
 
 Implementation rows updated for 2.0 on 2026-11-02 against `dev`. The
 Verification section below preserves its earlier test-run record; this edit
-does not claim new device testing. Android 2.0 is in closed testing, requires
-Android 10+ and Mac 2.0, and has no USB transport. See [PARITY.md](../PARITY.md).
+does not claim new device testing. Android 2.0 is on Google Play, requires
+Android 10+ and Mac 2.0 or later, and has no USB transport. See [PARITY.md](../PARITY.md).
 
 
 The Android receiver's controls, input and adaptive layout are a port of the

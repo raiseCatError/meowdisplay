@@ -34,6 +34,11 @@ struct WorkspaceTileAssignment: Equatable, Sendable {
     /// This pane's own zoom (0.7x-8x of its fit/fill size) and centre. The whole source is
     /// always captured; the zoom is applied when composing, never as a capture crop.
     var zoom = WorkspacePaneZoom.identity
+    /// The zoom the receiver asked for, once Auto-Pan moved `zoom` away from it; nil while
+    /// `zoom` is the requested one.
+    var requestedZoom: WorkspacePaneZoom? = nil
+    /// What the receiver asked for.
+    var askedZoom: WorkspacePaneZoom { requestedZoom ?? zoom }
     /// The receiver's counter for this pane's view: echoed once a frame with it was composed.
     var viewEpoch = 0
     /// Bumped whenever this tile's window changes: frames, held input and
@@ -42,6 +47,12 @@ struct WorkspaceTileAssignment: Equatable, Sendable {
     /// A whole display in this tile (Full Desktop as a tile source). `windowID` is then its
     /// reserved key (`WorkspaceSource.displayKey`), so window-keyed maps never collide.
     var displayID: UInt32? = nil
+    /// The Overview pane (`"overview": true`): every listed display in its arrangement. `windowID`
+    /// is `WorkspaceSource.overviewKey`, `displayID` nil; `zoom` is the Mac's camera
+    /// (`OverviewPaneLayout.paneZoom`) over the arrangement's bounds.
+    var isOverview = false
+    /// A Mac window (not a display, not the Overview).
+    var isWindow: Bool { displayID == nil && !isOverview }
     /// A floating pane (`layer: "float"`, only from a receiver that said `ws` 2 to a Mac that
     /// offers `windowFloat`): drawn after every tiled pane, in `z` order, and hit first.
     var isFloat = false
@@ -114,6 +125,24 @@ enum WorkspaceRequestValidator {
             // Older receivers send `crop` (a capture crop); it is ignored: the pane shows the whole source.
             let zoom = WorkspacePaneZoom(wire: item["zoom"]) ?? .identity
             let epoch = min(max(item["view"] as? Int ?? 0, 0), Int(Int32.max))
+            if (item["overview"] as? Bool) == true {
+                // Every listed display, once in the layout. Fit and the viewport follow the pane request.
+                guard !displays.isEmpty else { rejected[id] = "unavailable"; continue }
+                let key = WorkspaceSource.overviewKey
+                guard !accepted.contains(where: { $0.isOverview }) else { rejected[id] = "duplicateWindow"; continue }
+                let generation: UInt64
+                if let old = previous[id], old.isOverview {
+                    generation = old.assignmentGeneration
+                } else {
+                    generation = nextGeneration
+                    nextGeneration += 1
+                }
+                accepted.append(WorkspaceTileAssignment(
+                    tileID: id, rect: rect, windowID: key, windowGeneration: 0, pid: 0, bundleID: "", follow: .window,
+                    rotation: .none, fit: fit, zoom: zoom,
+                    viewEpoch: epoch, assignmentGeneration: generation, isOverview: true, isFloat: isFloat, z: z, isLifted: lifted))
+                continue
+            }
             if let raw = item["display"] {
                 // A whole display: only one this Mac listed, at most once in the layout.
                 guard let displayID = (raw as? Int).flatMap({ UInt32(exactly: $0) }), displays[displayID] != nil else {
@@ -175,6 +204,9 @@ enum InputMapPhase: Sendable { case down, drag, hover, up, scroll }
 protocol InputTargetMapper: AnyObject, Sendable {
     /// `x`/`y` nil: at the workspace pointer, moved by `dx`/`dy` canvas pixels.
     func mapPointer(phase: InputMapPhase, x: Double?, y: Double?, dx: Double, dy: Double) -> CGPoint?
+    /// Relative motion at the workspace pointer. `followsView`: a pane's view may follow it
+    /// (Auto-Pan) — the receiver's own relative pointer (Trackpad mode, precision movement).
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint?
     /// A scroll delta in canvas pixels -> Mac points for the tile under the
     /// pointer (scale and rotation applied).
     func scrollVector(dx: Double, dy: Double) -> CGVector
@@ -182,6 +214,15 @@ protocol InputTargetMapper: AnyObject, Sendable {
     /// Where canvas point `x`/`y` (normalized) lands on the Mac, without
     /// changing hover, focus or bindings. Nil outside every tile.
     func locate(x: Double, y: Double) -> CGPoint?
+    /// Held input was cancelled (revoke, View Only, pause, lock, disconnect): end any drag
+    /// binding, whose release will never arrive, so the next press goes where it lands.
+    func cancelBinding()
+}
+
+extension InputTargetMapper {
+    func mapRelativePointer(phase: InputMapPhase, dx: Double, dy: Double, followsView: Bool) -> CGPoint? {
+        mapPointer(phase: phase, x: nil, y: nil, dx: dx, dy: dy)
+    }
 }
 
 /// Where one input event goes. Hover, active tile and the Mac's own focus are
@@ -232,6 +273,8 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private(set) var pointerKey: String?
     static let paneCursorLimit = 64
 
+    static let displayEdgeInset = 1e-3
+
     func transform(for a: WorkspaceTileAssignment) -> TileContentTransform? {
         guard let frame = drawnFrame(a.windowID), frame.width > 0, frame.height > 0 else { return nil }
         let tile = a.rect.scaled(to: WorkspaceSize(width: canvas.width, height: canvas.height))
@@ -254,7 +297,13 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     private func global(_ a: WorkspaceTileAssignment, _ p: WorkspacePoint, clamped: Bool) -> CGPoint? {
         guard let t = transform(for: a), let frame = drawnFrame(a.windowID) else { return nil }
         let q = WorkspacePoint(x: p.x * canvas.width, y: p.y * canvas.height)
-        guard let s = clamped ? t.clampedSourcePoint(fromCanvas: q) : t.sourcePoint(fromCanvas: q) else { return nil }
+        guard var s = clamped ? t.clampedSourcePoint(fromCanvas: q) : t.sourcePoint(fromCanvas: q) else { return nil }
+        if WorkspaceSource.isDisplayKey(a.windowID) {
+            // A display's far edge is the next display's first column: stay on this one (a
+            // turned pane can put either edge under the pointer).
+            s = WorkspacePoint(x: min(s.x, max(frame.width - Self.displayEdgeInset, 0)),
+                               y: min(s.y, max(frame.height - Self.displayEdgeInset, 0)))
+        }
         return CGPoint(x: frame.minX + s.x, y: frame.minY + s.y)
     }
 
@@ -326,10 +375,65 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     mutating func resolveRelative(dx: Double, dy: Double) -> Target? {
         guard canvas.width > 0, canvas.height > 0 else { return nil }
         var p = WorkspacePoint(x: pointer.x + dx / canvas.width, y: pointer.y + dy / canvas.height)
-        if let a = assignment(boundTile) ?? assignment(activeTile), let box = pointerBox(a) {
-            p = Self.clamp(p, to: box)
+        if var a = assignment(boundTile) ?? assignment(activeTile) {
+            if followsRelativeInput, let followed = follow(a, to: p) {
+                p = followed
+                a = assignment(a.tileID) ?? a
+            }
+            if let box = pointerBox(a) { p = Self.clamp(p, to: box) }
         }
         return resolve(.move, at: p)
+    }
+
+    // MARK: Auto-Pan (Trackpad mode, mice)
+
+    /// What the receiver asked to follow (`WorkspaceAutoPanWire`); an older receiver: Overview only.
+    var autoPan = WorkspaceAutoPanWire.legacy
+
+    /// Panes whose view the pointer moved since the engine last looked (`takeFollowedTiles`),
+    /// with the view each had before.
+    private(set) var followedTiles: [String: WorkspacePaneZoom] = [:]
+
+    /// Whether pane `a` follows the pointer near its edges. The Overview pane has its own camera.
+    /// Whether the relative motion being resolved may move a pane's view: the receiver's own
+    /// relative pointer (`InputTargetMapper.mapRelativePointer`).
+    var followsRelativeInput = true
+
+    func followsPointer(_ a: WorkspaceTileAssignment) -> Bool {
+        guard !a.isOverview, !a.isLifted else { return false }
+        return a.isFloat ? autoPan.floats : autoPan.panes
+    }
+
+    /// Relative motion to normalized canvas point `p` in pane `a`, as the Overview pane does it:
+    /// the pointer moves over the pane's whole picture (not only what shows), and the view moves
+    /// with it near the pane's edges (`EdgeAutoPan`). Returns where the pointer lands after the
+    /// view moved, or nil when the view stays (then the pointer is kept on the picture as before).
+    private mutating func follow(_ a: WorkspaceTileAssignment, to p: WorkspacePoint) -> WorkspacePoint? {
+        // A picture at a free angle has empty corners inside its box: only right angles follow.
+        guard followsPointer(a), a.rotation.isRightAngle, let t = transform(for: a) else { return nil }
+        let content = t.contentRect
+        guard content.width > 0, content.height > 0 else { return nil }
+        // On the picture, a hair inside both edges: turned, either edge can be the window's far one.
+        let eps = 1e-6
+        let q = WorkspacePoint(x: min(max(p.x * canvas.width, content.x + eps), max(content.maxX - eps, content.x)),
+                               y: min(max(p.y * canvas.height, content.y + eps), max(content.maxY - eps, content.y)))
+        guard let zoom = t.following(cursor: q), let i = assignments.firstIndex(where: { $0.tileID == a.tileID }),
+              let source = t.unclampedSourcePoint(fromCanvas: q) else { return nil }
+        if followedTiles[a.tileID] == nil { followedTiles[a.tileID] = assignments[i].zoom }
+        assignments[i].requestedZoom = assignments[i].askedZoom
+        assignments[i].zoom = zoom
+        guard let moved = transform(for: assignments[i]) else { return nil }
+        let r = moved.canvasPoint(fromSource: source)
+        return WorkspacePoint(x: r.x / canvas.width, y: r.y / canvas.height)
+    }
+
+    /// The panes whose view followed the pointer since the last call: the view each was asked
+    /// for, and the one it shows now.
+    mutating func takeFollowedTiles() -> [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)] {
+        defer { followedTiles.removeAll() }
+        var out: [String: (asked: WorkspacePaneZoom, now: WorkspacePaneZoom)] = [:]
+        for id in followedTiles.keys { if let a = assignment(id) { out[id] = (a.askedZoom, a.zoom) } }
+        return out
     }
 
     // MARK: Pane cursors (Trackpad mode)
@@ -386,8 +490,43 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
         return (pointer.x, pointer.y, t.scale / canvas.width, t.scale / canvas.height, a.rotation.rawValue)
     }
 
+    /// Puts the workspace pointer at canvas point `p` (normalized) without resolving input: the
+    /// Overview pane keeps it on the real Mac cursor.
+    mutating func placePointer(at p: WorkspacePoint) {
+        pointer = WorkspacePoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+        if let a = assignment(boundTile) ?? tile(at: pointer) { remember(a) }
+    }
+
+    /// The pane relative motion moves in now: the one a drag is bound to, else the focused one.
+    var relativeTile: String? { boundTile ?? activeTile }
+
+    /// The pane a scroll goes to now: the bound one, else the one under the pointer.
+    var scrollTile: WorkspaceTileAssignment? { assignment(boundTile) ?? tile(at: pointer) }
+
+    /// A pane's zoom changed on the Mac (the Overview's camera following the cursor): nothing else.
+    mutating func setZoom(_ zoom: WorkspacePaneZoom, tile: String) {
+        guard let i = assignments.firstIndex(where: { $0.tileID == tile }) else { return }
+        assignments[i].zoom = zoom
+    }
+
     /// Re-resolve at the current pointer (pointer buttons press where the cursor is).
     mutating func resolveAtPointer(_ phase: Phase) -> Target? { resolve(phase, at: pointer) }
+
+    /// A relative Overview click stays bound to its pane even when its real cursor is off-canvas.
+    mutating func resolveOverviewButton(_ phase: InputMapPhase, tile: String) -> Bool {
+        guard assignment(tile)?.isOverview == true, (boundTile ?? activeTile) == tile else { return false }
+        switch phase {
+        case .down:
+            boundTile = tile
+            return true
+        case .up:
+            guard boundTile == tile else { return false }
+            boundTile = nil
+            return true
+        case .hover, .drag, .scroll:
+            return false
+        }
+    }
 
     /// The keyboard target: the active tile, if it still has a live window.
     var keyboardTarget: WorkspaceTileAssignment? {
@@ -438,9 +577,10 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
     /// (`kx`/`ky`: normalized to the canvas width and height — the pane's own scale with Fit,
     /// Fill and zoom) and the pane's rotation in degrees. The receiver sizes and turns its
     /// cursor sprite from these, so it keeps its shape in a pane of any shape.
-    func cursorPlacement(forGlobal g: CGPoint) -> (x: Double, y: Double, kx: Double, ky: Double, rotation: Int)? {
+    /// `tileID`: only in that pane.
+    func cursorPlacement(forGlobal g: CGPoint, in tileID: String? = nil) -> (x: Double, y: Double, kx: Double, ky: Double, rotation: Int)? {
         guard canvas.width > 0, canvas.height > 0 else { return nil }
-        for a in frontToBack {
+        for a in frontToBack where tileID == nil || a.tileID == tileID {
             guard let frame = drawnFrame(a.windowID), frame.contains(g), let t = transform(for: a) else { continue }
             let q = t.canvasPoint(fromSource: WorkspacePoint(x: g.x - frame.minX, y: g.y - frame.minY))
             guard let visible = t.visibleRect, visible.contains(q) else { continue }
@@ -450,6 +590,24 @@ struct WorkspaceInputTargeting: Equatable, Sendable {
             return (n.x, n.y, t.scale / canvas.width, t.scale / canvas.height, a.rotation.rawValue)
         }
         return nil
+    }
+
+    /// The Mac cursor while it is over no pane: where it would be in the ACTIVE pane's picture
+    /// (normalized canvas, outside that pane) and the pane's visible rectangle (normalized), so
+    /// the receiver can point from that pane toward it. The pane's mapping is affine, so a point
+    /// past the window's edge extends naturally. Nil without an active pane with a live window,
+    /// or when the point falls inside the pane's visible picture (under a float covering it:
+    /// pointing into the pane would be wrong).
+    func offPaneCursor(forGlobal g: CGPoint) -> (x: Double, y: Double, pane: WorkspaceRect)? {
+        guard canvas.width > 0, canvas.height > 0, g.x.isFinite, g.y.isFinite,
+              let a = assignment(activeTile), let frame = drawnFrame(a.windowID),
+              let t = transform(for: a), let visible = t.visibleRect,
+              visible.width > 0, visible.height > 0 else { return nil }
+        let q = t.canvasPoint(fromSource: WorkspacePoint(x: g.x - frame.minX, y: g.y - frame.minY))
+        guard q.x.isFinite, q.y.isFinite, !visible.contains(q) else { return nil }
+        return (q.x / canvas.width, q.y / canvas.height,
+                WorkspaceRect(x: visible.x / canvas.width, y: visible.y / canvas.height,
+                              width: visible.width / canvas.width, height: visible.height / canvas.height))
     }
 
     /// The text caret (a global rectangle in points) in canvas coordinates,
@@ -534,7 +692,7 @@ enum WorkspaceKeyboardGate {
                        focusedWindowIsChild: Bool) -> Decision {
         guard let active else { return .noActiveTile }
         // A desktop tile types wherever the Mac's focus is, as Mirror does.
-        if active.displayID != nil { return .deliver }
+        if active.displayID != nil || active.isOverview { return .deliver }
         guard frontmostPID == active.pid else { return .hostFocusElsewhere }
         guard let focusedWindowID else { return .deliver }   // app in front, no window info (AX unavailable): its own window or nothing
         if focusedWindowID == active.windowID || focusedWindowIsChild || active.follow == .app { return .deliver }
@@ -724,6 +882,31 @@ enum WorkspaceCaptureSizing {
                        (maxPixels / (source.width * source.height)).squareRoot())
         func even(_ v: Double) -> Double { max(2, (v / 2).rounded() * 2) }
         return CGSize(width: even(source.width * perPoint), height: even(source.height * perPoint))
+    }
+}
+
+/// An Overview pane's captures: one per display, each at the pixels it covers in the pane now
+/// (`WorkspaceCaptureSizing`, so zooming in gets sharper up to the display's own pixels). A display
+/// wholly outside the pane is kept at its zoom-1 size and `hiddenFPS`, ready when the view reaches it.
+enum OverviewPaneCapturePlan {
+    struct Request: Equatable {
+        var size: CGSize
+        var fps: Int
+    }
+
+    static let hiddenFPS = 1
+
+    /// `backingScales`: each display's pixels per point (2 when unknown). `fps`: the pane's budget.
+    static func requests(_ layout: OverviewPaneLayout, backingScales: [UInt32: Double], fps: Int) -> [UInt32: Request] {
+        var out: [UInt32: Request] = [:]
+        for d in layout.displays {
+            let visible = layout.visibleRect(for: d) != nil
+            let size = WorkspaceCaptureSizing.size(source: CGSize(width: d.bounds.width, height: d.bounds.height),
+                                                   drawScale: visible ? layout.scale : layout.fitScale,
+                                                   backingScale: backingScales[d.id] ?? 2)
+            out[d.id] = Request(size: size, fps: visible ? max(fps, 1) : min(max(fps, 1), hiddenFPS))
+        }
+        return out
     }
 }
 

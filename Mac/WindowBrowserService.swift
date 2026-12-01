@@ -1,13 +1,14 @@
 import AppKit
 import CoreImage
+import os
 @preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 // Browsing for one receiver session, in EVERY display mode: Stage Peek, search
 // and Launchpad open over Mirror and Extend without switching to Window mode,
 // so the Mac must list windows, displays and apps (and send stills) there too.
-// Read-only, except `launch`, which needs the session's input grant. The Window
-// mode engine shares this service's identity ledger, so a window keeps one
+// Launch, close, and restore use the session's input grant. The Window mode
+// engine shares this service's identity ledger, so a window keeps one
 // `gen` across modes and a tile picked in Mirror is accepted in Window mode.
 
 /// What the thumbnail scheduler should do with one request, given the cache.
@@ -128,10 +129,40 @@ struct DisplayCatalogEntry: Equatable, Sendable {
     var frame: CGRect
     var isMain: Bool
     var isVirtual: Bool
+    /// Pixels per point, nil when unknown.
+    var scale: Double?
+    var refreshHz: Int = 0
+    var mirrorOf: UInt32?
+    /// A MeowDisplay-managed virtual display of any session.
+    var isMeow = false
+    /// A virtual display owned by this session (implies `isMeow`).
+    var isOwn = false
+    var displayUUID: String? = nil
 
     var wire: [String: Any] {
-        ["id": Int(displayID), "name": String(name.prefix(80)), "w": Int(frame.width.rounded()), "h": Int(frame.height.rounded()),
-         "main": isMain, "virtual": isVirtual]
+        var out: [String: Any] = [
+            "id": Int(displayID), "name": String(name.prefix(80)), "w": Int(frame.width.rounded()), "h": Int(frame.height.rounded()),
+            "main": isMain, "virtual": isVirtual,
+            "x": Int(frame.origin.x.rounded()), "y": Int(frame.origin.y.rounded()),
+            "meow": isMeow, "own": isOwn,
+        ]
+        if let scale { out["scale"] = scale }
+        if refreshHz > 0 { out["hz"] = refreshHz }
+        if let mirrorOf { out["mirrorOf"] = Int(mirrorOf) }
+        if let displayUUID { out["uuid"] = displayUUID }
+        return out
+    }
+
+    /// Builds an entry from plain values; ownership comes from the registry sets, never names.
+    static func make(id: UInt32, name: String, frame: CGRect, isMain: Bool, isVirtual: Bool,
+                     pixelWidth: Int, refreshHz: Double, mirrorOf: UInt32?,
+                     meowIDs: Set<UInt32>, ownIDs: Set<UInt32>) -> DisplayCatalogEntry {
+        let own = ownIDs.contains(id)
+        return DisplayCatalogEntry(
+            displayID: id, name: name, frame: frame, isMain: isMain, isVirtual: isVirtual,
+            scale: pixelWidth > 0 && frame.width > 0 ? Double(pixelWidth) / Double(frame.width) : nil,
+            refreshHz: refreshHz.isFinite && refreshHz > 0 ? Int(refreshHz.rounded()) : 0,
+            mirrorOf: mirrorOf, isMeow: own || meowIDs.contains(id), isOwn: own)
     }
 }
 
@@ -153,6 +184,8 @@ final class WindowBrowserService: @unchecked Sendable {
     private var refreshQueuedCatalog: Bool?
     private var lastCatalogRequestAt: TimeInterval = 0
     private var active = true
+    private let allowsStills: Bool
+    private let stillAuthority: OSAllocatedUnfairLock<(active: Bool, generation: UInt64)>
     private var stopped = false
     private var scheduler = ThumbnailScheduler()
     private var stills: [UInt32: Data] = [:]
@@ -166,6 +199,8 @@ final class WindowBrowserService: @unchecked Sendable {
     var sendMessage: (([String: Any]) -> Void)?
     /// Every new listing, for the Window-mode engine (on this service's queue).
     var onSnapshot: ((WindowCatalogSnapshot) -> Void)?
+    /// Virtual displays owned by this session (the sender's registry, never names).
+    var ownDisplayIDs: () -> Set<UInt32> = { [] }
     /// The latest WHOLE-window frame a tile streams, if any: a free, exact still.
     /// A pane's live frame of this window and where its content sits (pixels, top-left).
     var liveFrame: ((UInt32) -> (CVPixelBuffer, CGRect)?)?
@@ -180,21 +215,40 @@ final class WindowBrowserService: @unchecked Sendable {
     /// A new listing shortly after a launch, so the app's window reaches the receiver (tests turn it off).
     var refreshesAfterLaunch = true
 
-    init(hostID: String) { self.hostID = hostID }
+    init(hostID: String, allowsStills: Bool = true) {
+        self.hostID = hostID
+        self.allowsStills = allowsStills
+        stillAuthority = OSAllocatedUnfairLock(initialState: (allowsStills, 0))
+    }
+
+    private func setStillCaptureActive(_ active: Bool) {
+        stillAuthority.withLock {
+            guard $0.active != active else { return }
+            $0 = (active, $0.generation &+ 1)
+        }
+    }
+
+    private var stillCaptureGeneration: UInt64? {
+        stillAuthority.withLock { $0.active ? $0.generation : nil }
+    }
 
     /// Paused, Video Off or not admitted: no listings or stills leave the Mac. Active again (a new
     /// admitted connection, or a resume): icons are answered afresh, since the receiver may have
     /// restarted and lost them while this session stayed.
     func setActive(_ value: Bool) {
+        setStillCaptureActive(value && allowsStills)
         queue.async { [self] in
             if value, !active { icons.reset() }
             active = value
+            if !value { stopCursorWatch() }
         }
     }
 
     func stop() {
+        setStillCaptureActive(false)
         queue.async { [self] in
             stopped = true; active = false
+            stopCursorWatch()
             sendMessage = nil; onSnapshot = nil; liveFrame = nil
             stills.removeAll()
         }
@@ -212,14 +266,27 @@ final class WindowBrowserService: @unchecked Sendable {
         queue.sync { Dictionary(displays.map { ($0.displayID, $0.frame) }, uniquingKeysWith: { a, _ in a }) }
     }
 
+    /// The displays an Overview pane shows, by id order: the listed ones except MeowDisplay's own
+    /// virtual displays (any session's, as live thumbnails leave out, or the pane would show itself)
+    /// and mirrors (they repeat the display they mirror).
+    func overviewDisplays() -> [OverviewPaneLayout.Display] {
+        queue.sync {
+            displays.filter { !$0.isOwn && !$0.isMeow && $0.mirrorOf == nil }.sorted { $0.displayID < $1.displayID }.map {
+                OverviewPaneLayout.Display(id: $0.displayID, bounds: WorkspaceRect(x: $0.frame.minX, y: $0.frame.minY,
+                                                                                  width: $0.frame.width, height: $0.frame.height))
+            }
+        }
+    }
+
     // MARK: Messages (admitted session only; MacSender gates)
 
     /// `controlStillAllowed`: the session's control asked again (side-effect free) right before an
     /// app opens.
-    func handle(type: String, message obj: [String: Any], inputGranted: Bool,
+    func handle(type: String, message obj: [String: Any], inputGranted: Bool, trackpadPeek: Bool = false,
                 controlStillAllowed: @escaping @Sendable () -> Bool = { false }) {
         queue.async { [self] in
             guard active, !stopped else { return }
+            if trackpadPeek, !controlStillAllowed() { return }
             switch type {
             case WireMessage.windowCatalogRequest:
                 let now = ProcessInfo.processInfo.systemUptime
@@ -227,6 +294,16 @@ final class WindowBrowserService: @unchecked Sendable {
                 lastCatalogRequestAt = now
                 refresh(sendCatalog: true)
             case WireMessage.windowThumbnailRequest:
+                if trackpadPeek {
+                    // An icon-only request may reuse the installed-app icon path.
+                    // No request fields can enter either still-capture path.
+                    if let bundles = obj["icons"] as? [String] {
+                        let fresh = icons.admit(bundles, now: ProcessInfo.processInfo.systemUptime)
+                        if !fresh.isEmpty { sendIcons(fresh, stillAllowed: controlStillAllowed) }
+                    }
+                    return
+                }
+                guard allowsStills else { return }
                 let ids = (obj["ids"] as? [Int] ?? []).compactMap { UInt32(exactly: $0) }
                 let width = min(max(obj["max"] as? Int ?? 240, 64), 640)
                 requestStills(Array(ids.prefix(48)), width: width)
@@ -234,7 +311,9 @@ final class WindowBrowserService: @unchecked Sendable {
                     let fresh = icons.admit(bundles, now: ProcessInfo.processInfo.systemUptime)
                     if !fresh.isEmpty { sendIcons(fresh) }
                 }
-                if let ds = obj["displays"] as? [Int] { sendDisplayStills(ds.compactMap { UInt32(exactly: $0) }.prefix(8), width: width) }
+                let ds = (obj["displays"] as? [Int] ?? []).compactMap { UInt32(exactly: $0) }
+                let detail = OverviewDisplayDetailRequest.parse(obj["detail"])
+                if !ds.isEmpty || detail != nil { sendDisplayStills(ds, width: width, detail: detail) }
             case WireMessage.appCatalogRequest:
                 let rev = obj["rev"] as? Int
                 AppCatalog.shared.current { [weak self] apps, revision in
@@ -264,8 +343,118 @@ final class WindowBrowserService: @unchecked Sendable {
                 }
             case WireMessage.windowClose:
                 closeWindow(obj, inputGranted: inputGranted)
+            case WireMessage.windowAction:
+                restoreListedWindow(obj, inputGranted: inputGranted, trackpadPeek: trackpadPeek,
+                                    controlStillAllowed: controlStillAllowed)
+            case DisplayActionsWire.identify:
+                identifyDisplays()
+            case DisplayActionsWire.moveCursor:
+                moveCursor(obj, inputGranted: inputGranted, controlStillAllowed: controlStillAllowed)
+            case DisplayActionsWire.overviewCursorWatch:
+                if let on = obj["on"] as? Bool { setCursorWatch(on) }
             default:
                 break
+            }
+        }
+    }
+
+    // MARK: Display actions (overview)
+
+    private var identifyLimit = DisplayActionRateLimit()
+    private var moveLimit = DisplayActionRateLimit()
+    private var displaysChangePending = false
+
+    /// Identify Displays: labels on the Mac screens this session was listed (main first, as the
+    /// receiver numbers them). Shows nothing of the receiver's own on the Mac beyond the label.
+    private func identifyDisplays() {
+        guard identifyLimit.admit(now: ProcessInfo.processInfo.systemUptime, interval: DisplayActionPolicy.identifyInterval),
+              !displays.isEmpty else { return }
+        var labels: [UInt32: String] = [:]
+        for (index, d) in displays.prefix(8).enumerated() {
+            labels[d.displayID] = DisplayActionPolicy.identifyLabel(index: index, name: d.name)
+        }
+        Log.info("workspace: identify displays (\(labels.count))")
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { DisplayIdentifyOverlay.show(labels, duration: DisplayActionPolicy.identifyDuration) }
+        }
+    }
+
+    /// Move Cursor Here: the centre of a listed display, with control (asked again right
+    /// before moving). The cursor echo then reports it like any other move.
+    private func moveCursor(_ obj: [String: Any], inputGranted: Bool, controlStillAllowed: @escaping @Sendable () -> Bool) {
+        guard moveLimit.admit(now: ProcessInfo.processInfo.systemUptime, interval: DisplayActionPolicy.moveInterval) else { return }
+        let listed = Dictionary(displays.prefix(8).map { ($0.displayID, $0.frame) }, uniquingKeysWith: { a, _ in a })
+        switch DisplayActionPolicy.moveCursor(obj, inputGranted: inputGranted, listed: listed) {
+        case .refuse(let why):
+            Log.info("workspace: cursorToDisplay refused (\(why))")
+        case .move(let id, let point):
+            DispatchQueue.main.async {
+                guard controlStillAllowed() else {
+                    Log.info("workspace: cursorToDisplay refused (control, at move)")
+                    return
+                }
+                // Only if the display is still where it was listed; otherwise nothing moves.
+                guard CGDisplayBounds(id).contains(point) else {
+                    Log.info("workspace: cursorToDisplay refused (display moved)")
+                    return
+                }
+                CGWarpMouseCursorPosition(point)
+                CGAssociateMouseAndMouseCursorPosition(1)
+                Log.info("workspace: cursorToDisplay \(id)")
+            }
+        }
+    }
+
+    // MARK: Overview cursor
+
+    private var cursorThrottle = OverviewCursorThrottle()
+    private var cursorTimer: DispatchSourceTimer?
+    /// Sampling period: finer than the 10 Hz send limit, so a tick that runs a little early
+    /// never delays a send by a whole period.
+    private static let cursorSamplePeriod: Double = 0.05
+
+    /// `queue` only. The receiver's overview is open (on) or closed (off). Only an active,
+    /// admitted session gets here (the sender's browsing gates); it stops again when the session
+    /// stops being active, and 120 s after the last renewal.
+    private func setCursorWatch(_ on: Bool) {
+        cursorThrottle.watch(on: on, now: ProcessInfo.processInfo.systemUptime)
+        guard on else { return stopCursorWatch() }
+        if cursorTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: Self.cursorSamplePeriod, leeway: .milliseconds(10))
+            timer.setEventHandler { [weak self] in self?.sampleCursor() }
+            cursorTimer = timer
+            timer.resume()
+        }
+    }
+
+    /// `queue` only.
+    private func stopCursorWatch() {
+        cursorTimer?.cancel()
+        cursorTimer = nil
+        cursorThrottle.reset()
+    }
+
+    /// `queue` only.
+    private func sampleCursor() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard active, !stopped, cursorThrottle.isWatching(now: now) else { return stopCursorWatch() }
+        let listed = displays.map { (id: $0.displayID, frame: $0.frame) }
+        let sample = CGEvent(source: nil).flatMap { OverviewCursorSample.make(point: $0.location, listed: listed) }
+        if let message = cursorThrottle.admit(sample, now: now) { sendMessage?(message.wire) }
+    }
+
+    /// The Mac's displays changed (attached, removed, rearranged, resized): a receiver showing
+    /// the overview gets a fresh listing instead of an old arrangement. Coalesced; only while
+    /// this session is browsing.
+    func displaysChanged() {
+        queue.async { [self] in
+            guard active, !stopped, !displaysChangePending else { return }
+            displaysChangePending = true
+            queue.asyncAfter(deadline: .now() + 0.5) { [self] in
+                displaysChangePending = false
+                guard active, !stopped else { return }
+                refresh(sendCatalog: true)
             }
         }
     }
@@ -297,6 +486,30 @@ final class WindowBrowserService: @unchecked Sendable {
         }
     }
 
+    private func restoreListedWindow(_ obj: [String: Any], inputGranted: Bool, trackpadPeek: Bool,
+                                     controlStillAllowed: @escaping @Sendable () -> Bool) {
+        guard inputGranted, obj["action"] as? String == "activate", obj["ifOffscreen"] as? Bool == true,
+              let id = (obj["window"] as? Int).flatMap({ UInt32(exactly: $0) }),
+              let gen = (obj["gen"] as? Int).flatMap({ UInt64(exactly: $0) }),
+              let entry = snapshot?.windows.first(where: { $0.windowID == id && $0.generation == gen }),
+              trackpadPeek || entry.availability == .offscreen, knows(windowID: id, generation: gen) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, controlStillAllowed(), self.knows(windowID: id, generation: gen),
+                  CGPreflightScreenCaptureAccess() else { return }
+            if entry.availability == .offscreen {
+                WindowWorkspaceEngine.restoreOffscreen(entry, stillAllowed: controlStillAllowed)
+            } else if !MissionControlMonitor.isOpenNow(),
+                      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+                      (info[kCGWindowNumber as String] as? UInt32) == id,
+                      (info[kCGWindowOwnerPID as String] as? Int32) == entry.pid,
+                      let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                      let frame = CGRect(dictionaryRepresentation: bounds), controlStillAllowed() {
+                WindowWorkspaceEngine.raise(pid: entry.pid, frame: frame)
+            }
+            self.refresh(sendCatalog: true)
+        }
+    }
+
     // MARK: Listing
 
     /// Builds a listing (one at a time) and hands it to the engine; sends it when asked.
@@ -316,9 +529,15 @@ final class WindowBrowserService: @unchecked Sendable {
             refreshStartedAt = ProcessInfo.processInfo.systemUptime
             let ledgerIn = ledgerLock.withLock { ledger }
             let includeOwn = includeOwnProcessForTesting
+            let includeDisplays = allowsStills
             Task { [weak self] in
                 let built = try? await WindowCatalogBuilder.build(ledger: ledgerIn, includeOwnProcess: includeOwn)
-                let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                let content: SCShareableContent?
+                if includeDisplays {
+                    content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                } else {
+                    content = nil
+                }
                 self?.queue.async {
                     guard let self else { return }
                     self.refreshInFlight = false
@@ -347,23 +566,37 @@ final class WindowBrowserService: @unchecked Sendable {
     private func updateDisplays(_ list: [SCDisplay]) {
         let main = CGMainDisplayID()
         scDisplays = Dictionary(list.map { ($0.displayID, $0) }, uniquingKeysWith: { a, _ in a })
+        let meowIDs = VirtualDisplayRegistry.shared.displayIDs
+        let ownIDs = ownDisplayIDs()
         displays = list.map { d in
             let screen = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d.displayID }
             let isVirtual = CGDisplayIsBuiltin(d.displayID) == 0 && CGDisplayVendorNumber(d.displayID) == 0x1234   // CGVirtualDisplay default vendor
                 || (screen?.localizedName.contains("MeowDisplay") ?? false)
-            return DisplayCatalogEntry(displayID: d.displayID, name: screen?.localizedName ?? "Display \(d.displayID)",
-                                       frame: CGDisplayBounds(d.displayID), isMain: d.displayID == main, isVirtual: isVirtual)
+            let mode = CGDisplayCopyDisplayMode(d.displayID)
+            let mirror = CGDisplayMirrorsDisplay(d.displayID)
+            var entry = DisplayCatalogEntry.make(
+                id: d.displayID, name: screen?.localizedName ?? "Display \(d.displayID)",
+                frame: CGDisplayBounds(d.displayID), isMain: d.displayID == main, isVirtual: isVirtual,
+                pixelWidth: mode?.pixelWidth ?? 0, refreshHz: mode?.refreshRate ?? 0,
+                mirrorOf: mirror == kCGNullDirectDisplay ? nil : mirror, meowIDs: meowIDs, ownIDs: ownIDs)
+            if (!entry.isVirtual && !entry.isMeow) || ownIDs.contains(d.displayID) {
+                entry.displayUUID = MirrorDisplayIdentity.uuidString(for: d.displayID)
+            }
+            return entry
         }.sorted { ($0.isMain ? 0 : 1, $0.displayID) < ($1.isMain ? 0 : 1, $1.displayID) }
     }
 
     private func sendCatalogMessage(_ snap: WindowCatalogSnapshot) {
-        sendMessage?([
+        var message: [String: Any] = [
             "type": WireMessage.windowCatalog,
-            "host": hostID,
-            "windows": snap.windows.prefix(120).map(\.wire),
-            "apps": snap.apps.prefix(60).map(\.wire),
-            "displays": displays.prefix(8).map(\.wire),
-        ])
+            "windows": snap.windows.prefix(120).map { allowsStills ? $0.wire : $0.trackpadWire },
+        ]
+        if allowsStills {
+            message["host"] = hostID
+            message["apps"] = snap.apps.prefix(60).map(\.wire)
+            message["displays"] = displays.prefix(8).map(\.wire)
+        }
+        sendMessage?(message)
         Log.info("workspace: catalog sent enumerated=\(snap.windows.count) displays=\(displays.count) apps=\(snap.apps.count)")
     }
 
@@ -378,14 +611,16 @@ final class WindowBrowserService: @unchecked Sendable {
         var list = apps.map { a -> [String: Any] in
             var m: [String: Any] = ["bundle": a.bundleID, "name": String(a.name.prefix(80))]
             if running[a.bundleID] != nil { m["running"] = true }
-            if let n = windowCounts[a.bundleID] { m["windows"] = n }
-            if let used = a.lastUsed { m["used"] = Int(used.timeIntervalSince1970) }
+            if allowsStills, let n = windowCounts[a.bundleID] { m["windows"] = n }
+            if allowsStills, let used = a.lastUsed { m["used"] = Int(used.timeIntervalSince1970) }
             return m
         }
         // Running apps that aren't installed in an app folder (a dev build, a helper) still belong in the list.
         let known = Set(apps.map(\.bundleID))
         for r in snapshot?.apps ?? [] where !known.contains(r.bundleID) {
-            list.append(["bundle": r.bundleID, "name": String(r.name.prefix(80)), "running": true, "windows": windowCounts[r.bundleID] ?? 0])
+            var app: [String: Any] = ["bundle": r.bundleID, "name": String(r.name.prefix(80)), "running": true]
+            if allowsStills { app["windows"] = windowCounts[r.bundleID] ?? 0 }
+            list.append(app)
         }
         sendMessage?(["type": WireMessage.appCatalog, "rev": revision, "apps": Array(list.prefix(AppCatalog.wireLimit))])
         lastAppRevisionSent = revision
@@ -408,6 +643,7 @@ final class WindowBrowserService: @unchecked Sendable {
     }
 
     private func pump() {
+        guard let authority = stillCaptureGeneration else { return }
         while active, !stopped, inFlight < Self.maxConcurrentStills, let id = scheduler.next() {
             guard let snap = snapshot, active, let entry = snap.windows.first(where: { $0.windowID == id }),
                   let window = snap.scWindows[id] else { scheduler.forget(id); continue }
@@ -424,7 +660,7 @@ final class WindowBrowserService: @unchecked Sendable {
                 let window = job.window
                 if let live = job.live { image = Self.downscale(live.0, content: live.1, width: width) } else if inStrip {
                     image = nil
-                } else {
+                } else if self?.stillCaptureGeneration == authority {
                     let cfg = SCStreamConfiguration()
                     let aspect = realFrame.height / max(realFrame.width, 1)
                     cfg.width = width
@@ -438,11 +674,14 @@ final class WindowBrowserService: @unchecked Sendable {
                         Log.info("workspace: still failed window=\(id) app=\(entry.bundleID) state=\(entry.availability.rawValue) code=\((error as NSError).code)")
                         image = nil
                     }
+                } else {
+                    image = nil
                 }
                 let jpeg = image.flatMap { Self.jpeg($0, quality: 0.62) }
                 self?.queue.async {
                     guard let self else { return }
                     self.inFlight -= 1
+                    guard self.stillCaptureGeneration == authority else { self.pump(); return }
                     var msg: [String: Any] = ["type": WireMessage.windowThumbnail, "id": Int(id), "gen": Int(entry.generation)]
                     if inStrip, let jpeg {
                         // A paused pane's last frame: real, but not current.
@@ -471,53 +710,88 @@ final class WindowBrowserService: @unchecked Sendable {
     private var lastDisplayStillsAt: TimeInterval = 0
 
     /// One display batch at a time, at most every 2 s (a display still is a full-screen capture).
-    private func sendDisplayStills(_ ids: ArraySlice<UInt32>, width: Int) {
+    private func sendDisplayStills(_ ids: [UInt32], width: Int, detail: OverviewDisplayDetailRequest?) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !displayStillsBusy, now - lastDisplayStillsAt >= 2 else { return }
-        let wanted = ids.compactMap { scDisplays[$0] }
+        guard let authority = stillCaptureGeneration, !displayStillsBusy, now - lastDisplayStillsAt >= 2 else { return }
+        let detail = detail.flatMap { request in
+            displays.contains(where: { $0.displayID == request.id && !$0.isMeow && !$0.isOwn }) ? request : nil
+        }
+        let ordered = detail.map { request in [request.id] + ids.filter { $0 != request.id } } ?? ids
+        let wanted = ordered.prefix(8).compactMap { scDisplays[$0] }
         guard !wanted.isEmpty else { return }
         displayStillsBusy = true
         lastDisplayStillsAt = now
         Task { [weak self] in
             defer { self?.queue.async { self?.displayStillsBusy = false } }
             for d in wanted {
-                guard let self, await self.isActive() else { return }
+                guard let self, self.stillCaptureGeneration == authority else { return }
                 // No display still while the Mac asks for its password: it could show the prompt.
                 guard !PrivacyShieldWindows.isUnlocking else { continue }
                 let cfg = SCStreamConfiguration()
-                cfg.width = width
-                cfg.height = max(Int(Double(width) * Double(d.height) / Double(max(d.width, 1))) & ~1, 2)
+                let requestedDetail = detail?.id == d.displayID ? detail : nil
+                let display = CGRect(x: 0, y: 0, width: max(d.width, 1), height: max(d.height, 1))
+                if let requestedDetail {
+                    let crop = requestedDetail.region?.rect(in: display) ?? display
+                    if requestedDetail.region != nil { cfg.sourceRect = crop }
+                    let aspect = crop.height / crop.width
+                    let nativeWidth = CGFloat(CGDisplayPixelsWide(d.displayID)) * crop.width / display.width
+                    let nativeHeight = CGFloat(CGDisplayPixelsHigh(d.displayID)) * crop.height / display.height
+                    let nativeSide = max(nativeWidth, nativeHeight)
+                    let requestedSide = CGFloat(requestedDetail.maxSide)
+                    let side = nativeSide > 0 ? min(nativeSide, requestedSide) : requestedSide
+                    cfg.width = max(Int(side / max(1, aspect)) & ~1, 2)
+                    cfg.height = max(Int(side * min(1, aspect)) & ~1, 2)
+                } else {
+                    cfg.width = width
+                    cfg.height = max(Int(CGFloat(width) * display.height / display.width) & ~1, 2)
+                }
                 cfg.showsCursor = false
                 // MeowDisplay's own windows (prompts, privacy cover) never appear in a still.
                 let own = (try? await ShareableContent.content())?
                     .applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier } ?? []
                 let filter = SCContentFilter(display: d, excludingApplications: own, exceptingWindows: [])
-                guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg),
-                      let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
+                guard self.stillCaptureGeneration == authority, !PrivacyShieldWindows.isUnlocking else { return }
+                guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else { continue }
+                let jpeg = requestedDetail == nil ? Self.jpeg(image, quality: 0.6) : Self.detailJPEG(image)
+                guard let jpeg else { continue }
                 self.queue.async { [weak self] in
-                    guard let self, self.active else { return }
-                    self.sendMessage?(["type": WireMessage.displayThumbnail, "id": Int(d.displayID), "jpeg": jpeg.base64EncodedString()])
+                    guard let self, self.stillCaptureGeneration == authority, !PrivacyShieldWindows.isUnlocking else { return }
+                    var message: [String: Any] = ["type": WireMessage.displayThumbnail, "id": Int(d.displayID),
+                                                  "jpeg": jpeg.base64EncodedString()]
+                    if let requestedDetail {
+                        message["detail"] = requestedDetail.maxSide
+                        if let region = requestedDetail.region { message["detailRegion"] = region.edges }
+                    }
+                    self.sendMessage?(message)
                 }
             }
         }
     }
 
-    private func isActive() async -> Bool {
-        await withCheckedContinuation { c in queue.async { [self] in c.resume(returning: active && !stopped) } }
+    private static func detailJPEG(_ image: CGImage) -> Data? {
+        for quality in [0.78, 0.60, 0.45] {
+            if let data = jpeg(image, quality: quality),
+               (data.count + 2) / 3 * 4 <= OverviewDisplayDetailRequest.maxBase64 { return data }
+        }
+        return nil
     }
 
-    private func sendIcons(_ bundles: [String]) {
+    private func sendIcons(_ bundles: [String], stillAllowed: @escaping @Sendable () -> Bool = { true }) {
         DispatchQueue.main.async { [weak self] in
             for bundle in bundles {
-                guard AppCatalog.shared.isKnown(bundle) || NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first != nil,
-                      let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle),
+                guard stillAllowed() else { return }
+                // The listed copy's icon (an app on an external drive or behind a link may not be
+                // the copy Launch Services knows); nothing when no copy is there.
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first != nil
+                guard AppCatalog.shared.isKnown(bundle) || running,
+                      let url = AppCatalog.shared.availableURL(for: bundle, running: running),
                       let png = Self.png(NSWorkspace.shared.icon(forFile: url.path), side: 96) else {
                     self?.queue.async { self?.icons.noIcon(bundle) }
                     continue
                 }
                 let msg: [String: Any] = ["type": WireMessage.appIcon, "bundle": bundle, "png": png.base64EncodedString()]
                 self?.queue.async {
-                    guard let self, self.active else { return }
+                    guard let self, self.active, stillAllowed() else { return }
                     self.icons.sent(bundle)
                     self.sendMessage?(msg)
                 }
@@ -561,9 +835,25 @@ final class WindowBrowserService: @unchecked Sendable {
 
 // MARK: - Installed apps (one per Mac, shared by every session)
 
+/// A mounted volume, as the app list sees it (tests make their own).
+struct AppCatalogVolume: Equatable, Sendable {
+    /// Its mount point, "/Volumes/Name".
+    var path: String
+    var isLocal: Bool
+    var isBrowsable: Bool
+}
+
 /// Every launchable app the Mac can find, from Spotlight's own index
 /// (NSMetadataQuery, live-updated on installs and removals) with a folder scan
-/// as fallback when Spotlight is off. Deduplicated by bundle id; Finder first.
+/// as fallback when Spotlight is off.
+///
+/// Where it looks: the Mac's app folders, ~/Applications, and the top-level Applications folder
+/// of each mounted local volume (where the App Store installs to an external drive), never a
+/// whole volume. Spotlight doesn't follow symlinks or Finder aliases, so links to apps in those
+/// folders are resolved too (one level, never mounting anything). Apps Launch Services merely
+/// knows about elsewhere (build products, caches, the Trash, drives long gone) are not listed;
+/// one that's running still is (`sendAppCatalog`). Deduplicated by bundle id, never by name, so
+/// two apps with the same name both stay. An app whose drive goes away leaves the list. Finder first.
 final class AppCatalog: @unchecked Sendable {
     static let shared = AppCatalog()
     static let wireLimit = 900
@@ -581,15 +871,63 @@ final class AppCatalog: @unchecked Sendable {
     private var revision = 0
     private var ready = false
     private var waiters: [([Entry], Int) -> Void] = []
+    /// Main thread only.
     private var query: NSMetadataQuery?
+    private var scopes: [URL] = []
     private var observers: [NSObjectProtocol] = []
 
-    static var searchFolders: [URL] {
-        let fm = FileManager.default
-        var dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
-            .map { URL(fileURLWithPath: $0) }
-        dirs.append(fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"))
+    static let standardFolders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
+
+    /// Where to look (tested): the standard folders and ~/Applications, then each mounted, local,
+    /// browsable volume's top-level Applications folder when `directory` finds one there (links
+    /// resolved) that isn't a folder already listed (an installer disk image's Applications is
+    /// a link to /Applications). Network volumes are left out: a stalled share must never hold up
+    /// the list.
+    static func searchFolders(home: URL, volumes: [AppCatalogVolume], directory: (URL) -> URL?) -> [URL] {
+        var dirs = standardFolders.map { URL(fileURLWithPath: $0) } + [home.appendingPathComponent("Applications")]
+        var seen = Set(dirs.map { (directory($0) ?? $0).standardizedFileURL.path })
+        for v in volumes.sorted(by: { $0.path < $1.path }) where v.isLocal && v.isBrowsable && v.path.hasPrefix("/Volumes/") {
+            let apps = URL(fileURLWithPath: v.path).appendingPathComponent("Applications")
+            guard let resolved = directory(apps), seen.insert(resolved.standardizedFileURL.path).inserted else { continue }
+            dirs.append(apps)
+        }
         return dirs
+    }
+
+    static var searchFolders: [URL] {
+        searchFolders(home: FileManager.default.homeDirectoryForCurrentUser, volumes: mountedVolumes, directory: existingDirectory)
+    }
+
+    /// The Mac's mounted volumes, hidden ones (the system's own) left out.
+    static var mountedVolumes: [AppCatalogVolume] {
+        let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeIsBrowsableKey]
+        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        return urls.map { url in
+            let v = try? url.resourceValues(forKeys: Set(keys))
+            return AppCatalogVolume(path: url.standardizedFileURL.path, isLocal: v?.volumeIsLocal ?? false,
+                                    isBrowsable: v?.volumeIsBrowsable ?? false)
+        }
+    }
+
+    static var mountedVolumeRoots: Set<String> { Set(mountedVolumes.map(\.path)) }
+
+    static func existingDirectory(_ url: URL) -> URL? {
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory) && isDirectory.boolValue ? resolved : nil
+    }
+
+    /// The external volume a path is on ("/Volumes/Name"); nil for the startup disk.
+    static func volumeRoot(of path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "Volumes" else { return nil }
+        return "/Volumes/" + parts[1]
+    }
+
+    /// The entries whose volume is still mounted (tested). An unplugged drive's apps leave the
+    /// list without the drive being touched.
+    static func available(_ entries: [String: Entry], mounted: Set<String>) -> [String: Entry] {
+        entries.filter { _, e in volumeRoot(of: e.path).map(mounted.contains) ?? true }
     }
 
     /// Sorted list (Finder first, then by name) and its revision. Starts the query on first use.
@@ -604,20 +942,27 @@ final class AppCatalog: @unchecked Sendable {
 
     func isKnown(_ bundle: String) -> Bool { lock.withLock { entries[bundle] != nil } }
 
+    /// Finder first, then by name; two apps with the same name in a fixed order (by where they are).
     static func sorted(_ list: [Entry]) -> [Entry] {
         list.sorted { a, b in
             if (a.bundleID == finderBundle) != (b.bundleID == finderBundle) { return a.bundleID == finderBundle }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            let byName = a.name.localizedCaseInsensitiveCompare(b.name)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            return (a.path, a.bundleID) < (b.path, b.bundleID)
         }
     }
 
-    /// Merge rule (tested): one entry per bundle id; /Applications beats other folders; never MeowDisplay itself.
+    /// Merge rule (tested): one entry per bundle id; /Applications beats the system folders, which
+    /// beat anywhere else on this Mac, which beats an external drive (it may be unplugged);
+    /// otherwise the shorter path, then the first by path, so the result never depends on the
+    /// order Spotlight answered in. Never MeowDisplay itself, never an app inside another app.
     static func merge(_ found: [Entry], ownBundle: String?) -> [String: Entry] {
         var out: [String: Entry] = [:]
-        func rank(_ p: String) -> Int { p.hasPrefix("/Applications/") ? 0 : p.hasPrefix("/System/") ? 1 : 2 }
+        func rank(_ p: String) -> Int { p.hasPrefix("/Applications/") ? 0 : p.hasPrefix("/System/") ? 1 : p.hasPrefix("/Volumes/") ? 3 : 2 }
+        func better(_ a: String, than b: String) -> Bool { (rank(a), a.count, a) < (rank(b), b.count, b) }
         for e in found where !e.bundleID.isEmpty && e.bundleID != ownBundle && !e.path.contains(".app/") {
             if let old = out[e.bundleID] {
-                if rank(e.path) < rank(old.path) { out[e.bundleID] = Entry(bundleID: e.bundleID, name: e.name, path: e.path, lastUsed: e.lastUsed ?? old.lastUsed) }
+                if better(e.path, than: old.path) { out[e.bundleID] = Entry(bundleID: e.bundleID, name: e.name, path: e.path, lastUsed: e.lastUsed ?? old.lastUsed) }
                 else if old.lastUsed == nil, let used = e.lastUsed { out[e.bundleID]?.lastUsed = used }
             } else {
                 out[e.bundleID] = e
@@ -627,21 +972,48 @@ final class AppCatalog: @unchecked Sendable {
     }
 
     private func start() {
-        DispatchQueue.main.async { [self] in
-            guard query == nil else { return }
-            let q = NSMetadataQuery()
-            q.predicate = NSPredicate(format: "kMDItemContentType == 'com.apple.application-bundle'")
-            q.searchScopes = Self.searchFolders
-            q.notificationBatchingInterval = 2
-            let center = NotificationCenter.default
-            observers.append(center.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: q, queue: .main) { [weak self] _ in self?.collect() })
-            observers.append(center.addObserver(forName: .NSMetadataQueryDidUpdate, object: q, queue: .main) { [weak self] _ in self?.collect() })
-            query = q
-            if !q.start() { DispatchQueue.global(qos: .utility).async { self.publish(Self.scanFolders()) } }
-            // Spotlight off or slow: never leave the receiver waiting.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4) { [weak self] in
-                guard let self, !self.lock.withLock({ self.ready }) else { return }
-                self.publish(Self.scanFolders())
+        // Finding the folders touches each drive, so not on the main thread.
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let folders = Self.searchFolders
+            DispatchQueue.main.async { [self] in
+                guard query == nil else { return }
+                scopes = folders
+                let q = NSMetadataQuery()
+                q.predicate = NSPredicate(format: "kMDItemContentType == 'com.apple.application-bundle'")
+                q.searchScopes = folders
+                q.notificationBatchingInterval = 2
+                let center = NotificationCenter.default
+                observers.append(center.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: q, queue: .main) { [weak self] _ in self?.collect() })
+                observers.append(center.addObserver(forName: .NSMetadataQueryDidUpdate, object: q, queue: .main) { [weak self] _ in self?.collect() })
+                // A drive plugged in or out: its Applications folder joins or leaves the search.
+                let workspace = NSWorkspace.shared.notificationCenter
+                for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+                    observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.volumesChanged() })
+                }
+                query = q
+                if !q.start() { DispatchQueue.global(qos: .utility).async { self.publish(Self.scanFolders(folders)) } }
+                // Spotlight off or slow: never leave the receiver waiting.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4) { [weak self] in
+                    guard let self, !self.lock.withLock({ self.ready }) else { return }
+                    self.publish(Self.scanFolders(folders))
+                }
+            }
+        }
+    }
+
+    private func volumesChanged() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let folders = Self.searchFolders
+            let mounted = Self.mountedVolumeRoots
+            // Gone now, not after Spotlight's next pass.
+            self?.prune(mounted: mounted)
+            DispatchQueue.main.async {
+                guard let self, let q = self.query, folders != self.scopes else { return }
+                Log.info("workspace: app folders now \(folders.count) (a volume came or went)")
+                self.scopes = folders
+                q.stop()
+                q.searchScopes = folders
+                if !q.start() { DispatchQueue.global(qos: .utility).async { self.publish(Self.scanFolders(folders)) } }
             }
         }
     }
@@ -659,26 +1031,74 @@ final class AppCatalog: @unchecked Sendable {
         }
         q.enableUpdates()
         found.append(Self.finderEntry)
-        DispatchQueue.global(qos: .utility).async { [self] in publish(found.count > 1 ? found : Self.scanFolders()) }
+        let folders = scopes
+        DispatchQueue.global(qos: .utility).async { [self, found] in
+            publish(found.count > 1 ? found + Self.linkedApps(in: folders) + Self.scanFolders(Self.externalFolders(folders))
+                                    : Self.scanFolders(folders))
+        }
     }
+
+    /// External drives' Applications folders: listed (one level) as well as searched, since
+    /// Spotlight often doesn't index a drive (turned off for it, or a format it skips).
+    static func externalFolders(_ folders: [URL]) -> [URL] { folders.filter { volumeRoot(of: $0.path) != nil } }
 
     static var finderEntry: Entry { Entry(bundleID: finderBundle, name: "Finder", path: "/System/Library/CoreServices/Finder.app", lastUsed: nil) }
 
-    static func scanFolders() -> [Entry] {
+    /// The app a symlink or Finder alias points at, resolved without asking anyone or mounting
+    /// anything; nil when `url` isn't a link, or its target isn't an app that's there now (an
+    /// unplugged drive, a deleted app).
+    static func linkedApp(_ url: URL) -> URL? {
+        guard let v = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isAliasFileKey]) else { return nil }
+        let target: URL?
+        if v.isSymbolicLink == true {
+            target = url.resolvingSymlinksInPath()
+        } else if v.isAliasFile == true {
+            target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting])
+        } else {
+            return nil
+        }
+        guard let app = target?.standardizedFileURL, app.pathExtension.lowercased() == "app",
+              let r = try? app.resourceValues(forKeys: [.isDirectoryKey]), r.isDirectory == true else { return nil }
+        return app
+    }
+
+    /// An app bundle as an entry; nil without a bundle id.
+    static func entry(app url: URL) -> Entry? {
+        guard let b = Bundle(url: url), let id = b.bundleIdentifier, !id.isEmpty else { return nil }
+        let name = (b.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (b.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+        return Entry(bundleID: id, name: name, path: url.path, lastUsed: nil)
+    }
+
+    /// Apps the folders link to (one level), at the app's own path: Spotlight lists neither the
+    /// link nor, often, the app (its folder isn't searched).
+    static func linkedApps(in folders: [URL]) -> [Entry] {
+        folders.flatMap { dir -> [Entry] in
+            let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey, .isAliasFileKey],
+                                                                      options: [.skipsHiddenFiles])) ?? []
+            return items.compactMap { linkedApp($0).flatMap(entry(app:)) }
+        }
+    }
+
+    /// Spotlight off: each folder's apps and links to apps (one level).
+    static func scanFolders(_ folders: [URL] = searchFolders) -> [Entry] {
         var found = [finderEntry]
-        for dir in searchFolders {
-            for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "app" {
-                guard let b = Bundle(url: url), let id = b.bundleIdentifier else { continue }
-                let name = (b.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                    ?? (b.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
-                found.append(Entry(bundleID: id, name: name, path: url.path, lastUsed: nil))
+        for dir in folders {
+            let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey, .isAliasFileKey],
+                                                                      options: [.skipsHiddenFiles])) ?? []
+            for url in items {
+                if let app = linkedApp(url) {
+                    if let e = entry(app: app) { found.append(e) }
+                } else if url.pathExtension == "app", let e = entry(app: url) {
+                    found.append(e)
+                }
             }
         }
         return found
     }
 
     private func publish(_ found: [Entry]) {
-        let merged = Self.merge(found, ownBundle: Bundle.main.bundleIdentifier)
+        let merged = Self.available(Self.merge(found, ownBundle: Bundle.main.bundleIdentifier), mounted: Self.mountedVolumeRoots)
         let (list, rev, toCall): ([Entry], Int, [([Entry], Int) -> Void]) = lock.withLock {
             if merged != entries || !ready { entries = merged; revision += 1 }
             ready = true
@@ -686,6 +1106,44 @@ final class AppCatalog: @unchecked Sendable {
             return (Self.sorted(Array(entries.values)), revision, w)
         }
         for w in toCall { w(list, rev) }
+    }
+
+    /// Drops the apps of volumes no longer mounted; the receiver sees a new revision.
+    private func prune(mounted: Set<String>) {
+        lock.withLock {
+            let kept = Self.available(entries, mounted: mounted)
+            if kept.count != entries.count { entries = kept; revision += 1 }
+        }
+    }
+
+    /// A listed app that can't be found any more leaves the list.
+    private func forget(_ bundle: String) {
+        lock.withLock { if entries.removeValue(forKey: bundle) != nil { revision += 1 } }
+    }
+
+    /// Where to open (or take the icon of) an app (tested): its listed copy while that's there;
+    /// otherwise (its drive unplugged, the app moved or deleted) the copy Launch Services has now,
+    /// if that one is there. An app the Mac only runs (not listed) opens from where it runs.
+    /// Nothing else: an app neither listed nor running is never opened.
+    static func openURL(listed: String?, running: Bool, mounted: Set<String>,
+                        exists: (String) -> Bool, registered: () -> URL?) -> URL? {
+        func present(_ p: String) -> Bool { (volumeRoot(of: p).map(mounted.contains) ?? true) && exists(p) }
+        if let listed, present(listed) { return URL(fileURLWithPath: listed) }
+        guard listed != nil || running, let url = registered(), present(url.path) else { return nil }
+        return url
+    }
+
+    /// `openURL` for this Mac.
+    func availableURL(for bundle: String, running: Bool) -> URL? {
+        let listed: String? = lock.withLock { entries[bundle]?.path }
+        let url = Self.openURL(listed: listed, running: running, mounted: Self.mountedVolumeRoots,
+                               exists: { FileManager.default.fileExists(atPath: $0) },
+                               registered: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) })
+        if url == nil, listed != nil {
+            Log.info("workspace: \(bundle) is no longer where it was listed; removed from the app list")
+            forget(bundle)
+        }
+        return url
     }
 
     /// How long after a background open of an app that was running without a window to look for one.
@@ -697,16 +1155,18 @@ final class AppCatalog: @unchecked Sendable {
     /// right before opening; false: nothing opens. An app that was running with no on-screen
     /// window and still has none `windowCheckDelay` after a background open is reported
     /// `window: false` (Ghostty, 2026-11-09: the background open succeeds and shows nothing).
+    /// A listed app whose copy is gone (its drive unplugged) opens from another copy Launch
+    /// Services knows, or reports a failure and leaves the list.
     func launch(_ bundle: String, reveal: Bool = false, stillAllowed: @escaping @Sendable () -> Bool = { true },
                 completion: @escaping @Sendable (AppLaunchOutcome) -> Void) {
-        let path: String? = lock.withLock { entries[bundle]?.path }
         DispatchQueue.main.async {
             guard stillAllowed() else {
                 Log.info("workspace: launch \(bundle) not opened: control ended")
                 completion(AppLaunchOutcome(ok: false)); return
             }
             let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
-            guard let url = path.map(URL.init(fileURLWithPath:)) ?? (runningApp != nil ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) : nil) else {
+            guard let url = self.availableURL(for: bundle, running: runningApp != nil) else {
+                Log.info("workspace: launch \(bundle) not opened: no copy of it is available")
                 completion(AppLaunchOutcome(ok: false)); return
             }
             let windowless = runningApp.map { AppWindowPresence.onScreenNormalWindowCount(pid: $0.processIdentifier) == 0 } ?? false
