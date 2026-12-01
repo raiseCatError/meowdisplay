@@ -1,4 +1,4 @@
-> **Historical, not maintained (marked 2026-11-12).** The 2.0 local-to-cloud handoff of 2026-10-31. 2.0.0 shipped on November 2, 2026; the branch model, release-pipeline audit and toolchain below describe that moment, not today. Current: [BRANCHING.md](BRANCHING.md), [RELEASE.md](RELEASE.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SETUP.md](SETUP.md), [CHANGELOG.md](CHANGELOG.md). [Archive index](docs/archive/README.md).
+> **Historical, not maintained (marked 2026-11-12).** The 2.0 local-to-cloud handoff of 2026-10-31. 2.0.0 shipped on November 2, 2026; the branch model, release-pipeline audit and toolchain below describe that moment, not today. Current: [BRANCHING.md](../../development/BRANCHING.md), [RELEASE.md](../../release/RELEASE.md), [ARCHITECTURE.md](../../architecture/ARCHITECTURE.md), [SETUP.md](../../SETUP.md), [CHANGELOG.md](../../../CHANGELOG.md). [Archive index](../README.md).
 
 # MeowDisplay 2.0 — cloud handoff
 

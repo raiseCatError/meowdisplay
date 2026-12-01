@@ -1,4 +1,4 @@
-> **Historical, not maintained (marked 2026-11-12).** A decision that applied to the 2.0.0 release only. Current release rules: [RELEASE.md](../RELEASE.md) and `.github/release-config.json`. [Archive index](../docs/archive/README.md).
+> **Historical, not maintained (marked 2026-11-12).** A decision that applied to the 2.0.0 release only. Current release rules: [RELEASE.md](../../release/RELEASE.md) and `.github/release-config.json`. [Archive index](../README.md).
 
 # MeowDisplay 2.0.0: Android physical QA waiver
 

@@ -4,9 +4,9 @@
 
 | Platform | Available version | Get it |
 | --- | --- | --- |
-| Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
-| Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
+| Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
 | Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
@@ -18,7 +18,7 @@ Mac app 2.0 or later; see [COMPATIBILITY.md](COMPATIBILITY.md).
 
 This covers building MeowDisplay from source, connecting your devices, and
 day-to-day use. Supported receivers are iPhone, iPad, Android and Mac; the
-sending computer must be a Mac. See the [README](README.md) for what the
+sending computer must be a Mac. See the [README](../README.md) for what the
 project is and its current capabilities, and [PARITY.md](PARITY.md) for
 differences between receiver platforms.
 
@@ -139,13 +139,13 @@ cd AndroidReceiver
 
 Use JDK 17 with Android SDK platform 36. The debug app has a separate
 application ID; release bundles are signed only with the configured upload
-key. See [AndroidReceiver/README.md](AndroidReceiver/README.md) for Android
+key. See [AndroidReceiver/README.md](../AndroidReceiver/README.md) for Android
 build flags, emulator tests and signing notes.
 
 **Android USB is not implemented.** Connect Android over local Wi-Fi or
 a private-network Remote route (for example Tailscale) after pairing.
 No Windows or Linux sending/receiving apps currently exist; those are
-[unplanned idea discussions](CONTRIBUTING.md#features-versus-ideas).
+[unplanned idea discussions](../CONTRIBUTING.md#features-versus-ideas).
 
 ## Required permissions
 
@@ -166,7 +166,7 @@ reopen the app.
 On first connection between a Mac and a device, both sides display a short
 authentication code (SAS). Confirm it matches on both ends before accepting
 — this is what pins the encrypted session to that specific peer going
-forward. See [PROTOCOL.md](PROTOCOL.md) for the underlying handshake.
+forward. See [PROTOCOL.md](architecture/PROTOCOL.md) for the underlying handshake.
 
 ## USB setup (iPhone and iPad)
 
@@ -192,7 +192,7 @@ sign in to [Tailscale](https://tailscale.com) on both the Mac and the
 receiving device, then add the Mac's Tailscale address as a remote endpoint
 in the app's connection/endpoint settings. The endpoint address is only a
 routing hint — the same pairing-derived encrypted session still authenticates
-the connection; see [README.md § Security](README.md#security).
+the connection; see [README.md § Security](../README.md#security).
 
 ### On Android
 
@@ -282,7 +282,7 @@ Screen Recording permission as Mirror and Extend and needs no virtual display.
 To turn it off for every device, clear **Let devices show individual windows**
 under Settings → Displays → Windows on the Mac. How it works, how to switch
 between Window view and the whole screen, and its limits are in
-[WINDOW_MODE.md](WINDOW_MODE.md).
+[WINDOW_MODE.md](features/WINDOW_MODE.md).
 
 Windows in Stage Manager's side strip don't stream live. Under Settings →
 System → Stage Manager on the Mac, **Set Up Automatically** prepares two
@@ -312,12 +312,12 @@ control the Mac. This requires Accessibility permission, the Mac's
 **Allow Input** master switch, and permission for the current session.
 Connecting alone never grants control: use **Request Control** in receiver
 Settings. **Always Allow Requests** skips the Mac prompt but still requires
-that request each session. See [Allow Input & control requests](README.md#allow-input--control-requests).
+that request each session. See [Allow Input & control requests](../README.md#allow-input--control-requests).
 
 Receivers can still view the Mac with input off. The main Mac app's receiver
 role and the separate Mac Receiver use the same request: once the sending Mac allows it, the receiving Mac's own
 keyboard and trackpad control it while the video window is in front. See
-[RECEIVER_INPUT.md](RECEIVER_INPUT.md).
+[RECEIVER_INPUT.md](features/RECEIVER_INPUT.md).
 
 ### Connecting and reconnecting
 
@@ -328,7 +328,7 @@ keyboard and trackpad control it while the video window is in front. See
   packet and requests interactive wake, then connects automatically once
   the Mac responds. Requires Wake for Network Access enabled on the Mac and
   Wake-on-LAN–capable hardware/firmware; currently local-network only (see
-  the [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake &
+  the [current status](research/REMOTE_WAKE_ON_LAN.md#current-status) of Wake &
   Connect for the Tailscale/remote-wake limitation).
 - **Auto-Reconnect** (toggle in Mac Settings) keeps a previously connected
   device reconnecting automatically after a drop; turning it off only stops
@@ -359,7 +359,7 @@ closed-testing release; that is recorded as waived, never as passed.
 MeowDisplay is designed primarily for using your own Mac on another display,
 including for professional or commercial work. An enterprise IT administration
 suite, cloud accounts/relay service, and Windows/Linux apps are not current
-roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
+roadmap commitments; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Troubleshooting
 
@@ -408,7 +408,7 @@ roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
   Tailscale address entered in the app's Remote Access settings is current,
   and that the Mac isn't asleep (Remote Access wake has the local-only
   limitation described in the
-  [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect).
+  [current status](research/REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect).
   On Android the status under the Mac says what failed: **Offline · address not
   found** (check the address), **timed out** (Mac asleep or Tailscale off),
   **connection refused** (open MeowDisplay on the Mac), **no route** (turn
@@ -426,4 +426,4 @@ roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
   enabled on the Mac (System Settings → Energy) and that the Mac's
   hardware/firmware supports Wake-on-LAN; this currently only works over
   the local network, not through Remote Access — see the
-  [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect.
+  [current status](research/REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect.

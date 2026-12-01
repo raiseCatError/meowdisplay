@@ -13,7 +13,7 @@ The main Mac app includes both sharing and receiving: share this Mac's display,
 or use this Mac as another Mac's display. The separate Receiver-only app is
 also available for Macs running macOS 12 or later. Android 2.0 works with the
 Mac app 2.0 and 2.1 (without the 2.1 features); see
-[COMPATIBILITY.md](COMPATIBILITY.md). The Mac 2.0 downloads stay at their
+[COMPATIBILITY.md](../COMPATIBILITY.md). The Mac 2.0 downloads stay at their
 `v2.0.0` URLs.
 
 This table and the README describe 2.1.0 as released. They reach `main`
@@ -31,8 +31,8 @@ publication gate and historical release process are documented below.
 How MeowDisplay releases are built, reviewed and published, as implemented
 in `.github/workflows/release-*.yml`, `scripts/release/` and
 `fastlane/Fastfile`. Branches and the repository migration are in
-[BRANCHING.md](BRANCHING.md); the OpenDisplay reference in
-[REFERENCE.md](REFERENCE.md).
+[BRANCHING.md](../development/BRANCHING.md); the OpenDisplay reference in
+[REFERENCE.md](../development/REFERENCE.md).
 
 ## One release branch, four products
 
@@ -227,7 +227,7 @@ is released: reported as a hold, never as approval. Release = an
 checks the same conditions again. A newer
 candidate's build replaces an older one still in review (the older
 submission is cancelled first). Metadata and screenshots stay maintained in
-App Store Connect ([`fastlane/APP_STORE_LISTING.md`](fastlane/APP_STORE_LISTING.md)).
+App Store Connect ([`fastlane/APP_STORE_LISTING.md`](../../fastlane/APP_STORE_LISTING.md)).
 
 **Google Play.** The bundle uploads to the internal track as its own
 committed edit. The monitor puts the build on the review track

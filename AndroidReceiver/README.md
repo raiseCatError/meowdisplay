@@ -67,7 +67,7 @@ implemented. This is **a receiver for a Mac sender**, not an Android
 screen-sharing/sender or an enterprise remote-desktop client.
 
 [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) has the iOS parity matrix with
-the remaining gaps and the physical QA checklist. [PARITY.md](../PARITY.md)
+the remaining gaps and the physical QA checklist. [PARITY.md](../docs/PARITY.md)
 separates implemented features from the recorded physical-device coverage.
 Window mode supports up to nine panes, subject to minimum pane size. Phones
 initially use Trackpad; tablets use Direct Touch, with Classic as the default

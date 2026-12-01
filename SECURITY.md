@@ -7,10 +7,10 @@ To report privately: open the [MeowDisplay GitHub repository](https://github.com
 How MeowDisplay actually secures a connection, and what it stores. This
 describes the current implementation (`Shared/TLSConfigurator.swift`,
 `Shared/TrustStore.swift`, `Shared/Pairing.swift`,
-`Shared/PairingSession.swift`) — see [PROTOCOL.md](PROTOCOL.md) for the wire
+`Shared/PairingSession.swift`) — see [PROTOCOL.md](docs/architecture/PROTOCOL.md) for the wire
 handshake and the README's
 [Security](README.md#security) section for a shorter version, and
-[ARCHITECTURE.md](ARCHITECTURE.md) for where these pieces sit in the app.
+[ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) for where these pieces sit in the app.
 
 ## Transport encryption
 
@@ -75,7 +75,7 @@ confirm it matches on both ends before the pairing is accepted. This is what
 binds a specific device's public key to your trust store — an attacker
 who can intercept traffic but doesn't also control what you see on both
 screens cannot pass this check unnoticed. See
-[PROTOCOL.md](PROTOCOL.md) for the exact handshake this derives from.
+[PROTOCOL.md](docs/architecture/PROTOCOL.md) for the exact handshake this derives from.
 
 ## What's stored, and where
 
@@ -84,7 +84,7 @@ screens cannot pass this check unnoticed. See
   the data-protection keychain under a `WireCrypto.*` namespace
   (`TrustStore.swift`). This is local, per-device storage — not synced to
   iCloud or any MeowDisplay-hosted service.
-- Forgetting a device (see [SETUP.md](SETUP.md#forgetting-and-re-pairing-a-device))
+- Forgetting a device (see [SETUP.md](docs/SETUP.md#forgetting-and-re-pairing-a-device))
   removes its pin from the Keychain; the next connection attempt requires
   pairing again.
 - No account, email, or personal identifier is required or collected to use
@@ -421,7 +421,7 @@ relays the picture and the keys; macOS's login window checks the password. Code:
 
 This document describes what's implemented, not a completed third-party
 audit. A broader pre-release security review is tracked as part of the
-release roadmap (see the README's [Roadmap](README.md#roadmap)). MeowDisplay
+release work. MeowDisplay
 does not claim to be "unhackable," "perfectly secure," or immune to attacks
 against your device itself (e.g. a compromised OS, a physically accessed
 unlocked device, or a compromised Tailscale account) — the guarantees above

@@ -12,7 +12,7 @@
 ## Source register and legal use
 | Source | Apparent license / notes | Intended use | Required action |
 | --- | --- | --- | --- |
-| https://github.com/peetzweg/opendisplay | GPL-3.0 upstream of MeowDisplay; own non-VNC protocol | Existing reference for sender/receiver architecture; Linux Rust example | Follow [REFERENCE.md](REFERENCE.md) and preserve upstream credit |
+| https://github.com/peetzweg/opendisplay | GPL-3.0 upstream of MeowDisplay; own non-VNC protocol | Existing reference for sender/receiver architecture; Linux Rust example | Follow [REFERENCE.md](../development/REFERENCE.md) and preserve upstream credit |
 | https://github.com/nekohasekai/open-screen-sharing | GPL-3.0-or-later per project; Apple Screen Sharing protocol implementation in Go, Swift UI, includes iOS-specific restricted paths | Evaluate standard/enhanced protocol behaviors; no copy until complete dependency/code/provenance/license audit | Exclude documented private API or exploit portions from iOS build |
 | https://github.com/renegadelink/iShareScreen | AGPL-3.0 license file ("or later" not stated: confirm); experimental Apple HP reverse-engineered Python client and protocol notes | Research-only specification/test corpus | Review provenance and legal permissibility; AGPL 13 may matter if network-provided modified program; reuse requires legal assessment |
 | https://github.com/lucid-fabrics/sharelinux | Derived from Open Screen Sharing; GPLv3 described | Secondary Linux reference only | Do not count as independent confirmation |
