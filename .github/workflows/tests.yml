@@ -253,6 +253,16 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      # SwiftPM's download cache. SwiftPM checks a cached binary archive against the
+      # manifest's checksum just as it checks a downloaded one.
+      - name: Restore the Swift package download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('project.yml', '.xcode-version') }}
+      - name: Resolve Swift packages
+        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
+
       # Builds the Mac app as well as the test bundle, since the scheme covers
       # both — so this is a compile check for the app on top of the tests.
       # TLS, pinning and QUIC tests fail here instead of skipping when their setup (a
@@ -264,6 +274,7 @@ jobs:
         run: |
           # Per-test time limits: a test that hangs fails by name instead of stalling the job.
           xcodebuild test \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -project MeowDisplay.xcodeproj \
             -scheme OpenSidecarMac \
             -destination 'platform=macOS' \
@@ -280,6 +291,7 @@ jobs:
       - name: Build macOS receiver app
         run: |
           xcodebuild build \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -project MeowDisplay.xcodeproj \
             -scheme OpenSidecarMacReceiver \
             -destination 'platform=macOS' \
@@ -299,6 +311,7 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' }}
         run: |
           xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -project MeowDisplay.xcodeproj \
             -scheme OpenSidecariOS \
             -destination 'generic/platform=iOS' \
@@ -390,6 +403,16 @@ jobs:
         run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate
+      # SwiftPM's download cache. SwiftPM checks a cached binary archive against the
+      # manifest's checksum just as it checks a downloaded one.
+      - name: Restore the Swift package download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('project.yml', '.xcode-version') }}
+      - name: Resolve Swift packages
+        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecariOS
+
       - name: Create an iPhone Duo simulator
         id: duo
         # An assignment, so the step fails when the script does (never an error text as the UDID).
@@ -401,6 +424,7 @@ jobs:
       - name: Build the receiver and its UI tests
         run: |
           xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -project MeowDisplay.xcodeproj \
             -scheme OpenSidecariOS \
             -destination "id=${{ steps.duo.outputs.udid }}" \
@@ -419,6 +443,7 @@ jobs:
           log="$RUNNER_TEMP/ui-tests.log"
           # shellcheck disable=SC2086 # ONLY is one -only-testing argument per class
           xcodebuild test-without-building \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -project MeowDisplay.xcodeproj \
             -scheme OpenSidecariOS \
             -destination "id=${{ steps.duo.outputs.udid }}" \
