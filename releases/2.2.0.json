@@ -15,7 +15,9 @@
     "runId": 46267373219,
     "createdAt": "2026-11-29T13:25:36Z"
   },
-  "superseded": [],
+  "superseded": [
+
+  ],
   "platforms": {
     "mac": {
       "stage": "published",
@@ -40,20 +42,25 @@
           "sha256": "e6b923f56874795b9786b7aa5e0bcd0113e373b5cd511977e7703f17a94efe7d"
         }
       ],
-      "blockers": [],
+      "blockers": [
+
+      ],
       "updatedAt": "2026-12-01T16:12:02Z",
       "releaseUrl": "https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0"
     },
     "ios": {
-      "stage": "approved",
+      "stage": "published",
       "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
       "build": 1,
       "ipaSha256": "c4c529b8d995db9a6ab8612301511ca65daf177a40e5c6452085491edad01922",
       "runId": 46267373219,
-      "blockers": [],
-      "updatedAt": "2026-12-01T16:10:05Z",
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-01T16:12:42Z",
       "submittedAt": "2026-11-29T14:42:04Z",
-      "storeState": "PENDING_DEVELOPER_RELEASE"
+      "storeState": "RELEASE_REQUESTED",
+      "releasedAt": "2026-12-01T16:12:42Z"
     },
     "android": {
       "stage": "pending",
@@ -145,6 +152,13 @@
       "at": "2026-12-01T16:12:02Z",
       "event": "platform",
       "platform": "mac",
+      "from": "approved",
+      "to": "published"
+    },
+    {
+      "at": "2026-12-01T16:12:42Z",
+      "event": "platform",
+      "platform": "ios",
       "from": "approved",
       "to": "published"
     }
