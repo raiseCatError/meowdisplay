@@ -73,7 +73,7 @@
     "blockers": [
       "the site serves \"none\", not 2.2.0"
     ],
-    "updatedAt": "2026-12-01T16:28:36Z"
+    "updatedAt": "2026-12-01T16:47:34Z"
   },
   "publication": {
     "stage": "in-progress",
@@ -182,6 +182,11 @@
       "pending": [
         "website"
       ]
+    },
+    {
+      "at": "2026-12-01T16:47:34Z",
+      "event": "website",
+      "to": "failed"
     }
   ]
 }
