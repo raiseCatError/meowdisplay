@@ -7,7 +7,7 @@ The existing field copy and first-submission checklist below are reference
 material from the 1.20.0 launch, not a verified export of today's live 2.0
 metadata. Preserve legal/export and contact details in App Store Connect;
 do not infer new answers from this documentation update. Current downloads
-and platform requirements are in [README.md](../README.md#platform-availability--november-2-2026).
+and platform requirements are in [README.md](../README.md#platform-availability).
 
 
 Stored reference copy for the iOS app's App Store Connect text fields.

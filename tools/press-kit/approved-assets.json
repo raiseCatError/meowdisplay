@@ -138,24 +138,24 @@
   {
     "file": "Information/MeowDisplay-Descriptions.md",
     "category": "Information",
-    "bytes": 5062,
-    "sha256": "4f32eb63e8390c068d67b7ce39d002911ee4b33c32206c018fa84dbf00d20cbb",
+    "bytes": 5143,
+    "sha256": "ad89d40df3b8564cd2bc66f6cd21a63636a3f75d3879be8b74500c9e9bf08944",
     "review": "approved",
     "caption": "Descriptions"
   },
   {
     "file": "Information/MeowDisplay-Reviewer-Guide.md",
     "category": "Information",
-    "bytes": 4793,
-    "sha256": "f6eddfd5abcda26b36347d1685b0d8ad46058d316ff6d3dd78ffde3aaf93d202",
+    "bytes": 4794,
+    "sha256": "83857e3cc1576c3a656b09db37fe79bde8782e0ddca9bdd2e1d9e0aedad672fa",
     "review": "approved",
     "caption": "Reviewer Guide"
   },
   {
     "file": "Information/MeowDisplay-Usage-and-Brand-Guidelines.md",
     "category": "Information",
-    "bytes": 3684,
-    "sha256": "fb7c71994c862a891efc246031469903bbc6556c5bbc3b5314f529fcbbca88a4",
+    "bytes": 3681,
+    "sha256": "b988a7eea4ed5027b2dcedeeeba887a7bad02d5c7f41948602cb61e0595c823a",
     "review": "approved",
     "caption": "Usage and Brand Guidelines"
   },
