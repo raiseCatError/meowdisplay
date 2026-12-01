@@ -314,12 +314,21 @@ final class AdaptiveLayoutTests: XCTestCase {
             app.buttons[action].tap()
         }
 
+        // One hierarchy snapshot per stage. Asking the app about each control
+        // separately costs several round trips apiece, and this runs after every
+        // step; on the Duo runner those queries were most of these tests' time.
         func frames() -> [String: CGRect] {
             let controls = ["Settings", "Command", "Option", "Keyboard", "Arrow Keys", "Zoom In", "Zoom Out", "Redo", "Return"]
+            let found: [String: CGRect]
+            do {
+                found = firstFrames(named: Set(controls), in: try app.snapshot())
+            } catch {
+                XCTFail("No accessibility snapshot in \(orientation.rawValue): \(error)")
+                return [:]
+            }
             return Dictionary(uniqueKeysWithValues: controls.map {
-                let element = app.descendants(matching: .any)[$0].firstMatch
-                XCTAssertTrue(element.exists, "Missing \($0) in \(orientation.rawValue)")
-                let frame = element.frame
+                XCTAssertNotNil(found[$0], "Missing \($0) in \(orientation.rawValue)")
+                let frame = found[$0] ?? .zero
                 XCTAssertFalse(frame.isEmpty, "\($0) must have a rendered frame")
                 XCTAssertTrue(receiverBounds.contains(frame), "\($0) must stay inside the window: \(frame)")
                 return ($0, frame)
@@ -1133,6 +1142,21 @@ final class AdaptiveLayoutTests: XCTestCase {
             .withOffset(CGVector(dx: point.x - app.receiverWindow.frame.minX,
                                  dy: point.y - app.receiverWindow.frame.minY))
             .doubleTap()
+    }
+
+    /// The frame of the first element, in hierarchy order, whose identifier or
+    /// label is each name: what `descendants(matching: .any)[name].firstMatch`
+    /// finds.
+    private func firstFrames(named names: Set<String>, in root: XCUIElementSnapshot) -> [String: CGRect] {
+        var found: [String: CGRect] = [:]
+        var pending: [XCUIElementSnapshot] = [root]
+        while let node = pending.popLast(), found.count < names.count {
+            for name in [node.identifier, node.label] where names.contains(name) && found[name] == nil {
+                found[name] = node.frame
+            }
+            pending.append(contentsOf: node.children.reversed())
+        }
+        return found
     }
 
     private func framesMatch(_ a: [String: CGRect], _ b: [String: CGRect], tolerance: CGFloat = 1.5) -> Bool {
