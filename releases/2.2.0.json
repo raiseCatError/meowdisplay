@@ -18,7 +18,7 @@
   "superseded": [],
   "platforms": {
     "mac": {
-      "stage": "approved",
+      "stage": "published",
       "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
       "build": "2.2.0",
       "runId": 46267373219,
@@ -41,7 +41,8 @@
         }
       ],
       "blockers": [],
-      "updatedAt": "2026-11-29T13:48:49Z"
+      "updatedAt": "2026-12-01T16:12:02Z",
+      "releaseUrl": "https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0"
     },
     "ios": {
       "stage": "approved",
@@ -139,6 +140,13 @@
       "at": "2026-12-01T16:10:56Z",
       "event": "publication",
       "to": "in-progress"
+    },
+    {
+      "at": "2026-12-01T16:12:02Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "approved",
+      "to": "published"
     }
   ]
 }
