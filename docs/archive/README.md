@@ -20,25 +20,33 @@ Material for the first public release (October 25, 2026), superseded by
 | [APP_STORE_LAUNCH.md](1.20/APP_STORE_LAUNCH.md) | `launch/` | 1.20.0 launch announcement | [README.md](../../README.md), [CHANGELOG.md](../../CHANGELOG.md) |
 | [SOCIAL_POSTS.md](1.20/SOCIAL_POSTS.md) | `launch/` | Unposted 1.20.0 social drafts | [README.md](../../README.md), [CHANGELOG.md](../../CHANGELOG.md) |
 
-## 2.0 handoff — marked historical, not moved
+## 2.0 handoffs — [`2.0/`](2.0/)
 
-Written at the end of local 2.0 development (2026-10-31). They stay at their
-original paths because `Shared/AutomaticRemoteRoutes.swift` and the Android
-`AutomaticRemoteRoutes.kt` cite `handoff-2.0/COMPLETION-MATRIX.md` as
-evidence. Each file is marked historical at the top.
+Written at the end of local 2.0 development (2026-10-31) and moved here from the
+repository root and `handoff-2.0/`. A few source comments still cite
+`handoff-2.0/COMPLETION-MATRIX.md`, which is now
+[2.0/COMPLETION-MATRIX.md](2.0/COMPLETION-MATRIX.md).
 
 | File | What it records | Use instead |
 | --- | --- | --- |
-| [CLOUD-HANDOFF-2.0.md](../../CLOUD-HANDOFF-2.0.md) | Local-to-cloud handoff: state, QA done, release pipeline as found | [BRANCHING.md](../../BRANCHING.md), [RELEASE.md](../../RELEASE.md), [ARCHITECTURE.md](../../ARCHITECTURE.md) |
-| [COMPLETION-MATRIX.md](../../handoff-2.0/COMPLETION-MATRIX.md) | 2.x requirement status, 2026-10-28 … 31 | [PARITY.md](../../PARITY.md), [CHANGELOG.md](../../CHANGELOG.md) |
-| [BRANDING-AUDIT.md](../../handoff-2.0/BRANDING-AUDIT.md) | Where legacy OpenSidecar/OpenDisplay names remain, and why | [TERMINOLOGY.md](../../TERMINOLOGY.md) |
-| [EXTEND-START-ALTTAB-FINDINGS.md](../../handoff-2.0/EXTEND-START-ALTTAB-FINDINGS.md) | Extend start latency caused by AltTab flooding replayd | [ARCHITECTURE.md](../../ARCHITECTURE.md), `Mac/ShareableContentBroker.swift` |
-| [PRIVACY-SHIELD-CRASH-SAFE-DESIGN.md](../../handoff-2.0/PRIVACY-SHIELD-CRASH-SAFE-DESIGN.md) | Design note behind the crash-safe shield prototype | [SECURITY.md](../../SECURITY.md), [Prototypes/CrashSafeShield/ASSESSMENT.md](../../Prototypes/CrashSafeShield/ASSESSMENT.md) |
-| [RELEASE-2.0.0-ANDROID-QA-WAIVER.md](../../handoff-2.0/RELEASE-2.0.0-ANDROID-QA-WAIVER.md) | Owner's Android QA waiver for 2.0.0 only | [RELEASE.md](../../RELEASE.md) |
-| [STORE-ACCESSIBILITY.md](../../handoff-2.0/STORE-ACCESSIBILITY.md) | What was verified for the 2.0 store accessibility declarations | No maintained replacement; check the store consoles before submitting |
+| [CLOUD-HANDOFF-2.0.md](2.0/CLOUD-HANDOFF-2.0.md) | Local-to-cloud handoff: state, QA done, release pipeline as found | [BRANCHING.md](../development/BRANCHING.md), [RELEASE.md](../release/RELEASE.md), [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) |
+| [COMPLETION-MATRIX.md](2.0/COMPLETION-MATRIX.md) | 2.x requirement status, 2026-10-28 … 31 | [PARITY.md](../PARITY.md), [CHANGELOG.md](../../CHANGELOG.md) |
+| [BRANDING-AUDIT.md](2.0/BRANDING-AUDIT.md) | Where legacy OpenSidecar/OpenDisplay names remain, and why | [TERMINOLOGY.md](../development/TERMINOLOGY.md) |
+| [EXTEND-START-ALTTAB-FINDINGS.md](2.0/EXTEND-START-ALTTAB-FINDINGS.md) | Extend start latency caused by AltTab flooding replayd | [ARCHITECTURE.md](../architecture/ARCHITECTURE.md), `Mac/ShareableContentBroker.swift` |
+| [PRIVACY-SHIELD-CRASH-SAFE-DESIGN.md](2.0/PRIVACY-SHIELD-CRASH-SAFE-DESIGN.md) | Design note behind the crash-safe shield prototype | [SECURITY.md](../../SECURITY.md), [Prototypes/CrashSafeShield/ASSESSMENT.md](../../Prototypes/CrashSafeShield/ASSESSMENT.md) |
+| [RELEASE-2.0.0-ANDROID-QA-WAIVER.md](2.0/RELEASE-2.0.0-ANDROID-QA-WAIVER.md) | Owner's Android QA waiver for 2.0.0 only | [RELEASE.md](../release/RELEASE.md) |
+| [STORE-ACCESSIBILITY.md](2.0/STORE-ACCESSIBILITY.md) | What was verified for the 2.0 store accessibility declarations | No maintained replacement; check the store consoles before submitting |
+
+## Later campaign records
+
+| Records | What they are | Use instead |
+| --- | --- | --- |
+| [2.2/2.2-qa-checklist.md](2.2/2.2-qa-checklist.md) | The 2.2 owner QA rounds (was `docs/qa/`). Unchecked items are not evidence that anything passed; outstanding Thunderbolt and closed-lid checks are tracked in issues [#291](https://github.com/raiseCatError/meowdisplay/issues/291) and [#255](https://github.com/raiseCatError/meowdisplay/issues/255) | [2.2.0 release notes](../release/2.2.0-notes.md) |
+| [ci/](ci/) | The November 2026 CI speed campaign and its evidence (was `docs/ci/`) | [BRANCHING.md](../development/BRANCHING.md) |
+| [ux-review/](ux-review/) | iOS control-surface review notes and before/after captures (was `ux-review/`). `Shared/RemoteViewport.swift` still cites the old path | [RECEIVER_CONTROLS.md](../features/RECEIVER_CONTROLS.md) |
 
 ## Current documentation
 
 Start at the [README](../../README.md#documentation), then
-[ARCHITECTURE.md](../../ARCHITECTURE.md), [SETUP.md](../../SETUP.md),
-[CONTRIBUTING.md](../../CONTRIBUTING.md) and [RELEASE.md](../../RELEASE.md).
+[ARCHITECTURE.md](../architecture/ARCHITECTURE.md), [SETUP.md](../SETUP.md),
+[CONTRIBUTING.md](../../CONTRIBUTING.md) and [RELEASE.md](../release/RELEASE.md).

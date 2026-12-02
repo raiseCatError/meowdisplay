@@ -1,6 +1,6 @@
 # CI speed and release-gate campaign (November 2026)
 
-The record of the November 2026 campaign: what changed in Tests, what was measured, what was tried and rejected, and what is still open. How the gates work today is described in [BRANCHING.md](../../BRANCHING.md). Raw measurements are in [the evidence file](ci-speed-campaign-2026-11-evidence.md).
+The record of the November 2026 campaign: what changed in Tests, what was measured, what was tried and rejected, and what is still open. How the gates work today is described in [BRANCHING.md](../../development/BRANCHING.md). Raw measurements are in [the evidence file](ci-speed-campaign-2026-11-evidence.md).
 
 "Measured" means real GitHub Actions runs. "Estimate" is marked wherever it applies. Nothing here was tested on a physical device or a local simulator.
 

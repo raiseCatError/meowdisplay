@@ -76,7 +76,7 @@ The same branch is then merged into `dev` so the two stay reconciled.
 
 This section records the migration checkpoint, not current branch or release
 availability. Since the 2.0.0 promotion (below), `main` is the default branch
-and `dev` the development branch; the current platform release channels are in [README.md](README.md#platform-availability).
+and `dev` the development branch; the current platform release channels are in [README.md](../../README.md#platform-availability).
 
 - `raiseCatError/meowdisplay` is public and a GitHub **network fork** of `peetzweg/opendisplay`.
 - **Default branch: `legacy/dev-opendisplay-next`** (`3f24b51`), the former `dev/opendisplay-next`, renamed so `dev` could exist (Git can't hold `dev` beside `dev/…`). It becomes `dev` once the release workflows' resume and store-safety fixes are on `dev` and the scheduled workflows are confirmed inert.

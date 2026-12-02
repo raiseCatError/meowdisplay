@@ -5,7 +5,7 @@ roadmap. This is not a marketing page — it's the working reference for *why*
 certain roadmap items (headless support, cold boot, remote wake) are shaped
 the way they are, and what external prior art informed that shape.
 
-For the product-level overview, see [README.md](README.md). For the wire
+For the product-level overview, see [README.md](../../README.md). For the wire
 protocol, see [PROTOCOL.md](PROTOCOL.md).
 
 ## macOS capture and display architecture
@@ -35,7 +35,7 @@ This is used deliberately and knowingly, not accidentally:
 - Private APIs carry real compatibility and distribution risk: Apple can
   change or remove them without notice, and their use is a factor in Mac App
   Store review (though not in notarized direct distribution, which is
-  MeowDisplay's actual near-term target — see [README.md](README.md#getting-started)).
+  MeowDisplay's actual near-term target — see [README.md](../../README.md#getting-started)).
 - If Apple ever exposes a supported public equivalent, MeowDisplay should
   and would switch to it.
 
@@ -138,7 +138,7 @@ documented general mechanism, referenced conceptually, not a specific
 quoted page.)
 
 An integrated remote-WoL relay/router solution for MeowDisplay is **future**
-work, not planned for the near term — see [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md#current-status).
+work, not planned for the near term — see [REMOTE_WAKE_ON_LAN.md](../research/REMOTE_WAKE_ON_LAN.md#current-status).
 
 ## Reference implementations / related research
 

@@ -1,4 +1,4 @@
-> **Historical, not maintained (marked 2026-11-12).** The 2.0 branding audit (2026-10-31). Current naming rules: [TERMINOLOGY.md](../TERMINOLOGY.md). [Archive index](../docs/archive/README.md).
+> **Historical, not maintained (marked 2026-11-12).** The 2.0 branding audit (2026-10-31). Current naming rules: [TERMINOLOGY.md](../../development/TERMINOLOGY.md). [Archive index](../README.md).
 
 # MeowDisplay 2.0 branding audit
 

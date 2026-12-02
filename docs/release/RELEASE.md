@@ -1,27 +1,26 @@
 # Release process
 
-## Platform availability — MeowDisplay 2.1.0
+## Platform availability — MeowDisplay 2.2.0
 
 | Platform | Available version | Get it |
 | --- | --- | --- |
-| Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
-| Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
-| Android · Android 10+ | **2.0 on Google Play** (not part of 2.1) | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) · Mac companion [2.0.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg) |
+| Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
+| Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| Android · Android 10+ | **2.0 on Google Play** (not part of 2.1 or 2.2) | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) · Mac companion [2.0.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
 or use this Mac as another Mac's display. The separate Receiver-only app is
 also available for Macs running macOS 12 or later. Android 2.0 works with the
-Mac app 2.0 and 2.1 (without the 2.1 features); see
-[COMPATIBILITY.md](COMPATIBILITY.md). The Mac 2.0 downloads stay at their
+Mac app 2.0 and later, 2.2 included (without the 2.1 and 2.2 features); see
+[COMPATIBILITY.md](../COMPATIBILITY.md). The Mac 2.0 downloads stay at their
 `v2.0.0` URLs.
 
-This table and the README describe 2.1.0 as released. They reach `main`
-only through the promotion PR that `release-publish` opens after the Mac
-release is Latest and the stores step has run. `RELEASE_AUTO_PROMOTE` stays
-unset for 2.1.0: merge that PR by hand only once `v2.1.0` is the Latest
-GitHub release and 2.1.0 is live on the App Store (the stores step can finish
-while iOS is still waiting).
+This table and the README describe 2.2.0 as released. They reach `main`
+only through a promotion PR: the one `release-publish` opens after the Mac
+release is Latest and the stores step has run, or a documentation-only
+promotion as [BRANCHING.md](../development/BRANCHING.md) describes. Update
+both the day a later release is actually public.
 
 MeowDisplay 2.0 was the previous stable release. The main Mac app includes sender and
 receiver roles; the separate Receiver-only app remains available. The
@@ -31,8 +30,8 @@ publication gate and historical release process are documented below.
 How MeowDisplay releases are built, reviewed and published, as implemented
 in `.github/workflows/release-*.yml`, `scripts/release/` and
 `fastlane/Fastfile`. Branches and the repository migration are in
-[BRANCHING.md](BRANCHING.md); the OpenDisplay reference in
-[REFERENCE.md](REFERENCE.md).
+[BRANCHING.md](../development/BRANCHING.md); the OpenDisplay reference in
+[REFERENCE.md](../development/REFERENCE.md).
 
 ## One release branch, four products
 
@@ -227,7 +226,7 @@ is released: reported as a hold, never as approval. Release = an
 checks the same conditions again. A newer
 candidate's build replaces an older one still in review (the older
 submission is cancelled first). Metadata and screenshots stay maintained in
-App Store Connect ([`fastlane/APP_STORE_LISTING.md`](fastlane/APP_STORE_LISTING.md)).
+App Store Connect ([`fastlane/APP_STORE_LISTING.md`](../../fastlane/APP_STORE_LISTING.md)).
 
 **Google Play.** The bundle uploads to the internal track as its own
 committed edit. The monitor puts the build on the review track
@@ -452,6 +451,40 @@ finished step.
 
 Never hand-edit a published feed: it is signed, and the apps reject an
 edited copy.
+
+### Finishing a release whose website check was challenged (`finish-release-website.yml`)
+
+Cloudflare Bot Fight Mode can answer a GitHub-hosted runner with HTTP 403 and
+`cf-mitigated: challenge` for `release.json` even when the site already serves
+it (2.2.0: run 46691919096). `release-publish` then ends with the website step
+failed and the publication "in progress". Nothing is wrong with the release,
+and Bot Fight Mode is not switched off for it.
+
+`finish-release-website.yml` finishes the record without touching a tag, a
+release or a store. Like every dispatch-only workflow it must exist on the
+default branch (`main`) to be dispatched, so a fix such as this one first
+reaches `main` through a tooling-only promotion PR
+([BRANCHING.md](../development/BRANCHING.md)). Then dispatch it from any
+`release/X.Y.Z` branch that contains it (the environments allow `release/*`
+only), with `version` set to the release to finish; that release's own branch
+can stay frozen. It needs the `release-publish` approval. It has its own
+concurrency group per release, so the monitor's periodic resume dispatches
+can't evict a recovery waiting for approval; if a resume writes the same
+record at the same moment, the final check fails and the run is safe to repeat. It refuses unless the publication is in progress
+with every required platform published, the GitHub Release is public, still
+Latest, at the recorded candidate with every recorded artifact digest, and
+production serves that version: read directly and equal to the record's
+manifest, or, only after a Cloudflare challenge, proven by the website
+repository's `main` (read with the website App, contents read only), the
+unchallenged `llms.txt` and `site.js` served by production, and the sha256 of
+production's `release.json` that you fetched yourself and pass as
+`live_release_sha256` (`curl -fsSL https://meowdisplay.app/release.json |
+shasum -a 256`). A 403 without a challenge fails with no fallback. Fetch that
+hash right before dispatching and approve promptly: the evidence is taken
+before the approval, and a rollback of production to a build with identical
+`llms.txt` and `site.js` inside that window would not be seen.
+`scripts/release/finish-release-website.sh` has the details and
+`scripts/release/test/finish_release_website_test.rb` the refusals.
 
 ### 2.1.0 Mac recovery (`recover-mac-release.yml`)
 
