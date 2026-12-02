@@ -71,6 +71,16 @@ class ResolvePackagesTests(unittest.TestCase):
         self.assertEqual(self.run_script(disk, 99), (1, 1))
         self.assertEqual(self.run_script(cert, 99), (1, 1))
 
+    def test_a_swiftpm_dns_failure_is_retried(self):
+        message = ("failed downloading 'https://github.com/x/Sparkle.zip' which is required by binary target "
+                   "'Sparkle': A server with the specified hostname could not be found.")
+        self.assertEqual(self.run_script(message, 1), (0, 2))
+
+    def test_a_git_local_write_failure_is_never_retried(self):
+        message = "error: RPC failed; curl 23 Failure writing output to destination\nfatal: early EOF"
+        # curl 23 is a local write failure; the early EOF that follows it must not make it retryable
+        self.assertEqual(self.run_script("error: RPC failed; curl 23 Failure writing output to destination", 99), (1, 1))
+
     def test_an_unrelated_failure_is_never_retried(self):
         self.assertEqual(self.run_script("error: no such scheme", 99), (1, 1))
 
