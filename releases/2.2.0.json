@@ -76,13 +76,15 @@
     "updatedAt": "2026-12-02T12:38:06Z"
   },
   "publication": {
-    "stage": "in-progress",
+    "stage": "published",
     "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
     "startedAt": "2026-12-01T16:10:56Z",
-    "updatedAt": "2026-12-01T16:10:56Z",
+    "updatedAt": "2026-12-02T12:38:09Z",
     "pending": [
       "website"
-    ]
+    ],
+    "promotionPr": 346,
+    "finishedAt": "2026-12-02T12:38:09Z"
   },
   "events": [
     {
@@ -199,6 +201,11 @@
     {
       "at": "2026-12-02T12:38:06Z",
       "event": "website",
+      "to": "published"
+    },
+    {
+      "at": "2026-12-02T12:38:09Z",
+      "event": "publication",
       "to": "published"
     }
   ]
