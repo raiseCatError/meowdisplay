@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "version": "2.2.0",
+  "branch": "release/2.2.0",
+  "mode": "manual-final-approval",
+  "requiredPlatforms": [
+    "mac",
+    "ios"
+  ],
+  "excludedPlatforms": [
+    "android"
+  ],
+  "candidate": {
+    "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+    "runId": 46267373219,
+    "createdAt": "2026-11-29T13:25:36Z"
+  },
+  "superseded": [
+
+  ],
+  "platforms": {
+    "mac": {
+      "stage": "published",
+      "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+      "build": "2.2.0",
+      "runId": 46267373219,
+      "artifacts": [
+        {
+          "name": "MeowDisplay.dmg",
+          "sha256": "9006068c1d0f69ce24b28ca32a78b219a999d0c83a1e0176813fd20a690e4ca4"
+        },
+        {
+          "name": "MeowDisplayReceiver.dmg",
+          "sha256": "201fa72e6a2b25d7161cdddc5749e70ea4a4871962b544ba845a7ca7476a6967"
+        },
+        {
+          "name": "appcast-receiver.xml",
+          "sha256": "e8167a54c86f7ec52208aff3fe7d1d110bcf72226631e8eadf441e015e95afc0"
+        },
+        {
+          "name": "appcast.xml",
+          "sha256": "e6b923f56874795b9786b7aa5e0bcd0113e373b5cd511977e7703f17a94efe7d"
+        }
+      ],
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-01T16:12:02Z",
+      "releaseUrl": "https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0"
+    },
+    "ios": {
+      "stage": "published",
+      "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+      "build": 1,
+      "ipaSha256": "c4c529b8d995db9a6ab8612301511ca65daf177a40e5c6452085491edad01922",
+      "runId": 46267373219,
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-01T16:12:42Z",
+      "submittedAt": "2026-11-29T14:42:04Z",
+      "storeState": "RELEASE_REQUESTED",
+      "releasedAt": "2026-12-01T16:12:42Z"
+    },
+    "android": {
+      "stage": "pending",
+      "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb"
+    }
+  },
+  "website": {
+    "stage": "failed",
+    "url": "https://meowdisplay.app/release.json",
+    "blockers": [
+      "the site serves \"none\", not 2.2.0"
+    ],
+    "updatedAt": "2026-12-01T16:47:34Z"
+  },
+  "publication": {
+    "stage": "in-progress",
+    "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+    "startedAt": "2026-12-01T16:10:56Z",
+    "updatedAt": "2026-12-01T16:10:56Z",
+    "pending": [
+      "website"
+    ]
+  },
+  "events": [
+    {
+      "at": "2026-11-29T13:25:33Z",
+      "event": "created"
+    },
+    {
+      "at": "2026-11-29T13:25:36Z",
+      "event": "candidate",
+      "sha": "6287a6002a3dda7fa28cac510231db3f6317e9fb",
+      "runId": 46267373219
+    },
+    {
+      "at": "2026-11-29T13:39:30Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "pending",
+      "to": "built"
+    },
+    {
+      "at": "2026-11-29T13:39:32Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "built",
+      "to": "signed"
+    },
+    {
+      "at": "2026-11-29T13:39:34Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "signed",
+      "to": "uploaded"
+    },
+    {
+      "at": "2026-11-29T13:48:44Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "pending",
+      "to": "signed"
+    },
+    {
+      "at": "2026-11-29T13:48:47Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "signed",
+      "to": "uploaded"
+    },
+    {
+      "at": "2026-11-29T13:48:49Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "uploaded",
+      "to": "approved"
+    },
+    {
+      "at": "2026-11-29T14:42:04Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "uploaded",
+      "to": "submitted"
+    },
+    {
+      "at": "2026-12-01T16:10:05Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "submitted",
+      "to": "approved"
+    },
+    {
+      "at": "2026-12-01T16:10:56Z",
+      "event": "publication",
+      "to": "in-progress"
+    },
+    {
+      "at": "2026-12-01T16:12:02Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "approved",
+      "to": "published"
+    },
+    {
+      "at": "2026-12-01T16:12:42Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "approved",
+      "to": "published"
+    },
+    {
+      "at": "2026-12-01T16:28:36Z",
+      "event": "website",
+      "to": "failed"
+    },
+    {
+      "at": "2026-12-01T16:28:57Z",
+      "event": "publication",
+      "to": "partially-published",
+      "pending": [
+        "website"
+      ]
+    },
+    {
+      "at": "2026-12-01T16:47:34Z",
+      "event": "website",
+      "to": "failed"
+    },
+    {
+      "at": "2026-12-01T16:47:56Z",
+      "event": "publication",
+      "to": "partially-published",
+      "pending": [
+        "website"
+      ]
+    }
+  ]
+}

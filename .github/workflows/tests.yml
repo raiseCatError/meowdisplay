@@ -350,7 +350,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 60
+    # The Duo suite needs 40-65 minutes (build 8-22, tests 27-37) and was cancelled at 60 on the
+    # post-2.2.0 PRs into main and release/*, which failed the promotion gate; the gate still needs it to pass.
+    timeout-minutes: 90
     outputs:
       # The classes it ran: promotion-gate requires the complete suite.
       classes: ${{ steps.select.outputs.classes }}

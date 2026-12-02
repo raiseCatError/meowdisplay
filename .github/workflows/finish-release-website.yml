@@ -1,0 +1,138 @@
+name: Finish release website
+
+# Records that meowdisplay.app serves a release and finishes its publication, for the case where
+# release-publish's website step could not prove it. Cloudflare Bot Fight Mode challenges
+# GitHub-hosted runners on the site's HTML, JSON and XML (2.2.0: run 46691919096 got HTTP 403 for
+# a release.json the site was already serving), so the record stayed "in progress, website failed".
+#
+# It writes only the release state, never a tag, a GitHub Release or a store. The script
+# (scripts/release/finish-release-website.sh) refuses unless the record says every required
+# platform is published, the GitHub Release is public at the recorded candidate with every recorded
+# artifact digest, and production demonstrably serves this version: read directly, or, only after
+# a Cloudflare challenge, proven through the website repository's HEAD, production's unchallenged
+# files and the approver's own sha256 of production's release.json.
+#
+# Run it from any release/X.Y.Z branch that contains this workflow (the environments allow
+# release/* only): the `version` input names the release whose record to finish, which need not be
+# the branch's own. That is how a release whose branch is frozen is finished without touching it.
+# Needs the release-publish approval.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release whose record to finish (X.Y.Z)'
+        required: true
+        type: string
+      live_release_sha256:
+        description: 'Needed when Cloudflare challenges the runner: sha256 of https://meowdisplay.app/release.json as YOU fetched it (curl -fsSL URL | shasum -a 256)'
+        required: false
+        type: string
+        default: ''
+      promotion_pr:
+        description: 'Number of the release -> main promotion PR (optional)'
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+# Its own group per release: a queued recovery is never replaced by the monitor's periodic resume
+# dispatches (one pending run per group). A resume that writes the same record meanwhile is caught by
+# the final check below (the publication must read "published"); the run is safe to repeat.
+concurrency:
+  group: finish-release-website-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  # The website repository is private: its branch HEAD and the files production is compared with
+  # are read here, with the website App's contents:read token from website-update, and handed to
+  # the protected job. Nothing is written.
+  # Evidence is needed only after a Cloudflare challenge: if this job or the artifact is unavailable,
+  # the finish job can still verify a direct HTTP 200 read, and refuses after a challenge.
+  site-evidence:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    environment: website-update
+    permissions:
+      contents: read
+    steps:
+      - name: Only from release/<version>
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF#refs/heads/release/}
+          if [ "$GITHUB_REF" = "$version" ] || ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Run this from release/X.Y.Z (got $GITHUB_REF)"
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Environment is protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/check-environment.sh website-update
+      - name: Website read token (website App, contents read only)
+        id: site-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.WEBSITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
+          owner: raiseCatError
+          repositories: MeowDisplayWebsite
+          permission-contents: read
+      - name: Save the website's branch HEAD files (read-only)
+        env:
+          GH_TOKEN: ${{ steps.site-token.outputs.token }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/release/finish-release-website.sh --site-evidence "$RUNNER_TEMP/site-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-evidence
+          path: ${{ runner.temp }}/site-evidence
+          retention-days: 1
+          if-no-files-found: error
+
+  finish:
+    needs: site-evidence
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    environment: release-publish
+    permissions:
+      contents: read
+    steps:
+      - name: Only from release/<version>
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF#refs/heads/release/}
+          if [ "$GITHUB_REF" = "$version" ] || ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Run this from release/X.Y.Z (got $GITHUB_REF)"
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Environment requires human approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/check-environment.sh release-publish --require-reviewers
+      - name: Release state token (release App, contents only)
+        id: state-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: site-evidence
+          path: ${{ runner.temp }}/site-evidence
+      - name: Finish the publication (the website serves release.json)
+        env:
+          SITE_EVIDENCE_DIR: ${{ runner.temp }}/site-evidence
+          RELEASE_STATE_TOKEN: ${{ steps.state-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PROMOTION_PR: ${{ inputs.promotion_pr }}
+          LIVE_RELEASE_SHA256: ${{ inputs.live_release_sha256 }}
+        run: scripts/release/finish-release-website.sh --finish

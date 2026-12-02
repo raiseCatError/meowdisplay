@@ -107,7 +107,7 @@ REFERENCE_MERGE = %r{(git (merge|cherry-pick|rebase)[^\n]*reference)|(gh pr (cre
 
 RELEASE_WORKFLOWS = %w[release-candidate.yml release-mac.yml release-ios.yml release-android.yml release-publish.yml
                        release-pr.yml release-dry-run.yml release-monitor.yml release-state-access.yml
-                       recover-mac-release.yml].freeze
+                       recover-mac-release.yml finish-release-website.yml].freeze
 SCHEDULE_SWITCHES = { "release-monitor.yml" => "RELEASE_AUTOMATION", "reference-sync.yml" => "REFERENCE_SYNC",
                       "repository-guard.yml" => "REPOSITORY_GUARD" }.freeze
 
@@ -406,6 +406,44 @@ if (doc = load("recover-mac-release.yml"))
   if ver && (env_name(ver) || uses_secrets?(ver) || ver.to_s.include?("create-github-app-token") ||
              ver["permissions"] != { "contents" => "read" })
     err(name, "verify job must hold no credential: no environment, secret, App token or write permission")
+  end
+end
+
+# MARK: - Finish a release's website step
+
+if (doc = load("finish-release-website.yml"))
+  name = "finish-release-website.yml"
+  common(name, doc)
+  only_trigger(name, doc, "workflow_dispatch")
+  secrets_behind_environments(name, doc, %w[release-publish website-update])
+  no_publishing(name, doc)
+  jobs = doc["jobs"] || {}
+  jobs.each do |id, job|
+    err(name, "job #{id}: its first step must reject any ref but release/X.Y.Z") unless release_ref_guard?(steps(job).first || {}, version_from_input: false)
+  end
+  # The site-evidence job only reads the private website repository.
+  if (se = jobs["site-evidence"])
+    tok = steps(se).find { |s| s["uses"].to_s.start_with?("actions/create-github-app-token@") } || {}
+    perms = (tok["with"] || {}).select { |k, _| k.start_with?("permission-") }
+    unless env_name(se) == "website-update" && perms == { "permission-contents" => "read" } &&
+           se["permissions"] == { "contents" => "read" } && !se.to_s.include?("RELEASE_STATE_TOKEN")
+      err(name, "site-evidence must stay read-only: website-update, website App token with contents: read only, no state token")
+    end
+  else
+    err(name, "missing the site-evidence job")
+  end
+  fin = jobs["finish"]
+  if fin.nil?
+    err(name, "missing the finish job")
+  else
+    err(name, "finish must use the release-publish environment") unless env_name(fin) == "release-publish"
+    err(name, "finish must wait for site-evidence") unless needs(fin).include?("site-evidence")
+    err(name, "finish must check release-publish with required reviewers") unless steps(fin).any? { |s| run_text(s).include?("check-environment.sh release-publish --require-reviewers") }
+    steps(fin).each do |s|
+      next unless run_text(s).include?("finish-release-website.sh --finish")
+
+      err(name, "the finish step must pass RELEASE_STATE_TOKEN from the release App token") unless s.dig("env", "RELEASE_STATE_TOKEN") == "${{ steps.state-token.outputs.token }}"
+    end
   end
 end
 

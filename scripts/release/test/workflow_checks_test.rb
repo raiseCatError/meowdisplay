@@ -315,4 +315,20 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught("job site-evidence must run check-environment.sh website-update before using secrets",
                   f => ["        run: scripts/release/check-environment.sh website-update\n", "        run: true\n"])
   end
+
+  def test_finishing_a_release_website_stays_behind_its_gates
+    f = "finish-release-website.yml"
+    assert_caught("finish must use the release-publish environment",
+                  f => ["    environment: release-publish\n", "    environment: release-elsewhere\n"])
+    assert_caught("the finish step must pass RELEASE_STATE_TOKEN from the release App token",
+                  f => ["          RELEASE_STATE_TOKEN: ${{ steps.state-token.outputs.token }}", "          RELEASE_STATE_TOKEN: x"])
+    assert_caught("finish must check release-publish with required reviewers",
+                  f => ["        run: scripts/release/check-environment.sh release-publish --require-reviewers\n", "        run: true\n"])
+    assert_caught("site-evidence must stay read-only",
+                  f => ["          repositories: MeowDisplayWebsite\n          permission-contents: read",
+                        "          repositories: MeowDisplayWebsite\n          permission-contents: write"])
+    assert_caught("its first step must reject any ref but release/X.Y.Z",
+                  f => ["            echo \"::error::Run this from release/X.Y.Z (got $GITHUB_REF)\"\n            exit 1\n          fi\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          persist-credentials: false\n      - name: Environment is protected",
+                        "            echo ok\n          fi\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          persist-credentials: false\n      - name: Environment is protected"])
+  end
 end
