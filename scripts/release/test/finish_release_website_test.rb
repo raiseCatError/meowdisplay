@@ -309,6 +309,20 @@ class FinishReleaseWebsiteTest < Minitest::Test
     end
   end
 
+  def test_a_record_with_unreadable_required_platforms_records_nothing
+    mutate = lambda do |r|
+      r.delete("requiredPlatforms")
+      JSON.pretty_generate(r) + "\n"
+    end
+    scenario(mutate: mutate) do |dir, origin, work, bin, manifest|
+      @before = state_commits(origin)
+      ev = evidence(work, bin, origin, dir)
+      out, err, status = run_script(work, bin, origin, "--finish",
+                                    { "SITE_EVIDENCE_DIR" => ev, "LIVE_RELEASE_SHA256" => Digest::SHA256.hexdigest(manifest) })
+      refuse(origin, status, out, err, /cannot read the record's required platforms/)
+    end
+  end
+
   def test_a_second_run_changes_nothing
     scenario do |dir, origin, work, bin, manifest|
       ev = evidence(work, bin, origin, dir)

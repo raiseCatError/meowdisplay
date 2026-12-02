@@ -76,7 +76,10 @@ site_branch=$(jq -r '.website.branch // "main"' "$candidate_config")
 live_url=$(jq -r .website.liveUrl "$candidate_config")
 [[ $live_url =~ ^(https://[A-Za-z0-9.-]+)/([A-Za-z0-9._/-]+\.json)$ ]] || { echo "::error::bad website.liveUrl '$live_url'"; exit 1; }
 live_origin=${BASH_REMATCH[1]}
-manifest_path=${BASH_REMATCH[2]}
+# The file's path in the website repository is website.manifestPath (what the normal publisher writes);
+# the public URL is only what production is asked for.
+manifest_path=$(jq -r --arg d "${BASH_REMATCH[2]}" '.website.manifestPath // $d' "$candidate_config")
+[[ $manifest_path =~ ^[A-Za-z0-9._/-]+\.json$ && $manifest_path != /* && $manifest_path != *..* ]] || { echo "::error::bad website.manifestPath '$manifest_path'"; exit 1; }
 
 if [ "$mode" = site-evidence ]; then
   mkdir -p "$evidence_out"
@@ -101,7 +104,10 @@ jq -e '.publication.stage == "in-progress"' <<< "$record" >/dev/null || {
   echo "::error::needs a publication in progress; the record says $(jq -c '{publication: .publication}' <<< "$record")"
   exit 1
 }
-for p in $(jq -r '(.requiredPlatforms - .excludedPlatforms)[]' <<< "$record"); do
+# Read and checked before anything can be written: an unreadable or empty list fails closed.
+required=$(jq -er '(.requiredPlatforms - (.excludedPlatforms // [])) | if length > 0 then .[] else error("no required platforms") end' <<< "$record") ||
+  { echo "::error::cannot read the record's required platforms; nothing recorded"; exit 1; }
+for p in $required; do
   [ "$(jq -r --arg p "$p" '.platforms[$p].stage' <<< "$record")" = published ] ||
     { echo "::error::$p is not recorded as published"; exit 1; }
 done
