@@ -20,12 +20,12 @@
   ],
   "platforms": {
     "mac": {
-      "stage": "uploaded",
+      "stage": "approved",
       "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
       "blockers": [
 
       ],
-      "updatedAt": "2026-12-02T12:27:12Z",
+      "updatedAt": "2026-12-02T12:27:15Z",
       "build": "2.2.1",
       "runId": 46868968325,
       "artifacts": [
@@ -121,6 +121,13 @@
       "platform": "mac",
       "from": "signed",
       "to": "uploaded"
+    },
+    {
+      "at": "2026-12-02T12:27:15Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "uploaded",
+      "to": "approved"
     }
   ]
 }
