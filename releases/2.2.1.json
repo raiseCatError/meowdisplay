@@ -24,8 +24,15 @@
       "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
     },
     "ios": {
-      "stage": "pending",
-      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
+      "stage": "built",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
+      "build": 1,
+      "ipaSha256": "5afbf51709096ac487495cf8af722dd953a0389ff0a2ff94fd08dd0d4928e56f",
+      "runId": 46868968325,
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-02T11:30:50Z"
     },
     "android": {
       "stage": "pending",
@@ -48,6 +55,13 @@
       "event": "candidate",
       "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
       "runId": 46868968325
+    },
+    {
+      "at": "2026-12-02T11:30:50Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "pending",
+      "to": "built"
     }
   ]
 }
