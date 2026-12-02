@@ -20,8 +20,10 @@
   ],
   "platforms": {
     "mac": {
-      "stage": "pending",
-      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
+      "stage": "failed",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
+      "blockers": "Mac pipeline skipped (run 46868968325)",
+      "updatedAt": "2026-12-02T12:23:09Z"
     },
     "ios": {
       "stage": "uploaded",
@@ -76,6 +78,13 @@
       "platform": "ios",
       "from": "signed",
       "to": "uploaded"
+    },
+    {
+      "at": "2026-12-02T12:23:09Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "pending",
+      "to": "failed"
     }
   ]
 }
