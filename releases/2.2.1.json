@@ -10,19 +10,26 @@
   "excludedPlatforms": [
     "android"
   ],
-  "candidate": null,
+  "candidate": {
+    "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
+    "runId": 46868968325,
+    "createdAt": "2026-12-02T11:13:15Z"
+  },
   "superseded": [
 
   ],
   "platforms": {
     "mac": {
-      "stage": "pending"
+      "stage": "pending",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
     },
     "ios": {
-      "stage": "pending"
+      "stage": "pending",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
     },
     "android": {
-      "stage": "pending"
+      "stage": "pending",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76"
     }
   },
   "website": {
@@ -35,6 +42,12 @@
     {
       "at": "2026-12-02T11:13:12Z",
       "event": "created"
+    },
+    {
+      "at": "2026-12-02T11:13:15Z",
+      "event": "candidate",
+      "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
+      "runId": 46868968325
     }
   ]
 }
