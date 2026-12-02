@@ -170,4 +170,63 @@ final class KeyboardEditPlannerTests: XCTestCase {
         XCTAssertEqual(KeyboardEditPlanner.plan(rangeLength: count, replacementText: "👍"),
                        [.backspace, .commitText("👍")])
     }
+
+    // MARK: - Delete past the local text (#345)
+
+    /// One Delete press as the responder handles it: `deleteBackward()` asks
+    /// the beyond-local-text plan, then UIKit asks the edit callback about
+    /// whatever local grapheme sits before the caret (an empty range if none).
+    private func pressDelete(_ local: inout String, notifyingEmptyRange: Bool) -> [KeyboardEditPlanner.Action] {
+        var sent = KeyboardEditPlanner.planDeleteBeyondLocalText(
+            caretOffset: local.utf16.count, selectionLength: 0, hasMarkedText: false)
+        if let last = local.last {
+            let length = String(last).utf16.count
+            let range = NSRange(location: local.utf16.count - length, length: length)
+            let count = KeyboardEditPlanner.graphemeCount(in: local, utf16Range: range)
+            sent += KeyboardEditPlanner.plan(rangeLength: count, replacementText: "")
+            local.removeLast()
+        } else if notifyingEmptyRange {
+            sent += KeyboardEditPlanner.plan(rangeLength: 0, replacementText: "")
+        }
+        return sent
+    }
+
+    func testDeleteJustAfterOpeningSendsOneBackspace() {
+        // Whether or not UIKit reports the empty range, exactly one is sent.
+        for notifies in [true, false] {
+            var local = ""
+            XCTAssertEqual(pressDelete(&local, notifyingEmptyRange: notifies), [.backspace])
+        }
+    }
+
+    func testEveryPressSendsExactlyOneBackspaceThroughAndPastLocalText() {
+        for notifies in [true, false] {
+            var local = "e\u{301}👨‍👩‍👧‍👦🇮🇳ok"
+            let presses = local.count + 40   // what a held Delete keeps doing
+            for _ in 0..<presses {
+                XCTAssertEqual(pressDelete(&local, notifyingEmptyRange: notifies), [.backspace])
+            }
+            XCTAssertEqual(local, "")
+        }
+    }
+
+    func testDeletingPastATrimmedTailKeepsReachingTheMac() {
+        var local = String(String(repeating: "a", count: 65).suffix(16))
+        var sent = 0
+        for _ in 0..<65 { sent += pressDelete(&local, notifyingEmptyRange: false).count }
+        XCTAssertEqual(sent, 65)
+    }
+
+    func testBeyondLocalPlanLeavesLocalDeletionsToTheEditCallback() {
+        XCTAssertEqual(KeyboardEditPlanner.planDeleteBeyondLocalText(
+            caretOffset: 3, selectionLength: 0, hasMarkedText: false), [])
+        // A selection, even one starting at the beginning, has a real range.
+        XCTAssertEqual(KeyboardEditPlanner.planDeleteBeyondLocalText(
+            caretOffset: 0, selectionLength: 3, hasMarkedText: false), [])
+    }
+
+    func testDeletingInsideACompositionNeverReachesTheMac() {
+        XCTAssertEqual(KeyboardEditPlanner.planDeleteBeyondLocalText(
+            caretOffset: 0, selectionLength: 0, hasMarkedText: true), [])
+    }
 }
