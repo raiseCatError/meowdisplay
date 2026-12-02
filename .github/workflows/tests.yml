@@ -259,7 +259,9 @@ jobs:
       # changing in project.yml keep the cache.
       - name: Swift package cache key
         id: spm-key
-        run: echo "key=$({ awk '/^packages:/{p=1;print;next} /^[^ #]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)" >> "$GITHUB_OUTPUT"
+        run: |
+          key=$({ awk '/^packages:/{p=1;print;next} /^[^ ]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the Swift package download cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -414,7 +416,9 @@ jobs:
       # changing in project.yml keep the cache.
       - name: Swift package cache key
         id: spm-key
-        run: echo "key=$({ awk '/^packages:/{p=1;print;next} /^[^ #]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)" >> "$GITHUB_OUTPUT"
+        run: |
+          key=$({ awk '/^packages:/{p=1;print;next} /^[^ ]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the Swift package download cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
