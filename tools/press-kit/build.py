@@ -172,7 +172,7 @@ def page(items, zips):
 <dt>Source</dt><dd>Open source, <a href="https://github.com/raiseCatError/meowdisplay">GPL-3.0 on GitHub</a></dd>
 <dt>Mac</dt><dd>2.0.0 released · macOS 14 or later (receiver-only app: macOS 12 or later)</dd>
 <dt>iPhone &amp; iPad</dt><dd>2.0.0 released · iOS / iPadOS 16.4 or later · <a href="https://apps.apple.com/app/id6817552864">App Store</a></dd>
-<dt>Android</dt><dd>Closed testing · Android 10 or later</dd>
+<dt>Android</dt><dd>2.0 on Google Play · Android 10 or later</dd>
 <dt>Connections</dt><dd>USB (iPhone, iPad) · local Wi-Fi · Remote Access over your own private network, such as Tailscale</dd>
 <dt>Developer</dt><dd>Jai Sukka (raiseCatError), independent</dd>
 </dl></div></section>''')
@@ -234,7 +234,7 @@ def page(items, zips):
 <h3>Five-minute demo</h3><ol><li>Mirror the Mac on an iPad in landscape.</li><li>Switch the iPad to Extend and drag a window onto it.</li><li>On iPhone, open Window view and add a second window from Stage Peek.</li><li>Use Stage Peek to search and switch a pane, or show Full Desktop.</li><li>Open the keyboard, type in the Text Bar and watch Zoom While Typing.</li></ol></div>
 <div><h3>Connections</h3><p><strong>USB</strong> (iPhone, iPad) needs no network. <strong>Local Wi-Fi</strong> finds devices nearby. <strong>Remote Access</strong> reaches an already paired Mac through a private-network address you provide, such as Tailscale; the address never grants trust.</p>
 <h3>Security</h3><p>Pairing needs a matching code and approval on the Mac. Sessions use TLS 1.3 and pinned device identities. Control is a separate, per-session permission set on the Mac.</p>
-<h3>Known issues in 2.0.0</h3><p>On iPad with the Custom control layout, rotating can leave Window view panes mis-sized until you relaunch (<a href="https://github.com/raiseCatError/meowdisplay/issues/129">#129</a>). On iPhone in landscape, the default Compact Dock in Stage Peek shows about one window at a time; choose Settings › Controls › Dock › Normal for more (<a href="https://github.com/raiseCatError/meowdisplay/issues/130">#130</a>). Android is in closed testing.</p></div></div>
+<h3>Known issues in 2.0.0</h3><p>On iPad with the Custom control layout, rotating can leave Window view panes mis-sized until you relaunch (<a href="https://github.com/raiseCatError/meowdisplay/issues/129">#129</a>). On iPhone in landscape, the default Compact Dock in Stage Peek shows about one window at a time; choose Settings › Controls › Dock › Normal for more (<a href="https://github.com/raiseCatError/meowdisplay/issues/130">#130</a>).</p></div></div>
 <p class="pk-dl"><a href="/press-kit/Information/MeowDisplay-Reviewer-Guide.md" download>Reviewer's guide with story angles (Markdown)</a> · <a href="https://github.com/raiseCatError/meowdisplay/releases/tag/v2.0.0">2.0.0 release notes</a> · <a href="/support">Troubleshooting</a></p></div></section>''')
 
     icon, logo = by["AppIcon-1024"], by["Logo-512"]
@@ -242,7 +242,7 @@ def page(items, zips):
 <p class="pk-sub">Two official files. Use the app icon wherever you would show an app, and the rounded logo where the mark needs to stand on its own, on light or dark backgrounds.</p>
 <div class="pk-brand"><figure class="pk-swatch pk-light"><img src="{url(icon)}" width="160" height="160" alt="MeowDisplay app icon on a light background" loading="lazy"><figcaption><strong>App icon</strong><span>The square master, as submitted to the App Store; platforms apply their own corner mask (shown masked here).</span>1024 × 1024 PNG · <a href="{url(icon)}" download>Download</a></figcaption></figure>
 <figure class="pk-swatch pk-dark"><img src="{url(logo)}" width="160" height="160" alt="MeowDisplay logo on a dark background" loading="lazy"><figcaption><strong>Logo</strong><span>The rounded mark with a transparent background, ready to place on any colour.</span>512 × 512 transparent PNG · <a href="{url(logo)}" download>Download</a></figcaption></figure></div>
-<ul class="pk-rules"><li>Write <strong>MeowDisplay</strong>: one word, capital M and D.</li><li>Use the artwork as supplied; don't redraw, recolour, crop or stretch it.</li><li>Both files work on light and dark backgrounds.</li><li>Don't alter app screens or show features MeowDisplay doesn't have. Describe Android as closed testing.</li></ul>
+<ul class="pk-rules"><li>Write <strong>MeowDisplay</strong>: one word, capital M and D.</li><li>Use the artwork as supplied; don't redraw, recolour, crop or stretch it.</li><li>Both files work on light and dark backgrounds.</li><li>Don't alter app screens or show features MeowDisplay doesn't have. Describe Android 2.0 only by the features it has.</li></ul>
 <p class="pk-dl"><a href="/press-kit/Information/MeowDisplay-Usage-and-Brand-Guidelines.md" download>Usage permission, brand and trademark notes</a> · <a href="/press-kit/Information/MeowDisplay-Asset-Notes.md" download>Asset provenance</a></p></div></section>''')
 
     labels = {"Screenshots": "Original screenshots · PNG", "Mockups": "Device mockups · transparent PNG", "Graphics": "Promotional graphics · PNG",

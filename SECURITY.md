@@ -7,10 +7,10 @@ To report privately: open the [MeowDisplay GitHub repository](https://github.com
 How MeowDisplay actually secures a connection, and what it stores. This
 describes the current implementation (`Shared/TLSConfigurator.swift`,
 `Shared/TrustStore.swift`, `Shared/Pairing.swift`,
-`Shared/PairingSession.swift`) — see [PROTOCOL.md](PROTOCOL.md) for the wire
+`Shared/PairingSession.swift`) — see [PROTOCOL.md](docs/architecture/PROTOCOL.md) for the wire
 handshake and the README's
 [Security](README.md#security) section for a shorter version, and
-[ARCHITECTURE.md](ARCHITECTURE.md) for where these pieces sit in the app.
+[ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) for where these pieces sit in the app.
 
 ## Transport encryption
 
@@ -75,7 +75,7 @@ confirm it matches on both ends before the pairing is accepted. This is what
 binds a specific device's public key to your trust store — an attacker
 who can intercept traffic but doesn't also control what you see on both
 screens cannot pass this check unnoticed. See
-[PROTOCOL.md](PROTOCOL.md) for the exact handshake this derives from.
+[PROTOCOL.md](docs/architecture/PROTOCOL.md) for the exact handshake this derives from.
 
 ## What's stored, and where
 
@@ -84,7 +84,7 @@ screens cannot pass this check unnoticed. See
   the data-protection keychain under a `WireCrypto.*` namespace
   (`TrustStore.swift`). This is local, per-device storage — not synced to
   iCloud or any MeowDisplay-hosted service.
-- Forgetting a device (see [SETUP.md](SETUP.md#forgetting-and-re-pairing-a-device))
+- Forgetting a device (see [SETUP.md](docs/SETUP.md#forgetting-and-re-pairing-a-device))
   removes its pin from the Keychain; the next connection attempt requires
   pairing again.
 - No account, email, or personal identifier is required or collected to use
@@ -300,12 +300,14 @@ reaches it. Unknown counts as locked, never as unlocked.
   app icons, app list, Stage Peek or picker content, Remote Finder listings, pane menus, text
   caret or clipboard. Frames captured or queued just before the lock are dropped too. Devices are
   told the Mac is locked and that video is off, so even an older receiver drops its last
-  picture. The iOS and Android receivers cover everything with an opaque "locked" screen,
+  picture. The iOS receiver and this repository's Android receiver cover everything with an opaque "locked" screen,
   forget the stills, backdrops, window names and app lists they held, close Stage Peek and the
   window pickers, and ignore any content message that still arrives. The layout is kept, but
   after the unlock content comes back only from fresh messages from the Mac, never from a cache.
-  Android treats `macLockState` like iOS (anything but a clear `unlocked`, including a state it
-  doesn't know, counts as locked) and offers no Show Lock Screen or remote unlock.
+  This repository's Android receiver treats `macLockState` like iOS (anything but a clear
+  `unlocked`, including a state it doesn't know, counts as locked) and offers no Show Lock Screen
+  or remote unlock. The released Android 2.0 predates that: it doesn't read `macLockState`, shows
+  video off and keeps what it already had, while the Mac sends it nothing new and drops its input.
 - **Nothing gets in.** Keys, buttons, touches and drags the device was holding are released at
   the lock; everything sent afterwards is dropped until the Mac unlocks, so nothing reaches the
   lock screen or a window behind it. A device set to Ask is refused without a prompt (nobody
@@ -419,7 +421,7 @@ relays the picture and the keys; macOS's login window checks the password. Code:
 
 This document describes what's implemented, not a completed third-party
 audit. A broader pre-release security review is tracked as part of the
-release roadmap (see the README's [Roadmap](README.md#roadmap)). MeowDisplay
+release work. MeowDisplay
 does not claim to be "unhackable," "perfectly secure," or immune to attacks
 against your device itself (e.g. a compromised OS, a physically accessed
 unlocked device, or a compromised Tailscale account) — the guarantees above

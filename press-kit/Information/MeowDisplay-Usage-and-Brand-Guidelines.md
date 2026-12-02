@@ -23,7 +23,7 @@ Use the supplied PNGs as they are. Do not redraw, recolour, crop, stretch or add
 
 ## Accuracy
 - Do not alter app screens, add controls or show features MeowDisplay does not have.
-- Describe Android as closed testing, not as released.
+- Describe Android 2.0 only by the features it has.
 - Remote Access needs a private-network route such as Tailscale; do not describe it as a cloud service.
 
 ## Three kinds of media
