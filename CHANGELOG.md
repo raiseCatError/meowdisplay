@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.1](https://github.com/raiseCatError/meowdisplay/compare/v2.2.0...v2.2.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **ios:** Backspace reaches the Mac when the local keyboard text is empty ([29387d4](https://github.com/raiseCatError/meowdisplay/commit/29387d416c251df85b1c5051b668287dfdac5f5b))
+* **ios:** Backspace reaches the Mac when the local keyboard text is empty ([#345](https://github.com/raiseCatError/meowdisplay/issues/345)) ([7b3cda1](https://github.com/raiseCatError/meowdisplay/commit/7b3cda187b913fa2c046807493cf0ce1fe69b6a0))
+
 ## [2.2.0](https://github.com/raiseCatError/meowdisplay/compare/v2.1.0...v2.2.0) (2026-11-29)
 
 **MeowDisplay 2.2** for Mac, iPhone and iPad.
