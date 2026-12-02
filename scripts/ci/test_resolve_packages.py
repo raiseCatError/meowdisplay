@@ -65,6 +65,12 @@ class ResolvePackagesTests(unittest.TestCase):
         self.assertEqual(self.run_script(self.BAD_GATEWAY.replace("502", "429"), 1), (0, 2))
         self.assertEqual(self.run_script(git, 1), (0, 2))
 
+    def test_generic_download_and_access_errors_without_a_transient_cause_are_never_retried(self):
+        disk = "failed downloading 'https://github.com/x/Sparkle.zip': No space left on device"
+        cert = "fatal: unable to access 'https://github.com/x/y.git/': SSL certificate problem: unable to get local issuer certificate"
+        self.assertEqual(self.run_script(disk, 99), (1, 1))
+        self.assertEqual(self.run_script(cert, 99), (1, 1))
+
     def test_an_unrelated_failure_is_never_retried(self):
         self.assertEqual(self.run_script("error: no such scheme", 99), (1, 1))
 

@@ -255,11 +255,16 @@ jobs:
 
       # SwiftPM's download cache. SwiftPM checks a cached binary archive against the
       # manifest's checksum just as it checks a downloaded one.
+      # Keyed on the package declarations and the Xcode version only, so schemes and source lists
+      # changing in project.yml keep the cache.
+      - name: Swift package cache key
+        id: spm-key
+        run: echo "key=$({ awk '/^packages:/{p=1;print;next} /^[^ #]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)" >> "$GITHUB_OUTPUT"
       - name: Restore the Swift package download cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('project.yml', '.xcode-version') }}
+          key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
       - name: Resolve Swift packages
         run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
 
@@ -405,11 +410,16 @@ jobs:
         run: xcodegen generate
       # SwiftPM's download cache. SwiftPM checks a cached binary archive against the
       # manifest's checksum just as it checks a downloaded one.
+      # Keyed on the package declarations and the Xcode version only, so schemes and source lists
+      # changing in project.yml keep the cache.
+      - name: Swift package cache key
+        id: spm-key
+        run: echo "key=$({ awk '/^packages:/{p=1;print;next} /^[^ #]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)" >> "$GITHUB_OUTPUT"
       - name: Restore the Swift package download cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('project.yml', '.xcode-version') }}
+          key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
       - name: Resolve Swift packages
         run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecariOS
 
