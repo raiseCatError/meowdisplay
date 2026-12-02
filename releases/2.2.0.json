@@ -68,12 +68,12 @@
     }
   },
   "website": {
-    "stage": "failed",
+    "stage": "published",
     "url": "https://meowdisplay.app/release.json",
     "blockers": [
-      "the site serves \"none\", not 2.2.0"
+
     ],
-    "updatedAt": "2026-12-01T16:47:34Z"
+    "updatedAt": "2026-12-02T12:38:06Z"
   },
   "publication": {
     "stage": "in-progress",
@@ -195,6 +195,11 @@
       "pending": [
         "website"
       ]
+    },
+    {
+      "at": "2026-12-02T12:38:06Z",
+      "event": "website",
+      "to": "published"
     }
   ]
 }
