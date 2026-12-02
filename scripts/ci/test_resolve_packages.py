@@ -45,6 +45,26 @@ class ResolvePackagesTests(unittest.TestCase):
     def test_a_missing_artifact_is_never_retried(self):
         self.assertEqual(self.run_script(self.BAD_GATEWAY.replace("502", "404"), 99), (1, 1))
 
+    def test_an_interrupted_git_clone_is_retried(self):
+        message = ("error: RPC failed; curl 92 HTTP/2 stream 0 was not closed cleanly\n"
+                   "fatal: early EOF\nfatal: fetch-pack: invalid index-pack output")
+        self.assertEqual(self.run_script(message, 1), (0, 2))
+
+    def test_a_git_server_error_is_retried(self):
+        message = "fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 503"
+        self.assertEqual(self.run_script(message, 1), (0, 2))
+
+    def test_permanent_client_errors_are_never_retried_in_either_format(self):
+        swiftpm = self.BAD_GATEWAY.replace("502", "451")
+        git = "fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 403"
+        self.assertEqual(self.run_script(swiftpm, 99), (1, 1))
+        self.assertEqual(self.run_script(git, 99), (1, 1))
+
+    def test_too_many_requests_is_retried_in_either_format(self):
+        git = "fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 429"
+        self.assertEqual(self.run_script(self.BAD_GATEWAY.replace("502", "429"), 1), (0, 2))
+        self.assertEqual(self.run_script(git, 1), (0, 2))
+
     def test_an_unrelated_failure_is_never_retried(self):
         self.assertEqual(self.run_script("error: no such scheme", 99), (1, 1))
 

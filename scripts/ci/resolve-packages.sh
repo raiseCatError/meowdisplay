@@ -18,8 +18,10 @@ delay=${RESOLVE_DELAY_SECONDS:-20}
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
-transient='failed downloading|badResponseStatusCode\((429|5[0-9][0-9])\)|timed out|Could not resolve host|network connection was lost|Connection reset|unable to access .https://'
-permanent='checksum|badResponseStatusCode\(4([01][0-9]|2[0-8])\)'
+# SwiftPM reports a binary download as badResponseStatusCode(N); Git, cloning a package, as
+# "The requested URL returned error: N". Only 429 and 5xx statuses, and dropped connections, are retried.
+transient='failed downloading|badResponseStatusCode\((429|5[0-9][0-9])\)|returned error: (429|5[0-9][0-9])|timed out|Could not resolve host|network connection was lost|Connection reset|RPC failed|early EOF|unexpected disconnect|unable to access .https://'
+permanent='checksum|badResponseStatusCode\(4([01][0-9]|2[0-8]|[3-9][0-9])\)|returned error: 4([01][0-9]|2[0-8]|[3-9][0-9])'
 
 for ((attempt = 1; attempt <= attempts; attempt++)); do
   if xcodebuild -resolvePackageDependencies \
