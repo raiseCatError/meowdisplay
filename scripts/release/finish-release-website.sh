@@ -76,9 +76,10 @@ site_branch=$(jq -r '.website.branch // "main"' "$candidate_config")
 live_url=$(jq -r .website.liveUrl "$candidate_config")
 [[ $live_url =~ ^(https://[A-Za-z0-9.-]+)/([A-Za-z0-9._/-]+\.json)$ ]] || { echo "::error::bad website.liveUrl '$live_url'"; exit 1; }
 live_origin=${BASH_REMATCH[1]}
-# The file's path in the website repository is website.manifestPath (what the normal publisher writes);
-# the public URL is only what production is asked for.
-manifest_path=$(jq -r --arg d "${BASH_REMATCH[2]}" '.website.manifestPath // $d' "$candidate_config")
+# The file's path in the website repository is website.manifestPath, release.json at the root when it is
+# omitted: where update-website.sh, the normal publisher, writes it. The public URL is only what production
+# is asked for.
+manifest_path=$(jq -r '.website.manifestPath // "release.json"' "$candidate_config")
 [[ $manifest_path =~ ^[A-Za-z0-9._/-]+\.json$ && $manifest_path != /* && $manifest_path != *..* ]] || { echo "::error::bad website.manifestPath '$manifest_path'"; exit 1; }
 
 if [ "$mode" = site-evidence ]; then

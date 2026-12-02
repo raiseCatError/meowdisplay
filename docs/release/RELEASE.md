@@ -467,9 +467,10 @@ reaches `main` through a tooling-only promotion PR
 ([BRANCHING.md](../development/BRANCHING.md)). Then dispatch it from any
 `release/X.Y.Z` branch that contains it (the environments allow `release/*`
 only), with `version` set to the release to finish; that release's own branch
-can stay frozen. It needs the `release-publish` approval and shares that
-workflow's concurrency group for the release, so a recovery and a resume never
-write one record together. It refuses unless the publication is in progress
+can stay frozen. It needs the `release-publish` approval. It has its own
+concurrency group per release, so the monitor's periodic resume dispatches
+can't evict a recovery waiting for approval; if a resume writes the same
+record at the same moment, the final check fails and the run is safe to repeat. It refuses unless the publication is in progress
 with every required platform published, the GitHub Release is public, still
 Latest, at the recorded candidate with every recorded artifact digest, and
 production serves that version: read directly and equal to the record's

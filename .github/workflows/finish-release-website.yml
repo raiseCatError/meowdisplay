@@ -36,10 +36,11 @@ on:
 
 permissions: {}
 
-# The same group as release-publish.yml for that release's branch, so a recovery and a resume of the
-# same version never write its record at the same time.
+# Its own group per release: a queued recovery is never replaced by the monitor's periodic resume
+# dispatches (one pending run per group). A resume that writes the same record meanwhile is caught by
+# the final check below (the publication must read "published"); the run is safe to repeat.
 concurrency:
-  group: release-publish-refs/heads/release/${{ inputs.version }}
+  group: finish-release-website-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
