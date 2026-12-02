@@ -461,18 +461,27 @@ failed and the publication "in progress". Nothing is wrong with the release,
 and Bot Fight Mode is not switched off for it.
 
 `finish-release-website.yml` finishes the record without touching a tag, a
-release or a store. Dispatch it from any `release/X.Y.Z` branch that contains
-it (the environments allow `release/*` only), with `version` set to the release
-to finish; that release's own branch can stay frozen. It needs the
-`release-publish` approval. It refuses unless the record has every required
-platform published, the GitHub Release is public at the recorded candidate
-with every recorded artifact digest, and production serves that version:
-read directly, or, only after a Cloudflare challenge, proven by the website
+release or a store. Like every dispatch-only workflow it must exist on the
+default branch (`main`) to be dispatched, so a fix such as this one first
+reaches `main` through a tooling-only promotion PR
+([BRANCHING.md](../development/BRANCHING.md)). Then dispatch it from any
+`release/X.Y.Z` branch that contains it (the environments allow `release/*`
+only), with `version` set to the release to finish; that release's own branch
+can stay frozen. It needs the `release-publish` approval and shares that
+workflow's concurrency group for the release, so a recovery and a resume never
+write one record together. It refuses unless the publication is in progress
+with every required platform published, the GitHub Release is public, still
+Latest, at the recorded candidate with every recorded artifact digest, and
+production serves that version: read directly and equal to the record's
+manifest, or, only after a Cloudflare challenge, proven by the website
 repository's `main` (read with the website App, contents read only), the
 unchallenged `llms.txt` and `site.js` served by production, and the sha256 of
 production's `release.json` that you fetched yourself and pass as
 `live_release_sha256` (`curl -fsSL https://meowdisplay.app/release.json |
-shasum -a 256`). A 403 without a challenge fails with no fallback.
+shasum -a 256`). A 403 without a challenge fails with no fallback. Fetch that
+hash right before dispatching and approve promptly: the evidence is taken
+before the approval, and a rollback of production to a build with identical
+`llms.txt` and `site.js` inside that window would not be seen.
 `scripts/release/finish-release-website.sh` has the details and
 `scripts/release/test/finish_release_website_test.rb` the refusals.
 

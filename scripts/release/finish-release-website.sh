@@ -9,11 +9,14 @@
 #
 # What it proves before anything is written. Every link is required; any gap stops with
 # nothing recorded:
-#  1. The release record says Mac and iOS are published and only the website is pending.
-#  2. The GitHub Release v<version> is public, tagged at the recorded candidate commit, and
-#     carries every artifact the record lists, with GitHub's own sha256 digest for each.
+#  1. The release record says the publication is in progress and every required platform is
+#     published (the website is what is left).
+#  2. The GitHub Release v<version> is public, is still Latest (the website's Mac links follow
+#     releases/latest), is tagged at the recorded candidate commit, and carries every artifact the
+#     record lists, with GitHub's own sha256 digest for each.
 #  3. The production site serves this version: either the runner reads release.json directly
-#     (HTTP 200), or, only after a Cloudflare challenge, all of:
+#     (HTTP 200) and it equals the manifest the record generates (publishedAt aside), or, only
+#     after a Cloudflare challenge, all of:
 #       a. the website repository's branch HEAD files (saved by --site-evidence in the
 #          read-only site-evidence job: that repository is private);
 #       b. that HEAD's manifest is exactly what the release record generates (publishedAt aside);
@@ -22,7 +25,11 @@
 #       d. LIVE_RELEASE_SHA256, the approver's own fetch of production's release.json, equals
 #          that HEAD's manifest byte for byte.
 #     A 403 without a Cloudflare challenge fails with no fallback.
-# Only then it records website-updated and finishes the publication. Safe to re-run.
+# Only then it records website-updated and finishes the publication. Safe to re-run. A refused run
+# writes nothing: the expected manifest is generated from the fetched record in a scratch file.
+# Known limit: after a challenge, the approver's hash and the evidence are taken before the approval;
+# production rolling back to a build with byte-identical llms.txt and site.js inside that window
+# would not be seen. Fetch the hash right before dispatching and approve promptly.
 #
 # Usage: finish-release-website.sh (--site-evidence DIR | --finish)
 # Env:   VERSION (X.Y.Z), GITHUB_REPOSITORY, GH_TOKEN; --site-evidence: GH_TOKEN reads the website
@@ -90,27 +97,34 @@ echo "=== Finish the website step of MeowDisplay $VERSION (candidate $candidate_
 
 # 1. The record.
 [ "$(jq -r .publication.stage <<< "$record")" = published ] && { echo "✓ $VERSION is already recorded as published; nothing to do"; exit 0; }
-jq -e '.publication.stage == "in-progress" and (.publication.pending == ["website"])' <<< "$record" >/dev/null || {
-  echo "::error::needs publication in-progress with only the website pending; the record says $(jq -c '{publication: .publication}' <<< "$record")"
+jq -e '.publication.stage == "in-progress"' <<< "$record" >/dev/null || {
+  echo "::error::needs a publication in progress; the record says $(jq -c '{publication: .publication}' <<< "$record")"
   exit 1
 }
 for p in $(jq -r '(.requiredPlatforms - .excludedPlatforms)[]' <<< "$record"); do
   [ "$(jq -r --arg p "$p" '.platforms[$p].stage' <<< "$record")" = published ] ||
     { echo "::error::$p is not recorded as published"; exit 1; }
 done
-echo "1. ✓ the record: required platforms published, only the website pending"
+echo "1. ✓ the record: publication in progress, every required platform published"
 
 # 2. The GitHub Release.
 release=$(gh api "repos/$REPO/releases/tags/v$VERSION") || { echo "::error::no GitHub release v$VERSION"; exit 1; }
 [ "$(jq -r .draft <<< "$release")" = false ] || { echo "::error::release v$VERSION is still a draft"; exit 1; }
 tag_sha=$(gh api "repos/$REPO/commits/v$VERSION" --jq .sha)
+latest_tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name) || { echo "::error::cannot read the latest release"; exit 1; }
+[ "$latest_tag" = "v$VERSION" ] || { echo "::error::the Latest release is $latest_tag, not v$VERSION: the website's Mac links would not serve $VERSION"; exit 1; }
 [ "$tag_sha" = "$candidate_sha" ] || { echo "::error::v$VERSION is at $tag_sha, not the candidate $candidate_sha"; exit 1; }
 want=$(jq -r '[.platforms.mac.artifacts[]? | "\(.name) sha256:\(.sha256)"] | sort | .[]' <<< "$record")
 have=$(jq -r '[.assets[] | "\(.name) \(.digest)"] | sort | .[]' <<< "$release")
 while IFS= read -r line; do
   [ -z "$line" ] || grep -qxF -- "$line" <<< "$have" || { echo "::error::release v$VERSION lacks recorded artifact [$line]"; exit 1; }
 done <<< "$want"
-echo "2. ✓ v$VERSION is public at the candidate and carries every recorded artifact with its recorded digest"
+echo "2. ✓ v$VERSION is public, Latest, at the candidate, and carries every recorded artifact with its recorded digest"
+
+# The manifest the record generates, from a scratch copy: nothing is written to the release state.
+printf '%s\n' "$record" > "$work/record.json"
+"$here/meow-release" publish website-manifest "$work/record.json" --config "$candidate_config" --out "$work/expected-manifest.json" >/dev/null ||
+  { echo "::error::cannot generate the expected manifest from the record"; exit 1; }
 
 # 3. Production.
 live_version=""
@@ -124,7 +138,6 @@ verify_via_evidence() {
   head=$(cat "$dir/head")
   [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad website HEAD in the evidence; nothing recorded"; exit 1; }
   echo "   website evidence: $site_repo $site_branch HEAD $head"
-  "$state_cmd" "$VERSION" publish website-manifest STATE --config "$candidate_config" --out "$work/expected-manifest.json" >/dev/null
   [ "$(jq -S 'del(.publishedAt)' "$dir/$manifest_path")" = "$(jq -S 'del(.publishedAt)' "$work/expected-manifest.json")" ] ||
     { echo "::error::$site_repo@$head's $manifest_path is not what the release record describes; nothing recorded"; exit 1; }
   expected_sha=$(shasum -a 256 "$dir/$manifest_path" | cut -c1-64)
@@ -145,7 +158,9 @@ verify_via_evidence() {
 code=$(curl -sS --max-time 30 -D "$work/live.headers" -o "$work/live.json" -w '%{http_code}' "$live_url?ts=$(date +%s)") || code=000
 if [ "$code" = 200 ]; then
   live_version=$(jq -r .version "$work/live.json" 2>/dev/null || echo none)
-  echo "3. ✓ $live_url read directly (version $live_version)"
+  [ "$(jq -S 'del(.publishedAt)' "$work/live.json" 2>/dev/null)" = "$(jq -S 'del(.publishedAt)' "$work/expected-manifest.json")" ] ||
+    { echo "::error::$live_url is not what the release record describes (stale or another manifest); nothing recorded"; exit 1; }
+  echo "3. ✓ $live_url read directly (version $live_version) and equal to the record's manifest"
 elif [ "$code" = 403 ] && grep -qiE '^cf-mitigated:[[:space:]]*challenge' "$work/live.headers"; then
   echo "3. $live_url challenged this runner (Cloudflare Bot Fight Mode); proving production through evidence"
   verify_via_evidence

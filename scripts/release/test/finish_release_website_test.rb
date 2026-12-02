@@ -31,7 +31,7 @@ class FinishReleaseWebsiteTest < Minitest::Test
   end
 
   # A remote with the release-state branch and release/2.2.0 holding the release configuration.
-  def setup_remotes(dir)
+  def setup_remotes(dir, mutate: nil)
     origin = File.join(dir, "origin.git")
     system("git", "init", "-q", "--bare", origin, exception: true)
     seed = File.join(dir, "seed")
@@ -46,7 +46,9 @@ class FinishReleaseWebsiteTest < Minitest::Test
     system("git", "-C", seed, "rm", "-rfq", ".", exception: true)
     FileUtils.mkdir_p(File.join(seed, "releases"))
     real = record["candidate"]["sha"]
-    File.write(File.join(seed, "releases/2.2.0.json"), File.read(FIXTURE).gsub(real, @candidate))
+    text = File.read(FIXTURE).gsub(real, @candidate)
+    text = mutate.call(JSON.parse(text)) if mutate
+    File.write(File.join(seed, "releases/2.2.0.json"), text)
     system("git", "-C", seed, "add", "-A", exception: true)
     system("git", "-C", seed, *GIT_ID, "commit", "-q", "-m", "seed", exception: true)
     system("git", "-C", seed, "push", "-q", origin, "HEAD:refs/heads/release-state", exception: true)
@@ -57,7 +59,7 @@ class FinishReleaseWebsiteTest < Minitest::Test
     [origin, work]
   end
 
-  def stub_bin(dir, release_json:)
+  def stub_bin(dir, release_json:, latest: "v2.2.0")
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(File.join(bin, "site/files"))
     File.write(File.join(bin, "release.json.mock"), release_json)
@@ -65,6 +67,7 @@ class FinishReleaseWebsiteTest < Minitest::Test
       #!/usr/bin/env bash
       case "$*" in
         "api repos/raiseCatError/meowdisplay/releases/tags/v2.2.0") cat "#{bin}/release.json.mock" ;;
+        "api repos/raiseCatError/meowdisplay/releases/latest --jq .tag_name") echo "#{latest}" ;;
         "api repos/raiseCatError/meowdisplay/commits/v2.2.0 --jq .sha") echo "#{@candidate}" ;;
         "api repos/#{SITE}/commits/main --jq .sha") cat "#{bin}/site/head" ;;
         "api -H Accept: application/vnd.github.raw repos/#{SITE}/contents/"*)
@@ -140,23 +143,23 @@ class FinishReleaseWebsiteTest < Minitest::Test
     `git -C #{origin} rev-list --count refs/heads/release-state`.to_i
   end
 
-  # The manifest the record generates, the way the site-evidence comparison does.
-  def generated_manifest(work, bin, origin, dir)
+  # The manifest the record generates, the way the script compares it (from a scratch copy of the record).
+  def generated_manifest(_work, _bin, origin, dir)
     cfg = File.join(dir, "cfg.json")
     File.write(cfg, `git -C #{origin} show #{@candidate}:.github/release-config.json`)
-    env = { "PATH" => "#{bin}:#{ENV['PATH']}", "RUNNER_TEMP" => dir, "GH_TOKEN" => "t", "RELEASE_STATE_REMOTE" => "file://#{origin}",
-            "GITHUB_REPOSITORY" => "raiseCatError/meowdisplay" }
+    state = File.join(dir, "scratch-record.json")
+    File.write(state, `git -C #{origin} show refs/heads/release-state:releases/2.2.0.json`)
     out = File.join(dir, "manifest.json")
-    _, err, status = Open3.capture3(env, File.join(work, "scripts/release/release-state.sh"), "2.2.0", "publish",
-                                    "website-manifest", "STATE", "--config", cfg, "--out", out)
+    _, err, status = Open3.capture3(File.join(RELEASE_DIR, "meow-release"), "publish", "website-manifest", state,
+                                    "--config", cfg, "--out", out)
     assert status.success?, err
     File.read(out)
   end
 
-  def scenario(release_json: release, **site_opts)
+  def scenario(release_json: release, latest: "v2.2.0", mutate: nil, **site_opts)
     Dir.mktmpdir do |dir|
-      origin, work = setup_remotes(dir)
-      bin = stub_bin(dir, release_json: release_json)
+      origin, work = setup_remotes(dir, mutate: mutate)
+      bin = stub_bin(dir, release_json: release_json, latest: latest)
       manifest = generated_manifest(work, bin, origin, dir)
       site(bin, manifest, **site_opts)
       yield dir, origin, work, bin, manifest
@@ -259,6 +262,50 @@ class FinishReleaseWebsiteTest < Minitest::Test
                                       { "SITE_EVIDENCE_DIR" => ev, "LIVE_RELEASE_SHA256" => Digest::SHA256.hexdigest(manifest) })
         refuse(origin, status, out, err, /still a draft|lacks recorded artifact/)
       end
+    end
+  end
+
+  def test_a_direct_read_of_a_stale_manifest_records_nothing
+    scenario(prod_manifest: nil) do |dir, origin, work, bin, manifest|
+      @before = state_commits(origin)
+      stale = JSON.parse(manifest).merge("platforms" => {}, "sourceSha" => "0" * 40).to_json + "\n"
+      web(bin, "#{PROD}/release.json", stale)
+      out, err, status = run_script(work, bin, origin, "--finish")
+      refuse(origin, status, out, err, /not what the release record describes/)
+    end
+  end
+
+  def test_a_release_that_is_no_longer_latest_records_nothing
+    scenario(latest: "v2.1.0") do |dir, origin, work, bin, manifest|
+      @before = state_commits(origin)
+      ev = evidence(work, bin, origin, dir)
+      out, err, status = run_script(work, bin, origin, "--finish",
+                                    { "SITE_EVIDENCE_DIR" => ev, "LIVE_RELEASE_SHA256" => Digest::SHA256.hexdigest(manifest) })
+      refuse(origin, status, out, err, /Latest release is v2.1.0/)
+    end
+  end
+
+  def test_an_interrupted_publication_without_a_pending_summary_can_be_finished
+    mutate = lambda do |r|
+      r["publication"].delete("pending")
+      JSON.pretty_generate(r) + "\n"
+    end
+    scenario(mutate: mutate) do |dir, origin, work, bin, manifest|
+      ev = evidence(work, bin, origin, dir)
+      out, err, status = run_script(work, bin, origin, "--finish",
+                                    { "SITE_EVIDENCE_DIR" => ev, "LIVE_RELEASE_SHA256" => Digest::SHA256.hexdigest(manifest) })
+      assert status.success?, "#{out}\n#{err}"
+      assert_equal "published", remote_state(origin).dig("publication", "stage")
+    end
+  end
+
+  def test_a_refused_run_writes_nothing_even_for_a_differently_formatted_record
+    mutate = ->(r) { JSON.generate(r) }
+    scenario(mutate: mutate) do |dir, origin, work, bin, _m|
+      @before = state_commits(origin)
+      ev = evidence(work, bin, origin, dir)
+      out, err, status = run_script(work, bin, origin, "--finish", { "SITE_EVIDENCE_DIR" => ev, "LIVE_RELEASE_SHA256" => "a" * 64 })
+      refuse(origin, status, out, err, /is not .*'s/)
     end
   end
 

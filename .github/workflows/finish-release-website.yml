@@ -36,15 +36,20 @@ on:
 
 permissions: {}
 
+# The same group as release-publish.yml for that release's branch, so a recovery and a resume of the
+# same version never write its record at the same time.
 concurrency:
-  group: finish-release-website-${{ inputs.version }}
+  group: release-publish-refs/heads/release/${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
   # The website repository is private: its branch HEAD and the files production is compared with
   # are read here, with the website App's contents:read token from website-update, and handed to
   # the protected job. Nothing is written.
+  # Evidence is needed only after a Cloudflare challenge: if this job or the artifact is unavailable,
+  # the finish job can still verify a direct HTTP 200 read, and refuses after a challenge.
   site-evidence:
+    continue-on-error: true
     runs-on: ubuntu-latest
     environment: website-update
     permissions:
@@ -88,6 +93,7 @@ jobs:
 
   finish:
     needs: site-evidence
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -116,6 +122,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
           name: site-evidence
           path: ${{ runner.temp }}/site-evidence
