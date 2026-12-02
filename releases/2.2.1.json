@@ -20,10 +20,32 @@
   ],
   "platforms": {
     "mac": {
-      "stage": "failed",
+      "stage": "signed",
       "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
-      "blockers": "Mac pipeline skipped (run 46868968325)",
-      "updatedAt": "2026-12-02T12:23:09Z"
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-02T12:27:09Z",
+      "build": "2.2.1",
+      "runId": 46868968325,
+      "artifacts": [
+        {
+          "name": "MeowDisplay.dmg",
+          "sha256": "fe3cc4d0feb5dc85d1cc1042a21ce57e15573906f570b0624e97960338734d2f"
+        },
+        {
+          "name": "MeowDisplayReceiver.dmg",
+          "sha256": "e9ea3e33761ed82ca7de8a1829e924fc7d41a103642c0464d979e6bb58ed388d"
+        },
+        {
+          "name": "appcast-receiver.xml",
+          "sha256": "7bd849e79a0c248d4a136768b70594ca62bf6db708f76d05b2b9b6e68098ce9f"
+        },
+        {
+          "name": "appcast.xml",
+          "sha256": "1ac8b3e6e1c54f8953545d19b3ed1ee7ab56bbb6765da58223153d312e736f2e"
+        }
+      ]
     },
     "ios": {
       "stage": "uploaded",
@@ -85,6 +107,13 @@
       "platform": "mac",
       "from": "pending",
       "to": "failed"
+    },
+    {
+      "at": "2026-12-02T12:27:09Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "failed",
+      "to": "signed"
     }
   ]
 }
