@@ -6,7 +6,7 @@ website and the docs. Short, plain sentences that tell people what to do.
 Tagline: **Mac Everywhere, On Whatever Display**. It appears under About and in
 the README, never on a home screen.
 
-Control and settings parity by platform: [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md).
+Control and settings parity by platform: [RECEIVER_CONTROLS.md](../features/RECEIVER_CONTROLS.md).
 
 **Marketing / public docs:** Don't use **“Windows”** as a standalone feature
 headline; it can be confused with the Microsoft Windows operating system.

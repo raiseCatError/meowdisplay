@@ -5,7 +5,7 @@
 **Reviewed:** 2026-11-03  
 **Owner decision:** Preserve the existing native MeowDisplay full-experience path. Objective A is to connect to a Mac **without installing MeowDisplay on that Mac**. App Store eligibility of the iOS receiver is a mandatory design constraint. Swift/Rust preferred; Go is a reference, not an assumed runtime dependency.
 
-See [RESEARCH_APPLE_COMPLIANCE.md](RESEARCH_APPLE_COMPLIANCE.md) for legal/store gates, [RESEARCH_REMOTE_POWER.md](RESEARCH_REMOTE_POWER.md) for power and unattended access. Existing authoritative implementation references: [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [WINDOW_MODE.md](WINDOW_MODE.md), [PARITY.md](PARITY.md), [SECURITY.md](SECURITY.md), [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md). These research notes do not supersede shipped behavior or product scope.
+See [RESEARCH_APPLE_COMPLIANCE.md](RESEARCH_APPLE_COMPLIANCE.md) for legal/store gates, [RESEARCH_REMOTE_POWER.md](RESEARCH_REMOTE_POWER.md) for power and unattended access. Existing authoritative implementation references: [ARCHITECTURE.md](../architecture/ARCHITECTURE.md), [PROTOCOL.md](../architecture/PROTOCOL.md), [WINDOW_MODE.md](../features/WINDOW_MODE.md), [PARITY.md](../PARITY.md), [SECURITY.md](../../SECURITY.md), [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md). These research notes do not supersede shipped behavior or product scope.
 
 ## Terminology — do not conflate
 
@@ -23,7 +23,7 @@ Official upstream https://github.com/peetzweg/opendisplay — documented https:/
 - **Linux sender/receiver are a Rust implementation of OpenDisplay's protocol**, not a way to connect to built-in Mac Screen Sharing. Sender: Wayland compositor virtual outputs, PipeWire capture, FFmpeg encoding (Hyprland; Sway/KDE/GNOME experimental); receiver: GTK/GStreamer. Linux sender and receiver still require software. Docs: https://opendisplay.app/docs/linux/install/ , https://opendisplay.app/docs/linux/desktops/ , https://opendisplay.app/docs/linux/receiver/.
 - Community Linux sender projects: https://github.com/cray2015/opendisplay-x11 and https://github.com/tixwho/opendisplay-linux (independent; upstream lists them as third party). See https://opendisplay.app/docs/third-party/linux/.
 - Android receiver exists; official Windows sender/receiver was **not confirmed** in upstream's supported release platforms as of review. Windows indirect display driver is an implementation idea in upstream protocol notes, **not a released Windows port**. MeowDisplay Windows/Linux projects remain explicitly out of scope (#84, #85), though protocol learnings are relevant.
-- MeowDisplay tracks upstream separately at [REFERENCE.md](REFERENCE.md) and read-only reference/opendisplay; do not alter that machinery to integrate Apple protocol research.
+- MeowDisplay tracks upstream separately at [REFERENCE.md](../development/REFERENCE.md) and read-only reference/opendisplay; do not alter that machinery to integrate Apple protocol research.
 
 ## Existing third-party Apple Screen Sharing research
 

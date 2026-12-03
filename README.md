@@ -18,9 +18,9 @@ shortcuts and a keyboard. Another Mac can also act as a receiver, and Android
 [Privacy](https://meowdisplay.app/privacy.html) ·
 [Support on Ko-fi](https://ko-fi.com/raisecaterror)
 
-**[Download MeowDisplay 2.1 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg)** · <a href="https://apps.apple.com/us/app/meowdisplay/id6817552864"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="44" align="center"></a> · <a href="https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android"><img src="assets/readme/google-play-badge.png" alt="Get it on Google Play" height="44" align="center"></a>
+**[Download MeowDisplay 2.2 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg)** · <a href="https://apps.apple.com/us/app/meowdisplay/id6817552864"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="44" align="center"></a> · <a href="https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android"><img src="assets/readme/google-play-badge.png" alt="Get it on Google Play" height="44" align="center"></a>
 
-<sub>Mac 2.1.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.1.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.1.0 on the App Store · Android 2.0 on Google Play · [All downloads](https://meowdisplay.app/downloads)</sub>
+<sub>Mac 2.2.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.2.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.2.1 on the App Store · Android 2.0 on Google Play · [All downloads](https://meowdisplay.app/downloads)</sub>
 
 <p align="center">
 <a href="https://meowdisplay.app/press-kit/Graphics/MeowDisplay-Hero-Transparent.png"><img src="https://meowdisplay.app/press-kit/Previews/Graphics/MeowDisplay-Hero-Transparent.webp" alt="MeowDisplay 2.0 Mac app with connected devices, beside an iPhone showing Safari and TextEdit in two Window view panes" width="690"></a>
@@ -41,22 +41,22 @@ Devices must pair, and sessions are encrypted. You don't need a MeowDisplay
 account or hosted relay. Mac-to-Mac keyboard and trackpad forwarding is
 implemented, but physical verification with two Macs is still pending.
 
-**Already using another remote-display app?** [Compare MeowDisplay with alternatives](COMPARISON.md)
+**Already using another remote-display app?** [Compare MeowDisplay with alternatives](docs/COMPARISON.md)
 to check platform support, input styles, pricing, feature limits and trade-offs
 before deciding what fits your setup.
 
-## MeowDisplay 2.1
+## MeowDisplay 2.2
 
-MeowDisplay 2.1 is out for Mac, iPhone and iPad. Android 2.0 is on Google
+MeowDisplay 2.2 is out for Mac, iPhone and iPad. Android 2.0 is on Google
 Play. Distribution differs by platform as shown below.
 
 ### Platform availability
 
 | Platform | Available version | Get it |
 | --- | --- | --- |
-| Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
-| Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
+| Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.1 on the App Store** (iPhone and iPad fix; Mac stays 2.2.0) | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
 | Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
@@ -64,13 +64,30 @@ or use this Mac as another Mac's display. The separate Receiver-only app is
 also available for Macs running macOS 12 or later. Checksums and every official
 download are on [meowdisplay.app/downloads](https://meowdisplay.app/downloads).
 
-Android 2.0 works with the Mac app 2.0 and later, including 2.1. The 2.1
-features below are on iPhone and iPad only for now, and with Mac 2.1 a locked
-Mac shows as a dark screen on Android until it's unlocked at the Mac. If you'd
-rather stay on Mac 2.0, it remains available:
-[MeowDisplay 2.0 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg).
+Android 2.0 works with the Mac app 2.0 and later, including 2.2, and doesn't
+get the features added in 2.1 or 2.2. Older Mac releases stay on the
+[releases page](https://github.com/raiseCatError/meowdisplay/releases).
 
-## What's new in MeowDisplay 2.1
+## What's new in MeowDisplay 2.2
+
+For Mac, iPhone and iPad. Most new iPhone and iPad features need Mac 2.2.
+
+- **Auto-Pan** (iPhone and iPad): when you're zoomed in, the view follows the
+  pointer to the edge, with touch, Trackpad mode, a mouse or a trackpad.
+- **Display Overview (Beta)** and **Arrange Displays (Beta):** see every Mac
+  display in one view, and move displays from your iPhone or iPad. The Mac asks
+  first unless it always allows that device.
+- **Display Scaling** (Mac): larger text and controls for a device used as an
+  extended display.
+- **Stay Awake with Lid Closed** (Mac, optional): keep a MacBook available with
+  its lid closed. See [how it works](docs/features/CLOSED_LID.md).
+- **Active Connection:** Settings shows how each device is connected.
+- **Rearrange Controls**, a floating calculator, Find the Pointer, Use Less
+  Data, and a Mac Asleep screen with Wake Mac.
+
+The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+
+## Added in MeowDisplay 2.1
 
 - **Floating windows:** in Window view, a Mac window can float over your panes.
   Move it, resize it, throw it at an edge to tuck it away, and add it back to
@@ -223,7 +240,7 @@ use **Full Desktop** to return to the complete Mac screen. From there,
 **Switch to Window view?** offers a way back once per launch.
 
 The optional **Rail** switcher is under Settings → Controls → **Window
-Switcher**. See [WINDOW_MODE.md](WINDOW_MODE.md) for pane and switching
+Switcher**. See [WINDOW_MODE.md](docs/features/WINDOW_MODE.md) for pane and switching
 behavior.
 
 ## Input & gestures
@@ -542,7 +559,7 @@ More in [SECURITY.md](SECURITY.md) and the
 | **MeowDisplay** (the Mac app for sharing and receiving) | macOS 14 or later |
 | **MeowDisplay Receiver** (a spare Mac as a display) | macOS 12 or later |
 | **MeowDisplay** for iPhone and iPad | iOS / iPadOS 16.4 or later |
-| **MeowDisplay** for Android | Android 10 or later; Mac 2.0 or later required. Build requirements: [AndroidReceiver/README.md](AndroidReceiver/README.md); features: [PARITY.md](PARITY.md) |
+| **MeowDisplay** for Android | Android 10 or later; Mac 2.0 or later required. Build requirements: [AndroidReceiver/README.md](AndroidReceiver/README.md); features: [PARITY.md](docs/PARITY.md) |
 
 Remote control of the Mac needs Accessibility permission; capturing a
 display needs Screen Recording.
@@ -550,12 +567,12 @@ display needs Screen Recording.
 These are the minimum versions each app is built for. Which versions have
 actually been tested, and known issues such as
 [#219 on macOS 14 and 15](https://github.com/raiseCatError/meowdisplay/issues/219), are in
-[COMPATIBILITY.md](COMPATIBILITY.md#operating-systems-minimum-and-tested).
+[COMPATIBILITY.md](docs/COMPATIBILITY.md#operating-systems-minimum-and-tested).
 
 ## Install
 
 The links in [Platform availability](#platform-availability)
-install stable 2.1. The main Mac app can share and receive; choose the separate
+install the current stable versions. The main Mac app can share and receive; choose the separate
 Receiver-only app when that is all the Mac needs.
 
 **Mac, with Homebrew (optional):** signed and notarized, macOS 14 or later.
@@ -572,7 +589,7 @@ and installs MeowDisplay into `/Applications`. Update with
 `brew install --cask raiseCatError/tap/meowdisplay-receiver`.
 
 **Mac, direct download:** get `MeowDisplay.dmg` (or `MeowDisplayReceiver.dmg`)
-from the [2.1.0 release](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0)
+from the [2.2.0 release](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0)
 and drag the app to Applications.
 
 **iPhone and iPad:** install MeowDisplay from the
@@ -581,12 +598,12 @@ iPadOS 16.4 or later).
 
 ## Getting started
 
-1. [Download MeowDisplay 2.1 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg), open the DMG, drag MeowDisplay to
+1. [Download MeowDisplay 2.2 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg), open the DMG, drag MeowDisplay to
    Applications and open it.
 2. Install [MeowDisplay from the App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) on your iPhone or iPad
    and open it. Android 2.0 is on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android).
    To receive on another Mac, install the main app or the
-   [Mac Receiver 2.1.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) (macOS 12+).
+   [Mac Receiver 2.2.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) (macOS 12+).
 3. Connect over USB or Wi-Fi, and pair the devices by confirming the matching
    code.
 4. Choose **Mirror**, **Extend** or **Window view**.
@@ -607,28 +624,30 @@ echo "DEVELOPMENT_TEAM=YOURTEAMID" > .env
 ```
 
 Open `MeowDisplay.xcodeproj` and run the `OpenSidecarMac` scheme for the Mac
-app, or `OpenSidecariOS` for the iPhone/iPad receiver. Signing, permissions and troubleshooting are in [SETUP.md](SETUP.md).
-The release process is in [RELEASE.md](RELEASE.md).
+app, or `OpenSidecariOS` for the iPhone/iPad receiver. Signing, permissions and troubleshooting are in [SETUP.md](docs/SETUP.md).
+The release process is in [RELEASE.md](docs/release/RELEASE.md).
 
 ## Documentation
+
+Everything is indexed in [docs/](docs/README.md).
 
 - [Features](https://meowdisplay.app/features.html) ·
   [Setup](https://meowdisplay.app/docs.html) ·
   [Support](https://meowdisplay.app/support.html) ·
   [Privacy](https://meowdisplay.app/privacy.html)
-- [SETUP.md](SETUP.md) — building, signing and local setup
+- [SETUP.md](docs/SETUP.md) — building, signing and local setup
 - [SECURITY.md](SECURITY.md) — security model and reporting issues
-- [PROTOCOL.md](PROTOCOL.md) and [COMPATIBILITY.md](COMPATIBILITY.md) — wire
+- [PROTOCOL.md](docs/architecture/PROTOCOL.md) and [COMPATIBILITY.md](docs/COMPATIBILITY.md) — wire
   protocol and versioning
-- [ARCHITECTURE.md](ARCHITECTURE.md) — how the apps fit together and where
+- [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) — how the apps fit together and where
   to start in the code
-- [WINDOW_MODE.md](WINDOW_MODE.md) — Window mode: tiles, switching, limits
-- [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) and [PARITY.md](PARITY.md) —
+- [WINDOW_MODE.md](docs/features/WINDOW_MODE.md) — Window mode: tiles, switching, limits
+- [RECEIVER_CONTROLS.md](docs/features/RECEIVER_CONTROLS.md) and [PARITY.md](docs/PARITY.md) —
   what each receiver can do and where its settings live
 - [AndroidReceiver/README.md](AndroidReceiver/README.md) — Android build and verification
-- [PRODUCT_SCOPE.md](PRODUCT_SCOPE.md) — product goals, non-goals and idea discussions
-- [TERMINOLOGY.md](TERMINOLOGY.md) — names and copy rules
-- [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md) — virtual displays, sleep and
+- [PRODUCT_SCOPE.md](docs/development/PRODUCT_SCOPE.md) — product goals, non-goals and idea discussions
+- [TERMINOLOGY.md](docs/development/TERMINOLOGY.md) — names and copy rules
+- [TECHNICAL_NOTES.md](docs/architecture/TECHNICAL_NOTES.md) — virtual displays, sleep and
   wake, and other internals
 
 ## Contributing
@@ -643,7 +662,7 @@ hardware compatibility reports.
 
 **Base branches and pull requests on `dev`**, where development happens.
 `main` holds the latest published release source; only approved release
-promotions and documentation-only promotions reach it ([BRANCHING.md](BRANCHING.md)).
+promotions and documentation-only promotions reach it ([BRANCHING.md](docs/development/BRANCHING.md)).
 
 MeowDisplay is **personal-first, not non-commercial**: using it for your own
 professional or commercial work is welcome. We are **not currently planning an
@@ -654,7 +673,7 @@ enterprise remote-desktop/IT administration suite** ([discussion #86](https://gi
 are separate **unplanned ideas**, not roadmap commitments.
 Discussion does not guarantee consideration or implementation.
 
-See [PRODUCT_SCOPE.md](PRODUCT_SCOPE.md),
+See [PRODUCT_SCOPE.md](docs/development/PRODUCT_SCOPE.md),
 [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [Code of Conduct](CODE_OF_CONDUCT.md). Report security vulnerabilities
 privately as described in [SECURITY.md](SECURITY.md), never in a public issue.
@@ -690,7 +709,7 @@ and a lot of polish.
 If you only need the core second-display experience, or compatibility that
 the OpenDisplay project serves better, OpenDisplay is well worth a look.
 MeowDisplay is developed and released independently of it
-([BRANCHING.md](BRANCHING.md), [REFERENCE.md](REFERENCE.md)).
+([BRANCHING.md](docs/development/BRANCHING.md), [REFERENCE.md](docs/development/REFERENCE.md)).
 
 ## Responsible use
 

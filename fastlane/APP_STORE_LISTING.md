@@ -1,6 +1,18 @@
 # App Store Connect listing — reference
 
-## Release status — November 2, 2026
+## Release status — December 3, 2026
+
+MeowDisplay **2.2.1** is the current App Store release for iPhone and iPad
+(released December 3, 2026). It fixes Backspace when the local keyboard text
+is empty; the Mac apps stay 2.2.0 and there is no Mac 2.2.1 release.
+
+### History — December 1, 2026
+
+MeowDisplay **2.2.0** was released on the App Store for iPhone and iPad. Its
+store text is recorded in
+[docs/release/2.2.0-notes.md](../docs/release/2.2.0-notes.md).
+
+### History — November 2, 2026
 
 MeowDisplay **2.0.0 is released on the App Store** for iPhone and iPad.
 The existing field copy and first-submission checklist below are reference

@@ -1,7 +1,7 @@
 # Research: remote wake, full power-on, pre-login and FileVault recovery
 
 **Research only — no claims that these flows work in MeowDisplay. Updated 2026-11-03.**
-Existing design: [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md), [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md), [Shared/WakeOnLAN.swift](Shared/WakeOnLAN.swift), [Shared/WakeConnectCoordinator.swift](Shared/WakeConnectCoordinator.swift).
+Existing design: [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md), [TECHNICAL_NOTES.md](../architecture/TECHNICAL_NOTES.md), [Shared/WakeOnLAN.swift](../../Shared/WakeOnLAN.swift), [Shared/WakeConnectCoordinator.swift](../../Shared/WakeConnectCoordinator.swift).
 
 ## Separate power states (do not conflate)
 

@@ -9,7 +9,7 @@ orchestration, [upstream #135](https://github.com/peetzweg/opendisplay/issues/13
 force update, and the wire-protocol handshake). It is a protocol-evolution
 and planning reference, **not a store-release status report**: current
 versions and download links are in
-[README.md](README.md#platform-availability).
+[README.md](../README.md#platform-availability).
 
 MeowDisplay has receiving apps on iPhone, iPad, Android and Mac. The main Mac
 app both shares and receives; the separate Receiver-only app runs on macOS 12
@@ -27,12 +27,12 @@ platforms, release channels and capability limits.
 New Window mode, Stage Peek, Files and Clipboard capabilities require peers
 that implement them. Protocol version alone is not a promise of identical UI
 or transport support. Read [PARITY.md](PARITY.md) for current receiver
-features and [PROTOCOL.md](PROTOCOL.md) / [SECURITY.md](SECURITY.md) for live
+features and [PROTOCOL.md](architecture/PROTOCOL.md) / [SECURITY.md](../SECURITY.md) for live
 wire-security guarantees. The iOS-specific proposed remote configuration and
 update flow below is not a blanket claim that it ships on every receiver.
 
 The wire protocol itself — framing, discovery, the video format, and the
-full control-message catalog — is specified in [PROTOCOL.md](PROTOCOL.md).
+full control-message catalog — is specified in [PROTOCOL.md](architecture/PROTOCOL.md).
 This document is the companion policy for *evolving* it.
 
 > Status: **draft / partially implemented.** Version negotiation and the pv 11
@@ -122,7 +122,7 @@ Keep these separate — conflating them is the trap:
 **Absent `pv` = protocol `1`** for legacy compatibility. This is
 a rule for older peers, **not** a claim that current MeowDisplay releases
 predate the handshake. Newer builds announce their negotiated protocol
-version; consult [PROTOCOL.md](PROTOCOL.md) for the current integer and
+version; consult [PROTOCOL.md](architecture/PROTOCOL.md) for the current integer and
 capabilities.
 
 Each side also declares **`minPeer`** — the oldest peer `pv` it still supports.
