@@ -1,12 +1,12 @@
 # Release process
 
-## Platform availability — MeowDisplay 2.2.0
+## Platform availability — MeowDisplay 2.2 (Mac 2.2.0, iPhone and iPad 2.2.1)
 
 | Platform | Available version | Get it |
 | --- | --- | --- |
 | Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
 | Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.1 on the App Store** (iPhone and iPad fix; Mac stays 2.2.0) | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
 | Android · Android 10+ | **2.0 on Google Play** (not part of 2.1 or 2.2) | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) · Mac companion [2.0.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.0.0/MeowDisplay.dmg) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
@@ -16,7 +16,9 @@ Mac app 2.0 and later, 2.2 included (without the 2.1 and 2.2 features); see
 [COMPATIBILITY.md](../COMPATIBILITY.md). The Mac 2.0 downloads stay at their
 `v2.0.0` URLs.
 
-This table and the README describe 2.2.0 as released. They reach `main`
+This table and the README describe Mac 2.2.0 and iPhone/iPad 2.2.1 as
+released. 2.2.1 is an iPhone and iPad Backspace fix, released only on the
+App Store; there is no Mac 2.2.1 release. They reach `main`
 only through a promotion PR: the one `release-publish` opens after the Mac
 release is Latest and the stores step has run, or a documentation-only
 promotion as [BRANCHING.md](../development/BRANCHING.md) describes. Update
