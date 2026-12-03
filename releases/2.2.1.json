@@ -48,7 +48,7 @@
       ]
     },
     "ios": {
-      "stage": "submitted",
+      "stage": "published",
       "sha": "dbcb8069009d47bb221e238d379d610dd51b2b76",
       "build": 1,
       "ipaSha256": "5afbf51709096ac487495cf8af722dd953a0389ff0a2ff94fd08dd0d4928e56f",
@@ -56,8 +56,10 @@
       "blockers": [
 
       ],
-      "updatedAt": "2026-12-02T12:33:07Z",
-      "submittedAt": "2026-12-02T12:33:07Z"
+      "updatedAt": "2026-12-03T06:50:09Z",
+      "submittedAt": "2026-12-02T12:33:07Z",
+      "storeState": "READY_FOR_DISTRIBUTION",
+      "listingVersion": "2.2.1"
     },
     "android": {
       "stage": "pending",
@@ -136,6 +138,13 @@
       "platform": "ios",
       "from": "uploaded",
       "to": "submitted"
+    },
+    {
+      "at": "2026-12-03T06:50:09Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "submitted",
+      "to": "published"
     }
   ]
 }
