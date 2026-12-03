@@ -67,5 +67,5 @@ for implemented behavior and distribution status.
 Releases follow [RELEASE.md](../release/RELEASE.md). Store upload, review, approval,
 testing tracks and public production are different states: no document
 should say a platform is available to the public until the corresponding
-store or GitHub Release actually confirms it. As of 2.2.0, Mac and
+store or GitHub Release actually confirms it. As of Mac 2.2.0 and iPhone/iPad 2.2.1, Mac and
 iPhone/iPad are stable releases, and Android 2.0 is public on Google Play.

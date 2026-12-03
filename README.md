@@ -20,7 +20,7 @@ shortcuts and a keyboard. Another Mac can also act as a receiver, and Android
 
 **[Download MeowDisplay 2.2 for Mac](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg)** · <a href="https://apps.apple.com/us/app/meowdisplay/id6817552864"><img src="assets/readme/app-store-badge.svg" alt="Download on the App Store" height="44" align="center"></a> · <a href="https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android"><img src="assets/readme/google-play-badge.png" alt="Get it on Google Play" height="44" align="center"></a>
 
-<sub>Mac 2.2.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.2.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.2.0 on the App Store · Android 2.0 on Google Play · [All downloads](https://meowdisplay.app/downloads)</sub>
+<sub>Mac 2.2.0 stable, shares and receives (macOS 14+) · [Mac Receiver 2.2.0](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) (macOS 12+) · iPhone/iPad 2.2.1 on the App Store · Android 2.0 on Google Play · [All downloads](https://meowdisplay.app/downloads)</sub>
 
 <p align="center">
 <a href="https://meowdisplay.app/press-kit/Graphics/MeowDisplay-Hero-Transparent.png"><img src="https://meowdisplay.app/press-kit/Previews/Graphics/MeowDisplay-Hero-Transparent.webp" alt="MeowDisplay 2.0 Mac app with connected devices, beside an iPhone showing Safari and TextEdit in two Window view panes" width="690"></a>
@@ -56,7 +56,7 @@ Play. Distribution differs by platform as shown below.
 | --- | --- | --- |
 | Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
 | Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.1 on the App Store** (iPhone and iPad fix; Mac stays 2.2.0) | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
 | Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,
@@ -572,7 +572,7 @@ actually been tested, and known issues such as
 ## Install
 
 The links in [Platform availability](#platform-availability)
-install stable 2.1. The main Mac app can share and receive; choose the separate
+install the current stable versions. The main Mac app can share and receive; choose the separate
 Receiver-only app when that is all the Mac needs.
 
 **Mac, with Homebrew (optional):** signed and notarized, macOS 14 or later.

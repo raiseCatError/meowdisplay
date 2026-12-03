@@ -95,6 +95,13 @@ and `dev` the development branch; the current platform release channels are in [
 - The default branch is `main`. Development PRs target `dev`; release fixes go to `release/<version>` and are merged back into `dev`; the next release is promoted `release/<version>` → `main`.
 - The `release-stores` environment allows `main` and `release/*` (it allowed `dev` while `dev` was the default branch), matching the workflows' `"$DEFAULT_BRANCH,release/*"` check.
 
+## iPhone and iPad 2.2.1, an App Store-only release (2026-12-03)
+
+- iPhone and iPad 2.2.1 (build 1, a Backspace fix) is public on the App Store. The Mac apps stay 2.2.0 and Android 2.0.0: no Mac 2.2.1, Sparkle feed, Homebrew cask or GitHub Release was published.
+- Shipped source: `release/2.2.1` at `dbcb8069`, candidate run 46868968325; the IPA's SHA-256 and the store state are in the release-state record `releases/2.2.1.json`. The branch is kept and never moved, like a tag.
+- There is no `v2.2.1` tag. A `vX.Y.Z` tag names the GitHub Release that `release-publish` creates with the Mac apps, and `release-candidate` refuses a version whose tag exists, so a `v2.2.1` tag would announce a Mac 2.2.1 that does not exist.
+- `release/2.2.1` is not promoted to `main`: its version and changelog would describe Mac 2.2.1 too. The fix (#351) is already on `dev` and reaches `main` with the next release's promotion. The record keeps Mac at "approved" and the coordinated publication at "not started"; `release-publish` is never run for 2.2.1, because it would publish the staged Mac 2.2.1.
+
 ## Fork relationship: operational independence vs. GitHub metadata
 
 Being a network fork is GitHub metadata: it groups the repositories,
