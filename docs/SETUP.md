@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Mac app · macOS 14+ · share or receive | **2.2.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.2.0) |
 | Receiver-only Mac app · macOS 12+ | **2.2.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.2.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
+| iPhone / iPad · iOS / iPadOS 16.4+ | **2.2.1 on the App Store** (iPhone and iPad fix; Mac stays 2.2.0) | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
 | Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
 
 The main Mac app includes both sharing and receiving: share this Mac's display,

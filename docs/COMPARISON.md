@@ -1,7 +1,7 @@
 # Compare MeowDisplay with other remote-display apps
 
 **Last audited:** 2026-11-05 (UTC)  
-**MeowDisplay reference:** 2.0.0 stable (Mac and iPhone/iPad); Android 2.0 closed testing (audit date; since then Mac and iPhone/iPad 2.2.0 are the current releases and Android 2.0 is on Google Play)  
+**MeowDisplay reference:** 2.0.0 stable (Mac and iPhone/iPad); Android 2.0 closed testing (audit date; since then Mac 2.2.0 and iPhone/iPad 2.2.1 are the current releases and Android 2.0 is on Google Play)  
 **Evidence:** Official product sites, App Store listings, and public project documentation. **This is a documented feature comparison, not a hands-on benchmark.**
 
 Already using another app? This page is intended to help you decide whether MeowDisplay fits your setup—or whether an alternative is a better choice. Different products solve different problems, and a missing feature may matter more than a long feature list.
