@@ -197,3 +197,29 @@ macOS slots.
 `mac` is bounded by `mac-tests`, as predicted. Comparable job time: `mac-tests` 11.1 min against the serial
 `mac` job's 16.0 median (−31 %). The test step itself (9.95 min here, 8.2 to 11.0 in runs 1 to 9) is now the floor
 of every PR; CI-05 (#364) takes about 1.3 min out of it. Probe PR closed after the run.
+
+## Run 9: 47550087870 (602a4b24: R-005 fixes) — **green**
+
+Created 17:49:43Z. `mac` passed at 18:01:15 (**11.5 min**; mac-tests 9.9, apple-builds 11.3). `ios-duo` passed at
+18:27:39 (**37.9 min**).
+
+| Shard | Boot | Wait | Download | Settle | Tests |
+| --- | --- | --- | --- | --- | --- |
+| 1 (26 tests) | 1.95 | 2.5 | 0.8 | 11.9 | 15.1 min: 21 passed, 5 skipped by design (no live Mac on CI; Trackpad input mode) |
+| 2 (7 tests) | 4.5 | 2.1 | 2.0 | 10.8 | 17.3 min: 7 passed |
+
+No accessibility-query timeouts, no extra wake touches, no warnings. The same five skips as run 8.
+
+## Summary of the redesign runs
+
+| Run | Head | `mac` | `ios-duo` | Duo result |
+| --- | --- | ---: | ---: | --- |
+| 1 | 4d412944 | 9.2 | 40.7 | 2 failures (unsharded) |
+| 3 to 6 | f23dd81e to 6e9f6b3f | 10.0 to 11.5 | failed | accessibility-query timeouts (tests started 4 to 8 min after boot) |
+| 7 | 160a440f | 12.6 | **35.6** | green (first run with the 15-min settle) |
+| 7, attempt 2 | 160a440f | 11.0 | failed | 1 race (Settings vs Exit Demo), fixed in 2aa2e901; no timeouts |
+| 8 | 2aa2e901 | 13.0 | **36.8** | green |
+| 9 | 602a4b24 | 11.5 | **37.9** | green |
+| probe #369 (no Duo) | cf3f2418 | 11.3 (+3.5 queue) | skipped | - |
+
+Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-query timeouts in 8 shard runs.

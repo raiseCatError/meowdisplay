@@ -12,9 +12,9 @@ hosted image, 2026-12-05 (CI-RESULTS.md).
 | | Baseline | After (PR #363) | Change | Target |
 | --- | --- | --- | --- | --- |
 | `mac` check, the required PR check | 16.0 min median (p90 18.2) | 10.0 to 13.0 min (runs 3 to 9) | −19 % to −38 % | 5 to 10 min: met on the fastest runs only |
-| Duo verdict `ios-duo` (comprehensive) | 47.0 min median (p90 59.8) | 35.6 and 36.8 min (runs 7, 8) RUN9_DUO | about −23 % | 15 to 25 min: **not met** |
-| Duo failure rate | 20 of 57 finished jobs failed | 0 accessibility-query timeouts since the settle (runs 7, 7b, 8 RUN9_SHORT) | | |
-| Critical path cut | | about −23 % (Duo) to −38 % (`mac`) | | 60 %: **not met** |
+| Duo verdict `ios-duo` (comprehensive) | 47.0 min median (p90 59.8) | 35.6 to 37.9 min (runs 7, 8, 9) | −19 % to −24 % | 15 to 25 min: **not met** |
+| Duo failure rate | 20 of 57 finished jobs failed | 0 accessibility-query timeouts since the settle in 8 shard runs (runs 7, 7b, 8, 9) | | |
+| Critical path cut | | −19 % to −24 % (Duo); −19 % to −38 % (`mac`) | | 60 %: **not met** |
 
 What changed (PR #363, decisions D-001 to D-010):
 
@@ -34,9 +34,9 @@ What changed (PR #363, decisions D-001 to D-010):
   17 min a shard) is the floor. A third shard would use all five macOS slots and still pay the settle.
   Faster options need a different runner (a self-hosted Mac or Xcode Cloud, which the owner already wants
   for Duo) or a simulator that is booted before the build finishes.
-- Non-Duo PRs: `apple-builds` skips the Simulator build (about 7 min), so `mac` is bounded by `mac-tests`
-  (8.9 to 12.2 min measured). Not yet measured on a PR that does not run Duo (every #363 run runs Duo
-  because it changes CI).
+- Non-Duo PRs (measured with probe #369, a Mac-only change): `apple-builds` 5.4 min, `mac-tests` 11.1 min,
+  `mac` about 11.3 min without queueing (14.9 min with a 3.5 min wait for a macOS slot). `mac` is bounded by the
+  macOS unit-test step (8.2 to 11.0 min across runs); CI-05 (#364) takes about 1.3 min out of it.
 
 ## 2. Test changes
 
@@ -44,7 +44,7 @@ What changed (PR #363, decisions D-001 to D-010):
 | --- | --- | --- |
 | Five slow macOS unit tests no longer wait out real timers (about 75 to 80 s of a 274 s test phase) | `test/23-fast-reconnect-tests` 5ddcaa0f, #364 | Each change checked by a mutation the test must catch; green on CI |
 | #258: seeded model test of capture start, stop, rebuild, system stop and late callbacks (100 seeds × 300 steps, 0.1 s) | `fix/23-capture-recovery-test` 81e28cef, #365 | Catches three hand-made mutations; green on CI |
-| Duo UI tests: one-snapshot fold and chrome checks (#358), a logged three-touch wake helper, 600 s allowance for chrome tests, Settings checked before Exit Demo | in #363 | Runs 7, 8 RUN9_SHORT |
+| Duo UI tests: one-snapshot fold and chrome checks (#358), a logged three-touch wake helper, 600 s allowance for chrome tests, Settings checked before Exit Demo | in #363 | Runs 7, 8, 9 |
 | CI tooling tests: shard planner, step wait, verdict, gates | in #363 | 180 Python tests pass |
 | Released Android 2.0 core tests run against changed `fixtures/` | `ci/23-android-20-fixture-guard` 4b727695, #368 | Probe #367 ran them in CI (BUILD SUCCESSFUL, 1 min 21 s) |
 
@@ -52,7 +52,7 @@ What changed (PR #363, decisions D-001 to D-010):
 
 RELIABILITY.md has the issue-by-issue table. Summary:
 
-- #358 (Duo CI flakes): fixed in #363 (root cause above). Two consecutive green full runs RUN9_SHORT.
+- #358 (Duo CI flakes): fixed in #363 (root cause above). Three consecutive green full runs (7, 8, 9).
 - #258: host test added (#365). The static audit and the sequence test find no leaked stream.
 - #281: audited; every orientation mask allows all four orientations, and Desktop Size answers the
   resolution part. No code change. Needs a physical check.
@@ -92,11 +92,12 @@ parser (medium evidence; a design is needed). No Android code was changed.
 
 | Branch | Head | PR | State |
 | --- | --- | --- | --- |
-| `ci/23-validation-redesign` | RUN9_HEAD | #363 draft into dev | CI redesign, Duo shards and settle, UI test robustness |
+| `ci/23-validation-redesign` | 602a4b24 | #363 draft into dev | CI redesign, Duo shards and settle, UI test robustness |
 | `test/23-fast-reconnect-tests` | 5ddcaa0f | #364 draft | green |
 | `fix/23-capture-recovery-test` | 81e28cef | #365 draft | green |
 | `ci/23-android-20-fixture-guard` | 4b727695 | #368 draft | AND-02 guard |
 | `ci/23-and02-probe` | a9ff460c | #367 closed | probe; branch can be deleted |
+| `ci/23-mac-probe` | cf3f2418 | #369 closed | non-Duo `mac` probe; branch can be deleted |
 | `ci/23-duo-control` | 3b424d96 | #366 closed | control run; branch can be deleted |
 | `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded by #363; branch can be deleted |
 | `mission/2.3` | this commit | none | records |
@@ -106,11 +107,11 @@ largest and should be reviewed first.
 
 ## 8. Limitations
 
-- Duo timings rest on four green samples on hosted runners whose speed varies by 30 % or more within a day.
+- Duo timings rest on three green runs and one re-run on hosted runners whose speed varies by 30 % or more within a day.
 - The wake helper (D-010) can hide a real first-touch regression after a rotation; each extra touch is a
   warning only.
 - No device, simulator or streaming measurement was made locally. No UI test ran locally (type-checked only).
-- The non-Duo `mac` time is an estimate from job timings.
+- The non-Duo `mac` time is one sample (#369), taken while the macOS slots were busy.
 - Local builds used a lowered internal-disk floor (`T7_INTERNAL_MIN_KB=4194304`) with the owner's
   permission "for now". Ask again before reusing it.
 
@@ -148,6 +149,6 @@ largest and should be reviewed first.
 3. Check the open drafts: `gh pr list --repo raiseCatError/meowdisplay --author @me --draft`.
 4. If `dev` moved, merge `origin/dev` into each branch (no force-push), rerun CI, and add the run to
    CI-RESULTS.md.
-5. Next work, in order: a non-Duo PR measurement of `mac`; any owner decision from section 9; the Android
+5. Next work, in order: any owner decision from section 9; the Android
    control-message fixture design (COMPATIBILITY.md); the Tailscale boundary and fake if the owner approves
    ADR-001.

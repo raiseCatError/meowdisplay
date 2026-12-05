@@ -1,6 +1,6 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-05, session 1 (about 12:00Z).
+Last updated: 2026-12-05, end of session 1 (about 18:35Z). **Read FINAL-REPORT.md next.**
 
 ## State
 
@@ -16,36 +16,28 @@ Last updated: 2026-12-05, session 1 (about 12:00Z).
 
 | Branch | Head | PR | What |
 | --- | --- | --- | --- |
-| `ci/23-validation-redesign` | 160a440f (run 7: 15-min settle) | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
+| `ci/23-validation-redesign` | 602a4b24 (runs 7, 8, 9 green) | #363 (draft, into dev) | CI-02/03/04, Duo shards and settle (D-001..D-010), reviews R-001 to R-005 addressed |
 | `test/23-fast-reconnect-tests` | 5ddcaa0f | #364 (draft, into dev) | CI-05: three slow macOS unit tests made fast, each checked by a mutation; R-003 B1/B2 fixed |
-| `fix/23-capture-recovery-test` | 81e28cef | #365 (draft, green) |
-| `ci/23-duo-control` | 3b424d96 | #366 (closed control) | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
+| `fix/23-capture-recovery-test` | 81e28cef | #365 (draft, green) | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
+| `ci/23-duo-control` | 3b424d96 | #366 (closed) | same-time control run of dev's workflow |
+| `ci/23-and02-probe` | a9ff460c | #367 (closed) | AND-02 probe (worktree `.../23-probe`) |
+| `ci/23-mac-probe` | cf3f2418 | #369 (closed) | non-Duo `mac` probe (worktree `.../23-macprobe`) |
 | `ci/23-android-20-fixture-guard` | 4b727695 | #368 (draft) | AND-02: the released 2.0 core tests against changed fixtures |
 | `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded: cherry-picked into #363 (514b170b) |
 | `mission/2.3` | this | none | records (worktree `.../23-mission`) |
 
-## Measurements so far
+## Measurements
 
-CI-RESULTS.md: run 1 (`mac` 9.2 min vs 16.0; Duo 40.7 vs 47.0, of which 32 min was the unsharded suite) and run 2
-(step wait works, gate false negative found and fixed). Run 3 = 47516883726 on f23dd81e: the
-first sharded run. Record its timings in CI-RESULTS.md: apple-builds steps, shard boot, wait,
-test minutes, and ios-duo's verdict output.
+CI-RESULTS.md ends with a summary table. `mac` 10.0 to 13.0 min (baseline 16.0); non-Duo PR about 11.3 min;
+`ios-duo` 35.6 to 37.9 min (baseline 47.0), green in runs 7, 8 and 9 with the 15-min settle. The 15 to 25 min
+comprehensive target and the 60 % cut are not met (FINAL-REPORT.md section 1).
 
 ## Next actionable tasks
 
-1. **Duo reliability on #363 is the open P0 question.** Runs 1, 3, 4 and 5 failed on the hosted
-   Duo: single wake touches after a rotation (now behind a logged three-touch helper) and
-   accessibility queries that time out with the app idle. Load average at shard test start is 600 to
-   780 and rising (runs 3 to 5). Run 6 (47529466464, 6e9f6b3f) logs the busiest processes at test
-   start. Control PR #366 runs dev's unchanged workflow with the full suite (47529482028), on the same
-   runners at the same time. Compare: if dev's suite passes and the shards don't, test later after
-   boot (a settle step) or find the busy process; if both fail, it is the runners.
-2. Control PR #366 is closed (measurement done; its branch `ci/23-duo-control` stays).
-3. CI-05 #364 and #258 #365 are green drafts. AND-02 is draft #368; probe #367 (closed) showed the guard
-   running the released core tests in CI.
-4. A comparable non-Duo PR `mac` measurement on the new workflow (expect about 9 min, bounded by
-   mac-tests).
-5. Final report.
+1. Owner decisions in FINAL-REPORT.md section 9 (merges, D-010, Duo runner, ADR-001, issue closures).
+2. If `dev` moves: merge `origin/dev` into each draft branch (no force-push), rerun CI, record the run.
+3. Android control-message fixtures (COMPATIBILITY.md gap): design first.
+4. Tailscale boundary and fake, only if the owner approves ADR-001.
 
 ## Rules that bit this session
 

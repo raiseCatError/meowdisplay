@@ -13,32 +13,35 @@
       "id": "CI-02",
       "priority": "P0",
       "title": "Split the serial mac job; build the iOS simulator products once, off the Duo runner",
-      "status": "in_progress",
+      "status": "verified",
       "branch": "ci/23-validation-redesign",
       "base": "origin/dev 83d3b467",
       "acceptance": "The `mac` required check keeps its name and still fails when the Mac tests, the Mac receiver build or the iOS build fail. ios-duo no longer compiles. The promotion gate and release-publish verify still require every job. Measured on comparable runs: PR critical path without Duo below 12 min, with Duo below 35 min.",
       "depends": [
         "CI-01"
-      ]
+      ],
+      "evidence": "PR #363 runs 7, 8, 9 green (CI-RESULTS.md); probe #369 for non-Duo PRs. Not merged: owner decision."
     },
     {
       "id": "CI-03",
       "priority": "P0",
       "title": "Take LocalCalculatorTourTests out of the CI Duo suite (covered by host tests)",
-      "status": "in_progress",
+      "status": "verified",
       "branch": "ci/23-validation-redesign",
       "acceptance": "Each behavior it protected has host-native coverage or a documented reason. CI_CLASSES, FULL_SUITE, the test plan and tests.yml agree. The tour stays runnable on demand.",
       "depends": [
         "CI-01"
-      ]
+      ],
+      "evidence": "PR #363 runs 7, 8, 9 green (CI-RESULTS.md); probe #369 for non-Duo PRs. Not merged: owner decision."
     },
     {
       "id": "CI-04",
       "priority": "P0",
       "title": "Fix the fold-test enumeration flake (fading controls, #358)",
-      "status": "in_progress",
+      "status": "verified",
       "acceptance": "The fold tests read every control frame from one snapshot or keep the controls awake while reading. No retries.",
-      "branch": "ci/23-validation-redesign (cherry-picked from ci/23-duo-fold-snapshot c368b3d4)"
+      "branch": "ci/23-validation-redesign (cherry-picked from ci/23-duo-fold-snapshot c368b3d4)",
+      "evidence": "PR #363 runs 7, 8, 9 green (CI-RESULTS.md); probe #369 for non-Duo PRs. Not merged: owner decision."
     },
     {
       "id": "CI-05",
