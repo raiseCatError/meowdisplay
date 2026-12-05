@@ -242,10 +242,10 @@ final class ReceiverPipelineAuthorityTests: XCTestCase {
     func testRecoveryKeepsKnockingOverRemoteAfterTheQuickAttemptsUntilReconnected() async throws {
         let host = PipelineTestHost()
         host.remoteEligible.withLock { $0 = true }
-        let pipeline = host.makePipeline()
+        let pipeline = host.makePipeline(reconnectDelayScale: 0.05)
         await establishSession(pipeline, host: host, peerID: "mac-A")
         await pipeline.setConnected(false)
-        let extended = await eventually(timeout: 40) { await pipeline.remoteRecoveryActive }
+        let extended = await eventually(timeout: 10) { await pipeline.remoteRecoveryActive }
         XCTAssertTrue(extended, "the extended recovery starts when the quick attempts give up")
         let knocked = await eventually(timeout: 10) { !host.recoveryKnocks.isEmpty }
         XCTAssertTrue(knocked, "and knocks on its schedule")
@@ -258,10 +258,10 @@ final class ReceiverPipelineAuthorityTests: XCTestCase {
 
     func testNoExtendedRecoveryWithoutASavedRemoteAddress() async throws {
         let host = PipelineTestHost()
-        let pipeline = host.makePipeline()
+        let pipeline = host.makePipeline(reconnectDelayScale: 0.05)
         await establishSession(pipeline, host: host, peerID: "mac-A")
         await pipeline.setConnected(false)
-        let exhausted = await eventually(timeout: 40) { await pipeline.currentPhase != .reconnecting }
+        let exhausted = await eventually(timeout: 10) { await pipeline.currentPhase != .reconnecting }
         XCTAssertTrue(exhausted)
         let active = await pipeline.remoteRecoveryActive
         XCTAssertFalse(active)
@@ -679,7 +679,9 @@ private final class PipelineTestHost: Sendable {
         }
     }
 
-    func makePipeline() -> ReceiverPipelineActor {
+    /// `reconnectDelayScale` below 1 shortens the quick reconnect attempts, for tests that only
+    /// need them to run out; their number and order are unchanged.
+    func makePipeline(reconnectDelayScale: Double = 1) -> ReceiverPipelineActor {
         let context = self.context
         let uiEffects = ReceiverPipelineActor.UIEffects(
             publishSessionSnapshot: { _ in },
@@ -728,7 +730,8 @@ private final class PipelineTestHost: Sendable {
             connectionClosedByPeer: { _ in }))
         return ReceiverPipelineActor(
             queue: queue, sendTargetBox: StreamReceiver.SendTargetBox(), reconnectContext: context,
-            uiEffects: uiEffects, hostEffects: hostEffects, framePipeline: framePipeline)
+            uiEffects: uiEffects, hostEffects: hostEffects, framePipeline: framePipeline,
+            reconnectDelayScale: reconnectDelayScale)
     }
 }
 
