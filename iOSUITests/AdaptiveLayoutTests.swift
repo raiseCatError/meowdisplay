@@ -496,8 +496,7 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             sleep(1)   // let the layout and the announced panel settle
             // The controls hide themselves after a few idle seconds; a touch brings them back.
-            app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-            sleep(1)
+            wakeUntilSettingsReachable(app)
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: orientation \(orientation.rawValue) window \(window)")
@@ -520,9 +519,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         // the stream first, as a person would: that always reveals the tray and restarts the
         // countdown. Then tap Settings as soon as it can be reached.
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        XCTAssertEqual(XCTWaiter.wait(for: [reachable], timeout: 5), .completed, "Settings is reachable after a touch")
+        XCTAssertEqual(wakeUntilSettingsReachable(app), .completed, "Settings is reachable after a touch")
         settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5)
                       || app.staticTexts["Settings"].waitForExistence(timeout: 5))
