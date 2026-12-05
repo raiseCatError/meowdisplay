@@ -456,35 +456,35 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           xcrun swiftc --version
+          # Each answer must come from a successful read: a tool or read error fails the gate,
+          # never reads as "not declared" or "not referenced".
           check() {
-            local platform="$1" app="$2" sdk declared referenced
+            local platform="$1" app="$2" sdk declared=no referenced=no inspected=0 binary symbols status=0
             sdk="$(xcrun --sdk "$platform" --show-sdk-path)"
             local interfaces=("$sdk"/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/*.swiftinterface)
             # A wrong path must fail here, never pass as "not referenced".
             test -d "$app"
             test -f "${interfaces[0]}"
-            if grep -q 'func reservedRegions(' "${interfaces[@]}"; then
-              declared=yes
-            else
-              declared=no
-            fi
-            # grep reads to the end (no -q): an early exit would make nm fail with SIGPIPE, and
-            # under pipefail a found symbol would read as missing.
-            if find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -exec xcrun nm -u {} + 2>/dev/null \
-                | grep 'GeometryProxyV15reservedRegions' > /dev/null; then
-              referenced=yes
-            else
-              referenced=no
-            fi
-            echo "$platform SDK $(xcrun --sdk "$platform" --show-sdk-version): reservedRegions declared=$declared referenced=$referenced"
-            if [[ "$declared" != "$referenced" ]]; then
-              # What was inspected, so a mismatch can be told from a missing binary.
-              find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -print0 \
-                | while IFS= read -r -d '' binary; do
-                    echo "$binary: $(xcrun nm -u "$binary" 2>&1 | grep -c reservedRegions) reservedRegions references"
-                  done
+            grep -q 'func reservedRegions(' "${interfaces[@]}" || status=$?
+            case "$status" in
+              0) declared=yes ;;
+              1) ;;
+              *) echo "::error::could not read the $platform SwiftUICore interface"; return 1 ;;
+            esac
+            while IFS= read -r -d '' binary; do
+              symbols="$(xcrun nm -u "$binary")" || { echo "::error::nm could not read $binary"; return 1; }
+              inspected=$((inspected + 1))
+              if [[ "$symbols" == *GeometryProxyV15reservedRegions* ]]; then
+                referenced=yes
+                echo "$binary references reservedRegions"
+              fi
+            done < <(find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -print0)
+            if (( inspected == 0 )); then
+              echo "::error::no binary to inspect in $app"
               return 1
             fi
+            echo "$platform SDK $(xcrun --sdk "$platform" --show-sdk-version): reservedRegions declared=$declared referenced=$referenced ($inspected binaries)"
+            test "$declared" = "$referenced"
           }
           check iphoneos "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/OpenSidecariOS.app"
           if [[ "$SIMULATOR_BUILT" == true ]]; then

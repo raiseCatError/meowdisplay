@@ -149,7 +149,9 @@ AREAS: tuple[tuple[str, frozenset], ...] = (
     ("MacReceiver/", frozenset({"mac"})),
     ("MacTests/", frozenset({"mac"})),
     ("iOS/", APPLE),
-    ("iOSUITests/", frozenset({"ios_ui"})),
+    # The UI tests: ios-duo runs them, and the device build (ios_build) compiles them, so its
+    # anchor on dev stays behind until a change to them has compiled there.
+    ("iOSUITests/", frozenset({"ios_build", "ios_ui"})),
     ("Shared/", APPS),
     ("fixtures/", frozenset({"mac", "android"})),
     ("AndroidReceiver/", frozenset({"android"})),

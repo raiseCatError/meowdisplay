@@ -120,7 +120,9 @@ class Platforms(Base):
                 self.assertJobs([path], APPLE | {RT})
 
     def test_ios_ui_tests_only(self):
-        self.assertJobs(["iOSUITests/AdaptiveLayoutTests.swift"], ["ios_ui", RT])
+        # The device build compiles the UI tests (and the iOS build brings the macOS tests), as on a
+        # pull request: a dev anchor for ios_build can't pass over a UI test change.
+        self.assertJobs(["iOSUITests/AdaptiveLayoutTests.swift"], ["mac", "ios_build", "ios_ui", RT])
 
     def test_android_only(self):
         for path in ["AndroidReceiver/app/src/main/kotlin/Main.kt",
@@ -132,7 +134,7 @@ class Platforms(Base):
 
     def test_mixed_platforms_take_the_union(self):
         self.assertJobs(["Mac/AppDelegate.swift", "AndroidReceiver/app/src/main/kotlin/Main.kt"], ["mac", "android", RT])
-        self.assertJobs(["iOSUITests/X.swift", "Mac/AppDelegate.swift"], ["mac", "ios_ui", RT])
+        self.assertJobs(["iOSUITests/X.swift", "Mac/AppDelegate.swift"], ["mac", "ios_build", "ios_ui", RT])
         self.assertJobs(["iOS/X.swift", "README.md", "press-kit/README.txt"], APPLE | {RT, "press_kit"})
 
 
@@ -573,7 +575,7 @@ TARGET_JOBS = {
     "OpenSidecarMacReceiver": {"mac"},
     "OpenSidecarMacTests": {"mac"},
     "OpenSidecariOS": {"ios_build", "ios_ui"},
-    "OpenSidecariOSUITests": {"ios_ui"},
+    "OpenSidecariOSUITests": {"ios_build", "ios_ui"},
 }
 
 
