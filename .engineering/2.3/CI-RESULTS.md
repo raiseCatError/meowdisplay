@@ -40,3 +40,36 @@ split across two Duo runners (D-007).
   cause was the `set -euo pipefail` I added: `grep -q` exits early, `nm` gets SIGPIPE, and
   pipefail turns a found symbol into "missing". Reproduced and fixed locally with an Xcode 27.1
   device build (f23dd81e).
+
+## Run 3: 47516883726 (f23dd81e: device-first builds, Duo in two shards)
+
+Created 11:54:55Z. Times in minutes from job start unless stated.
+
+| Job | Minutes | Notes |
+| --- | --- | --- |
+| `mac` (required) | **10.8 from run creation** (passed 12:07:00) | baseline median 16.0. Waits for apple-builds |
+| mac-tests | 8.9 | test step 8.2 |
+| apple-builds | 10.5 | resolve 0.6, Simulator build 3.4, package+upload 0.15, device build 2.65, macOS receiver 2.7, SDK gate 0.35 |
+| duo-tests (1) | 36.1 | boot 3.7, wait 2.1, download 1.6, tests 28.5 (1,506 s), 1 failure |
+| duo-tests (2) | 23.4 | boot 1.85, wait 2.8, download 0.2, tests 18.0 (982 s), 1 failure |
+| ios-duo verdict | failed closed in 4 s | "duo-tests is failure"; the jobs-API verify step did not run |
+
+- The SDK gate inspected both apps: `iphoneos SDK 27.1: declared=yes referenced=yes` and the same for
+  `iphonesimulator`.
+- The upload-step wait works per shard: shard 2 started its download 16 s after the upload. Shard 1
+  booted later (3.7 min) and found the products ready.
+- Without the Simulator build (PRs that don't run Duo) apple-builds is about 7 min, so the `mac`
+  check is bounded by mac-tests (about 9 min). That measurement is still to be taken on a PR.
+- **Both failures are the hosted runner's accessibility-query timeout** ("Timed out while
+  evaluating UI query"), a class that is in the baseline twice (jobs 137158833459 and 141327964857):
+  - shard 2, `testReceiverChromeFramesStayStableInPortrait`: after "Show Full Desktop" the app
+    stopped answering accessibility queries for 2.5 min, inside a plain `waitForExistence`.
+  - shard 1, `testControlsSettingsFollowTheWindowSizeClasses`: the wake touch left Settings asleep
+    (the same test and cause as run 1), and the failure diagnostic, which queried buttons by index,
+    hung for 2.5 min.
+- Shard balance: comparable tests ran 15 to 35 % slower than in run 1, and the two hangs added about
+  4 min each. On run 1's timings the shards were 1,012 s and 835 s (the split was off by one test).
+
+Follow-up in 8d7397ac (run 4): `openSettings` touches up to three times; the diagnostic reads one
+snapshot; `testWindowSwitcherDefaultsToStagePeekAndRailPersists` moves to shard 2 (926 s / 921 s
+on run 1's timings). The R-003 fixes (6403a449) are in the same push.
