@@ -314,12 +314,26 @@ final class AdaptiveLayoutTests: XCTestCase {
             app.buttons[action].tap()
         }
 
+        // Every control's frame from one accessibility snapshot, matched like `query[name].firstMatch`
+        // (identifier or label, first in tree order). A query per control took long enough on a
+        // hosted Duo for Auto-hide to fade the controls partway through ("Missing Command", #358).
         func frames() -> [String: CGRect] {
             let controls = ["Settings", "Command", "Option", "Keyboard", "Arrow Keys", "Zoom In", "Zoom Out", "Redo", "Return"]
+            var found: [String: CGRect] = [:]
+            func visit(_ element: XCUIElementSnapshot) {
+                for name in controls where found[name] == nil && (element.identifier == name || element.label == name) {
+                    found[name] = element.frame
+                }
+                element.children.forEach(visit)
+            }
+            do {
+                visit(try app.snapshot())
+            } catch {
+                XCTFail("No accessibility snapshot in \(orientation.rawValue): \(error)")
+            }
             return Dictionary(uniqueKeysWithValues: controls.map {
-                let element = app.descendants(matching: .any)[$0].firstMatch
-                XCTAssertTrue(element.exists, "Missing \($0) in \(orientation.rawValue)")
-                let frame = element.frame
+                XCTAssertNotNil(found[$0], "Missing \($0) in \(orientation.rawValue)")
+                let frame = found[$0] ?? .zero
                 XCTAssertFalse(frame.isEmpty, "\($0) must have a rendered frame")
                 XCTAssertTrue(receiverBounds.contains(frame), "\($0) must stay inside the window: \(frame)")
                 return ($0, frame)
