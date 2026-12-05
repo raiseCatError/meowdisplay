@@ -182,3 +182,18 @@ Created 17:11:48Z. `mac` **13.0 min** (mac-tests 10.35, apple-builds 12.7: slow 
 No accessibility-query timeouts and no extra wake touches. With the settle: run 7 (pass), run 7 attempt 2
 (25 of 26 + 7 of 7, one race fixed in 2aa2e901, no timeouts), run 8 (pass). Run 9 (602a4b24, R-005 fixes)
 is the next sample.
+
+## Non-Duo PR probe: #369, run 47550716408 (cf3f2418: one comment line in MacTests, base = #363's branch)
+
+The classifier selected `mac` only: no Duo, no Android. Created 17:56:16Z, while run 9 held four of the five
+macOS slots.
+
+| Job | Queue | Run | Notes |
+| --- | --- | --- | --- |
+| apple-builds | 0.1 | 5.4 min | resolve 0.6, macOS receiver 4.15. No Simulator or device build (no iOS change) |
+| mac-tests | **3.5** (no free macOS slot) | 11.1 min | resolve 0.65, test step 9.95 |
+| `mac` | | passed 18:11:07 | **14.9 min from creation; about 11.3 min without the queue** |
+
+`mac` is bounded by `mac-tests`, as predicted. Comparable job time: `mac-tests` 11.1 min against the serial
+`mac` job's 16.0 median (−31 %). The test step itself (9.95 min here, 8.2 to 11.0 in runs 1 to 9) is now the floor
+of every PR; CI-05 (#364) takes about 1.3 min out of it. Probe PR closed after the run.
