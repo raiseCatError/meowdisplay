@@ -135,3 +135,25 @@ Both started 14:15Z on the same day's runners.
 simulator is still settling, and that is what breaks the accessibility queries. The old flow got that time
 for free from its build. Run 7 (160a440f) tests this: the shards wait until the boot is 15 min old and log
 the load every 30 s. The wait can then be tuned from the curve, or replaced with useful work on the runner.
+
+## Run 7: 47538831524 (160a440f: shards wait until the boot is 15 min old) — **first green Duo**
+
+Created 15:53:47Z. Runners were slow again (mac-tests 12.2 min).
+
+| Job | End (from creation) | Notes |
+| --- | --- | --- |
+| `mac` | **12.6 min** | mac-tests 12.2, apple-builds 12.0 |
+| duo-tests (1) | 35.1 | boot 1.8, wait 2.8, download 0.85, settle 11.6, tests 16.9 (946 s, 26 tests, 0 failures) |
+| duo-tests (2) | 35.4 | boot 2.5, wait 2.2, download 1.1, settle 11.65, tests 16.7 (931 s, 7 tests, 0 failures) |
+| ios-duo | **35.6** | "every shard passed on apple-builds attempt 1's products" (the jobs-API verdict's first real run) |
+
+- No accessibility-query timeouts and no extra wake touches in either shard.
+- 1-minute load during the settle (samples every 30 s): shard 1 rose to 628 at 740 s and fell to 260 by 921 s;
+  shard 2 peaked around 595 at 427 s and fell to 160 at 793 s, 30 at 914 s. The simulator settles about
+  13 to 15 min after its boot. A load trigger would save at most about 2 min on one shard, so the fixed
+  15 min stays (simpler, and it bounds the wait).
+- Against the baseline: `mac` 12.6 min vs 16.0 median (10.0 to 11.5 in runs 3 to 6); Duo 35.6 min vs 47.0
+  (job median). The comprehensive target (15 to 25 min) is not met: boot plus the 15-min settle plus
+  about 15.5 min of tests is the floor with two shards.
+
+Second sample: all jobs re-run (attempt 2), which also checks that the shards test attempt 2's products.

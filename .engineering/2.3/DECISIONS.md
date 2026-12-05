@@ -84,3 +84,13 @@ outputs the promotion gate and the dev anchors read.
 before) on every iOS change. It builds them for the Simulator, first in the job, only when the
 Duo shards run. A PR without Duo pays for one iOS build, not two, and the required `mac` check
 stays near the 9-minute mark.
+
+## D-009 (2026-12-05): the Duo shards wait until the simulator has been booted 15 minutes
+
+Context: runs 3 to 6 failed on accessibility queries that timed out while the app was idle, in 6 of 8 shards.
+Their tests started 4 to 8 min after the boot, at load 600 to 780 and rising. Dev's serial job builds first
+and starts its tests about 18 min after the boot; its full suite passed on the same runners at the same time
+(control 47529482028). Decision: a settle step until the boot is 900 s old, logging the load every 30 s; the
+job timeout goes to 60 min. Run 7 passed with no timeouts. Cost: Duo is about 35 min, not about 25. Rejected
+for now: a load-threshold trigger (saves at most about 2 min, one sample) and a third shard (uses all five macOS
+slots, and the settle still dominates).
