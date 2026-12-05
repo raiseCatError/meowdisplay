@@ -58,3 +58,16 @@ Brief and output: T7 `scratch/23-mission/reviews/round4-{brief,codex}.md`. Stati
 | B1 | Medium | System stops only hit committed streams; no late callbacks for retired streams | **Fixed** in 81e28cef: stops also hit an installed, uncommitted stream; retired streams deliver late callbacks that must change nothing (a `release()` identity mutation now fails at seed 3, step 234) |
 | B2 | Medium | The fake's stop never fails; MacSender's discard stop can throw and leave a stream running; `wasCurrent` bookkeeping is not modelled | **Documented** as a limitation in the PR. That needs a MacSender-level seam and is out of scope for a test-only change |
 | B3 | Medium | `committedWhileStopped` could not fail; the restart check ran only after a full stop | **Fixed** in 81e28cef: removed; recovery must reach a *running* live stream inside the session (a "dead stream left in the slot" mutation now fails) |
+
+## R-005 (2026-12-05): Codex, Duo settle and wake changes `af6e94fa..2aa2e901`
+
+Brief and output: T7 `scratch/23-mission/reviews/round5-{brief,codex}.md`. Static review plus local stubs for the
+timestamp, shell-exit and zero-test cases.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | The orientation loops ignored the wake helper's result, so Settings could be untappable and pass | **Fixed** in 602a4b24: both loops assert the result (stricter than the old existence-and-frame check) |
+| 2 | Medium | The retry can hide a first-touch regression after a rotation, a dismissal or on a fold | **Accepted, owner decision** (D-010): each extra touch is a workflow warning. Making warnings fail the shard is a one-line change if the owner wants it |
+| 3 | Low | A bad `DUO_BOOTED_AT` (empty, future, clock jump) could skip the settle or sleep out the job | **Fixed** in 602a4b24: validated (digits, not future, under an hour old), and the loop is bounded by its own clock. Five cases tested under bash |
+| 4 | Low, pre-existing | GitHub runs the step with `-e`, so a failed xcodebuild exited before the checks and the warning | **Fixed** in 602a4b24: `set +e`; the step computes its status |
+| - | Confirmed | Shard plans 26/7 unchanged; a non-empty shard with zero tests fails; 600 s overrides the 300 s default and no maximum clamps it | - |
