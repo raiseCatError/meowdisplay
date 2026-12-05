@@ -575,6 +575,9 @@ jobs:
           # How settled the runner is when the tests start (the #183 failure mode).
           uptime
           sysctl vm.swapusage
+          # What keeps the load up (runs 3 to 5: load average 600 to 780 here, still rising).
+          ps -Ao pcpu,pmem,state,comm -r | head -15 || true
+          echo "processes: $(ps -A | wc -l), in uninterruptible wait: $(ps -Ao state | grep -c '^U' || true)"
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
       # at once (MEOW_NO_LIVE_MAC) instead of first waiting out their connection timeouts.
       # The name carries the apple-builds attempt whose products this runs: ios-duo reads it.
@@ -612,6 +615,7 @@ jobs:
               status=1
             fi
           done
+          uptime
           # openSettings touches again when one touch left Settings asleep; keep that visible.
           retries=$(grep -c "AdaptiveLayout: Settings not reachable, touch" "$log" || true)
           if (( retries > 0 )); then
