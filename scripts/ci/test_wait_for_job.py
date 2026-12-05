@@ -16,8 +16,18 @@ import wait_for_job  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def job(status="completed", conclusion="success", attempt=1, name="apple-builds"):
-    return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt}
+STEP = "Upload the simulator products"
+
+
+def job(status="completed", conclusion="success", attempt=1, name="apple-builds", steps=None):
+    if steps is None:
+        # A finished job's upload step ended as the job did (skipped, here, when the job was).
+        steps = [] if status != "completed" else [step(conclusion or "unknown")]
+    return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt, "steps": steps}
+
+
+def step(conclusion="success", status="completed", name=STEP):
+    return {"name": name, "status": status, "conclusion": conclusion if status == "completed" else None}
 
 
 class FakeRun:
@@ -39,7 +49,7 @@ class FakeRun:
         self.now += seconds
 
     def wait(self, timeout=600, interval=15):
-        return wait_for_job.wait("apple-builds", self.list_jobs, timeout=timeout, interval=interval,
+        return wait_for_job.wait("apple-builds", STEP, self.list_jobs, timeout=timeout, interval=interval,
                                  clock=lambda: self.now, sleep=self.sleep, log=lambda _: None)
 
 
@@ -52,13 +62,39 @@ class Wait(unittest.TestCase):
         self.assertEqual(attempt, 1)
         self.assertEqual(run.polls, 4)
 
+    def test_passes_once_the_step_passed_without_waiting_for_the_rest_of_the_job(self):
+        running = job("in_progress", None, steps=[step(name="Build iOS receiver app"), step(),
+                                                  step(status="in_progress", name="Build macOS receiver app")])
+        run = FakeRun([[job("in_progress", None, steps=[step(status="in_progress")])], [running]])
+        passed, _, attempt = run.wait()
+        self.assertEqual((passed, attempt), (True, 1))
+        self.assertEqual(run.polls, 2)
+
+    def test_a_failed_or_skipped_step_fails_at_once(self):
+        for conclusion in ["failure", "skipped", "cancelled"]:
+            with self.subTest(conclusion=conclusion):
+                running = job("in_progress", None, steps=[step(conclusion)])
+                run = FakeRun([[running]])
+                passed, why, _ = run.wait()
+                self.assertFalse(passed)
+                self.assertIn(conclusion, why)
+                self.assertEqual(run.polls, 1)
+
+    def test_a_job_that_passed_without_the_step_fails(self):
+        # e.g. the classifier skipped the upload: no products, so no pass.
+        for steps in ([], [step(name="Build macOS receiver app")]):
+            with self.subTest(steps=steps):
+                passed, why, _ = FakeRun([[job(steps=steps)]]).wait()
+                self.assertFalse(passed)
+                self.assertIn("without its step", why)
+
     def test_every_other_conclusion_fails(self):
         for conclusion in ["failure", "cancelled", "skipped", "timed_out", "action_required", None]:
             with self.subTest(conclusion=conclusion):
                 passed, why, attempt = FakeRun([[job(conclusion=conclusion)]]).wait()
                 self.assertFalse(passed)
                 self.assertIsNone(attempt)
-                self.assertIn(str(conclusion), why)
+                self.assertIn(conclusion or "unknown", why)
 
     def test_the_newest_attempt_decides(self):
         passed, _, attempt = FakeRun([[job(attempt=1), job(attempt=2)]]).wait()
@@ -114,10 +150,10 @@ class Main(unittest.TestCase):
             original = wait_for_job.github_jobs
             try:
                 wait_for_job.github_jobs = lambda: [job(conclusion="failure")]
-                self.assertEqual(wait_for_job.main(["w", "apple-builds", str(output)]), 1)
+                self.assertEqual(wait_for_job.main(["w", "apple-builds", STEP, str(output)]), 1)
                 self.assertEqual(output.read_text(), "")
                 wait_for_job.github_jobs = lambda: [job(attempt=3)]
-                self.assertEqual(wait_for_job.main(["w", "apple-builds", str(output)]), 0)
+                self.assertEqual(wait_for_job.main(["w", "apple-builds", STEP, str(output)]), 0)
                 self.assertEqual(output.read_text(), "attempt=3\n")
             finally:
                 wait_for_job.github_jobs = original
@@ -140,7 +176,12 @@ class Workflow(unittest.TestCase):
 
     def test_ios_duo_waits_for_apple_builds_and_downloads_that_attempt(self):
         duo = self.block("ios-duo")
-        self.assertIn("python3 -I scripts/ci/wait_for_job.py apple-builds \"$GITHUB_OUTPUT\"", duo)
+        self.assertIn(f"python3 -I scripts/ci/wait_for_job.py apple-builds \"{STEP}\" \"$GITHUB_OUTPUT\"", duo)
+        # The step it waits for is apple-builds' upload, and nothing it needs comes after it.
+        builds = self.block("apple-builds")
+        self.assertIn(f"- name: {STEP}\n", builds)
+        after = builds[builds.index(f"- name: {STEP}\n"):]
+        self.assertNotIn("ios-sim-products", after[after.index("\n      - name:", 10):])
         self.assertIn("name: ios-sim-products-${{ steps.build.outputs.attempt }}", duo)
         self.assertIn("actions: read", duo)
         # It runs the products; it never builds.

@@ -513,13 +513,15 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Boot the iPhone Duo simulator
         run: scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
-      # Fails, never waits forever, when apple-builds failed, was skipped or cancelled, or
-      # didn't finish in time (scripts/ci/wait_for_job.py).
+      # Until apple-builds has uploaded the products, not until it has finished: its macOS
+      # receiver build comes after the upload. Fails, never waits forever, when the upload
+      # failed or was skipped, apple-builds ended without it, or nothing happened in time
+      # (scripts/ci/wait_for_job.py).
       - name: Wait for the receiver build (apple-builds)
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/ci/wait_for_job.py apple-builds "$GITHUB_OUTPUT"
+        run: python3 -I scripts/ci/wait_for_job.py apple-builds "Upload the simulator products" "$GITHUB_OUTPUT"
       - name: Download the simulator products
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

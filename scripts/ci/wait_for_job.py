@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Wait, inside a Tests job, for another job of the same workflow run to finish.
+"""Wait, inside a Tests job, for a step of another job of the same run to pass.
 
 ios-duo boots its simulator while apple-builds builds the receiver for it, then
-calls this to wait for that build and learn which attempt's artifact to use:
+calls this to wait for the upload of those products and learn which attempt's
+artifact to use:
 
-  wait_for_job.py JOB OUTPUT
+  wait_for_job.py JOB STEP OUTPUT
 
 It reads the run's jobs (filter=latest: the newest attempt of each job) until
-JOB has completed. If JOB succeeded, it appends `attempt=N` (the attempt that
-produced JOB's artifacts) to OUTPUT and exits 0. A re-run of only the failed
-jobs reuses an earlier attempt's passed JOB, built from the same commit.
+STEP of JOB has passed, or JOB has completed. When STEP passed, it appends
+`attempt=N` (the attempt that uploaded the artifact) to OUTPUT and exits 0,
+without waiting for JOB's later steps. A re-run of only the failed jobs reuses
+an earlier attempt's passed JOB, built from the same commit.
 
-It fails closed (exit 1, OUTPUT untouched) when JOB failed, was cancelled or
-skipped, never appeared, didn't finish within the time limit, or the API kept
-failing. It never reports success it didn't see.
+It fails closed (exit 1, OUTPUT untouched) when STEP failed or was skipped,
+JOB ended without STEP passing (failed, cancelled, skipped), JOB never
+appeared, nothing finished within the time limit, or the API kept failing. It
+never reports success it didn't see.
 
 Reads GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL, and
 optionally WAIT_TIMEOUT_SECONDS (default 2400) and WAIT_INTERVAL_SECONDS
@@ -41,7 +44,15 @@ def find(jobs: list[dict], name: str) -> Optional[dict]:
     return max(matches, key=lambda j: j.get("run_attempt", 0)) if matches else None
 
 
-def wait(name: str, list_jobs: Callable[[], list], *, timeout: float, interval: float,
+def step_state(job: dict, step: str) -> Optional[str]:
+    """The conclusion of `step` in `job` once it has completed (None while it hasn't)."""
+    for entry in job.get("steps") or []:
+        if entry.get("name") == step and entry.get("status") == "completed":
+            return entry.get("conclusion") or "unknown"
+    return None
+
+
+def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float, interval: float,
          clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
          log: Callable[[str], None] = print) -> tuple[bool, str, Optional[int]]:
     """(passed, why, attempt). list_jobs() returns the run's latest jobs or raises."""
@@ -63,14 +74,15 @@ def wait(name: str, list_jobs: Callable[[], list], *, timeout: float, interval: 
             if job is None:
                 if elapsed >= MISSING_GRACE_SECONDS:
                     return False, f"{name} is not part of this run", None
-            elif job.get("status") == "completed":
-                conclusion = job.get("conclusion")
-                if conclusion != "success":
-                    return False, f"{name} is {conclusion}", None
+            elif (done := step_state(job, step)) is not None or job.get("status") == "completed":
+                if done != "success":
+                    why = (f"{name}'s step \"{step}\" is {done}" if done is not None
+                           else f"{name} is {job.get('conclusion')} without its step \"{step}\" passing")
+                    return False, why, None
                 attempt = job.get("run_attempt")
                 if not isinstance(attempt, int) or attempt < 1:
                     return False, f"{name} has no attempt number", None
-                return True, f"{name} passed (attempt {attempt}) after {int(elapsed)} s", attempt
+                return True, f"{name}'s step \"{step}\" passed (attempt {attempt}) after {int(elapsed)} s", attempt
             else:
                 state = job.get("status")
                 if state != last_state:
@@ -93,13 +105,13 @@ def github_jobs() -> list:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    if len(argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2
-    name, output = argv[1], argv[2]
+    name, step, output = argv[1], argv[2], argv[3]
     try:
         passed, why, attempt = wait(
-            name, github_jobs,
+            name, step, github_jobs,
             timeout=float(os.environ.get("WAIT_TIMEOUT_SECONDS", "2400")),
             interval=float(os.environ.get("WAIT_INTERVAL_SECONDS", "15")))
     except Exception as error:  # noqa: BLE001 - a broken wait is a failed wait
