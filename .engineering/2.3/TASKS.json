@@ -1,0 +1,78 @@
+{
+  "updated": "2026-12-05",
+  "tasks": [
+    {
+      "id": "CI-01",
+      "priority": "P0",
+      "title": "Measure the CI baseline",
+      "status": "verified",
+      "acceptance": "Job, step and test timings, failure causes and runner minutes from real runs, with sample size and limits",
+      "evidence": "CI-BASELINE.md"
+    },
+    {
+      "id": "CI-02",
+      "priority": "P0",
+      "title": "Split the serial mac job; build the iOS simulator products once, off the Duo runner",
+      "status": "in_progress",
+      "branch": "ci/23-validation-redesign",
+      "base": "origin/dev 83d3b467",
+      "acceptance": "The `mac` required check keeps its name and still fails when the Mac tests, the Mac receiver build or the iOS build fail. ios-duo no longer compiles. The promotion gate and release-publish verify still require every job. Measured on comparable runs: PR critical path without Duo below 12 min, with Duo below 35 min.",
+      "depends": ["CI-01"]
+    },
+    {
+      "id": "CI-03",
+      "priority": "P0",
+      "title": "Take LocalCalculatorTourTests out of the CI Duo suite (covered by host tests)",
+      "status": "in_progress",
+      "branch": "ci/23-validation-redesign",
+      "acceptance": "Each behavior it protected has host-native coverage or a documented reason. CI_CLASSES, FULL_SUITE, the test plan and tests.yml agree. The tour stays runnable on demand.",
+      "depends": ["CI-01"]
+    },
+    {
+      "id": "CI-04",
+      "priority": "P0",
+      "title": "Fix the fold-test enumeration flake (fading controls, #358)",
+      "status": "pending",
+      "acceptance": "The fold tests read every control frame from one snapshot or keep the controls awake while reading. No retries."
+    },
+    {
+      "id": "CI-05",
+      "priority": "P0",
+      "title": "Shorten the slowest macOS unit tests (real-time waits)",
+      "status": "pending",
+      "acceptance": "Injected clocks or shorter bounded timing for the top tests, with the same assertions; test time measured before and after"
+    },
+    {
+      "id": "CI-06",
+      "priority": "P0",
+      "title": "Independent review of the CI redesign",
+      "status": "pending",
+      "acceptance": "Codex review of the CI branch. Findings fixed or rejected with reasons in REVIEWS.md."
+    },
+    {
+      "id": "REL-01",
+      "priority": "P1",
+      "title": "Reconcile the open correctness issues against current code",
+      "status": "pending",
+      "issues": [281, 358, 345, 219, 236, 255, 291, 263, 92, 142, 128, 137, 258]
+    },
+    {
+      "id": "PERF-01",
+      "priority": "P1",
+      "title": "Performance baseline with the Performance Lab (#123)",
+      "status": "pending"
+    },
+    {
+      "id": "TS-01",
+      "priority": "P2",
+      "title": "Research the integrated Tailscale options (tsnet, libtailscale, TailscaleKit) on Apple platforms",
+      "status": "pending"
+    },
+    {
+      "id": "AND-01",
+      "priority": "P1",
+      "title": "Android 2.0 compatibility evidence (release tag, fixtures)",
+      "status": "pending"
+    }
+  ]
+}
