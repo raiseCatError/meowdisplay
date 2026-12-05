@@ -264,11 +264,18 @@ class Workflows(Base):
         verdict = re.search(r"^  ios-duo:\n    needs: \[changes, apple-builds, duo-tests\]\n    if: \$\{\{ (.*?) \}\}$", text, re.M)
         self.assertEqual(verdict.group(1), "!cancelled() && (needs.changes.result != 'success' || "
                          "needs.changes.outputs.ios_ui != 'false')")
-        # The Simulator and device builds and their SDK gate run for the iOS build and for ios-duo,
-        # which runs the Simulator products.
+        # The device build (the iOS compile check) and the SDK gate run for the iOS build and for
+        # ios-duo; the Simulator build only for ios-duo, which runs its products.
         steps = [u for u in uses if "ios_build" in u and "needs.changes.outputs.mac" not in u]
         self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"
-                                 " || needs.changes.outputs.ios_ui != 'false'"] * 3)
+                                 " || needs.changes.outputs.ios_ui != 'false'"] * 2)
+        simulator = re.search(r"- name: Build iOS receiver app for the Simulator\n        id: simulator\n"
+                              r"        if: \$\{\{ (.*?) \}\}", text)
+        self.assertEqual(simulator.group(1), "needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false'")
+        device = text[text.index("- name: Build iOS receiver app\n"):]
+        device = device[:device.index("\n      - name:", 10)]
+        self.assertIn("xcodebuild build-for-testing", device)
+        self.assertIn("-destination 'generic/platform=iOS' ", device)
         # The `mac` check judges both halves and always runs, so it can't pass by being skipped.
         mac = re.search(r"^  mac:\n(.*?)(?=^  [\w-]+:\n)", text, re.M | re.S).group(1)
         self.assertIn("needs: [changes, mac-tests, apple-builds]\n    if: ${{ always() }}\n", mac)

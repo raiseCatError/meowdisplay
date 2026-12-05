@@ -339,9 +339,8 @@ jobs:
   # (an artifact), so the Duo runner, short of memory with its simulator booted, never compiles:
   # there the same build took 16 min (median), here about 5.
   # The iOS receiver shares Shared/ with both Mac apps, so an iOS-only break (or an API that
-  # exists only on macOS) fails here. The receiver is also built for devices (unsigned), last, for
-  # code that only compiles there. The Simulator build goes first, so ios-duo can start its tests
-  # sooner.
+  # exists only on macOS) fails here. The iOS compile check is the device build (unsigned, with
+  # the UI tests); when the Duo shards run, a Simulator build for them comes first.
   apple-builds:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mac != 'false' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false') }}
@@ -374,10 +373,11 @@ jobs:
       - name: Resolve Swift packages
         run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
 
-      # build-for-testing: the receiver and its UI tests, so a pull request that breaks the UI
-      # tests' build fails here even when no UI test runs on it. ios-duo needs these products.
-      - name: Build iOS receiver app
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+      # For ios-duo only: the receiver and its UI tests for the Simulator, first in the job so
+      # the Duo shards can start their tests sooner.
+      - name: Build iOS receiver app for the Simulator
+        id: simulator
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
         run: |
           xcodebuild build-for-testing \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
@@ -411,6 +411,22 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # build-for-testing for devices: the receiver and its UI tests, so a pull request that breaks
+      # the UI tests' build fails here even when no UI test runs on it, and code behind
+      # `#if !targetEnvironment(simulator)` (MetalVideoRenderer's presented handler) compiles.
+      - name: Build iOS receiver app
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecariOS \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-device" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
       # The receiver app has a much lower deployment target than the sender
       # (issue #241); building it is what catches an API that only exists on
       # newer macOS sneaking into Shared/ or the receiver.
@@ -426,31 +442,16 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      # The receiver for devices too: code behind `#if !targetEnvironment(simulator)` (for example
-      # MetalVideoRenderer's presented handler) only compiles here. Last in the job, so the Duo
-      # tests never wait for it.
-      - name: Build iOS receiver app for devices
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
-        run: |
-          xcodebuild build \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -project MeowDisplay.xcodeproj \
-            -scheme OpenSidecariOS \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-device" \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-
       # `GeometryProxy.reservedRegions` (iPhone Duo fold/camera geometry)
       # exists only in the iOS 27.1+ SDK, so the receiver compiles it in
       # behind a compile-time gate. Prove which side of that gate this
-      # toolchain took, for the device and the Simulator build: each app must
-      # reference the symbol exactly when its SDK declares it — excluded on
-      # older SDKs, enabled on 27.1+.
+      # toolchain took, for the device build and (when ios-duo runs) the
+      # Simulator build: each app must reference the symbol exactly when its
+      # SDK declares it — excluded on older SDKs, enabled on 27.1+.
       - name: Check reserved-region SDK gate
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        env:
+          SIMULATOR_BUILT: ${{ steps.simulator.outcome == 'success' }}
         run: |
           set -euo pipefail
           xcodebuild -version
@@ -467,17 +468,28 @@ jobs:
             else
               declared=no
             fi
+            # grep reads to the end (no -q): an early exit would make nm fail with SIGPIPE, and
+            # under pipefail a found symbol would read as missing.
             if find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -exec xcrun nm -u {} + 2>/dev/null \
-                | grep -q 'GeometryProxyV15reservedRegions'; then
+                | grep 'GeometryProxyV15reservedRegions' > /dev/null; then
               referenced=yes
             else
               referenced=no
             fi
             echo "$platform SDK $(xcrun --sdk "$platform" --show-sdk-version): reservedRegions declared=$declared referenced=$referenced"
-            test "$declared" = "$referenced"
+            if [[ "$declared" != "$referenced" ]]; then
+              # What was inspected, so a mismatch can be told from a missing binary.
+              find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -print0 \
+                | while IFS= read -r -d '' binary; do
+                    echo "$binary: $(xcrun nm -u "$binary" 2>&1 | grep -c reservedRegions) reservedRegions references"
+                  done
+              return 1
+            fi
           }
           check iphoneos "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/OpenSidecariOS.app"
-          check iphonesimulator "$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
+          if [[ "$SIMULATOR_BUILT" == true ]]; then
+            check iphonesimulator "$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
+          fi
 
   # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
   # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
