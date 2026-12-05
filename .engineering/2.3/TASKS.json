@@ -47,7 +47,7 @@
       "status": "in_progress",
       "acceptance": "Injected clocks or shorter bounded timing for the top tests, with the same assertions; test time measured before and after",
       "branch": "test/23-fast-reconnect-tests",
-      "evidence": "39d33d55: two reconnect tests 25.6 s and 23.6 s on CI become 3.2 s and 1.2 s locally (reconnectDelayScale 0.05); mutation check kills the recovery call and the test fails"
+      "evidence": "PROGRESS.md table; commits 39d33d55, 31cd2cdf, 9a99ae03 on test/23-fast-reconnect-tests (pushed, no PR yet); each checked by a mutation"
     },
     {
       "id": "CI-06",
