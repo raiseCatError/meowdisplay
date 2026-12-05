@@ -1,6 +1,6 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-05, session 1.
+Last updated: 2026-12-05, session 1 (about 12:00Z).
 
 ## State
 
@@ -10,14 +10,41 @@ Last updated: 2026-12-05, session 1.
   uncommitted changes. Leave it alone and work in T7 worktrees.
 - Open PRs not created by this mission: #360 (docs promotion to main, owned by another automation)
   and #298 (Android clipboard bound).
+- Nothing of this mission is merged. Merging into dev is the owner's call (no auto-merge).
 
-## In progress
+## Branches (all pushed to origin, worktree `/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-ci`)
 
-CI-02 and CI-03 on `ci/23-validation-redesign` (worktree
-`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-ci`). See DECISIONS.md D-001 to D-003.
+| Branch | Head | PR | What |
+| --- | --- | --- | --- |
+| `ci/23-validation-redesign` | f23dd81e | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
+| `test/23-fast-reconnect-tests` | 9a99ae03 | none yet | CI-05: three slow macOS unit tests made fast, each checked by a mutation |
+| `ci/23-android-20-fixture-guard` | 4b727695 | none yet | AND-02: the released 2.0 core tests against changed fixtures |
+| `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded: cherry-picked into #363 (514b170b) |
+| `mission/2.3` | this | none | records (worktree `.../23-mission`) |
 
-## Next actionable task
+## Measurements so far
 
-Finish the tests.yml restructure and update the script tests (`python3 -m unittest discover -s
-scripts/ci -p 'test_*.py'`). Push the branch, open a draft PR into dev, dispatch the full suite
-(workflow_dispatch) and compare its timings with CI-BASELINE.md.
+CI-RESULTS.md: run 1 (`mac` 9.2 min vs 16.0; Duo 40.7 vs 47.0, of which 32 min was the unsharded suite) and run 2
+(step wait works, gate false negative found and fixed). Run 3 = 47516883726 on f23dd81e: the
+first sharded run. Record its timings in CI-RESULTS.md: apple-builds steps, shard boot, wait,
+test minutes, and ios-duo's verdict output.
+
+## Next actionable tasks
+
+1. Read run 3. If the shards or the verdict fail on CI-only behavior (step names in the jobs API,
+   matrix leg names, -only-testing per method), fix it on #363 and re-run.
+2. Once #363's macOS jobs are idle, open draft PRs for `test/23-fast-reconnect-tests` (into dev)
+   and `ci/23-android-20-fixture-guard` (into dev). Keep at most 5 macOS jobs running at once.
+3. Get a Codex review of the f23dd81e build restructure (device-first, Simulator only for Duo) and
+   of the CI-05 branch. Record them in REVIEWS.md.
+4. A comparable non-Duo PR measurement: the `mac` check on a PR that touches only Shared/ or iOS/
+   (expect device build + macOS receiver, about 8 to 9 min).
+5. Then P1 code work (RELIABILITY.md: #281 rotation/Extend audit, #258 capture-recovery host
+   test), PERF (host-side only, Performance Lab needs hardware), Tailscale ADR (TAILSCALE.md).
+
+## Rules that bit this session
+
+- `$TMPDIR` outside `t7run` is internal `/var/folders`: use `/Volumes/T7Tmp/ai-dev/scratch/23-mission/tmp`.
+- `codex exec` needs `< /dev/null` or it waits on stdin. Tell it never to boot simulators.
+- `grep -q` after a pipe under `set -o pipefail` gives false negatives (SIGPIPE).
+- The release workflow checker forbids `git fetch ... refs/tags` in tests.yml: fetch tags into FETCH_HEAD.
