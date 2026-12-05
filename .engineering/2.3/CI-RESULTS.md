@@ -157,3 +157,14 @@ Created 15:53:47Z. Runners were slow again (mac-tests 12.2 min).
   about 15.5 min of tests is the floor with two shards.
 
 Second sample: all jobs re-run (attempt 2), which also checks that the shards test attempt 2's products.
+
+### Run 7, attempt 2 (all jobs re-run, 16:30:44Z)
+
+- `mac` passed at 16:41:47 (**11.0 min**). The shards named attempt 2's products in their test step (the
+  re-run check works on real runs).
+- Shard 2 passed (7 tests, 1,095 s). Shard 1: 25 of 26 passed; no accessibility-query timeouts in either shard
+  (the settle holds on a second sample).
+- The one failure was a new race in `testDemoStreamControlsStayInsideTheWindowInBothOrientations`: Settings
+  was woken at 27 s, the loop spent 5 s finding Exit Demo, and reached Settings after the tray's 9 s
+  auto-hide. 2aa2e901 checks Settings first in both orientation loops (run 8, 47546413181).
+- ios-duo failed closed (shard 1 failed).
