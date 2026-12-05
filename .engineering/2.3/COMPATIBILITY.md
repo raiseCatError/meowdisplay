@@ -17,7 +17,7 @@ Collected 2026-12-05 from the repository. No device was used.
 | Remote endpoints, knock frame, tailnet filter, gestures, Stage Peek, viewport, workspace | `fixtures/remote/*`, `fixtures/gestures`, `fixtures/stage-peek`, `fixtures/viewport`, `fixtures/workspace`, unchanged since v2.0.0 | Strong at the vector level |
 | Control-message capabilities (welcome features, optional messages) | docs/COMPATIBILITY.md and PROTOCOL.md: additive messages are sent only when the peer declares them | **Medium**: no test replays the released Android 2.0 parser against today's Mac messages |
 
-## Gap and proposed check (AND-02, not started)
+## Gap and check (AND-02: PR #368, verified in CI by probe #367)
 
 A CI guard that runs the released Android 2.0 core tests (from tag v2.0.0) against the current
 `fixtures/`. It would run only when `fixtures/` changes, on ubuntu, in about 5 min. A vector change

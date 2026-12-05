@@ -44,10 +44,11 @@
       "id": "CI-05",
       "priority": "P0",
       "title": "Shorten the slowest macOS unit tests (real-time waits)",
-      "status": "in_progress",
+      "status": "verified",
       "acceptance": "Injected clocks or shorter bounded timing for the top tests, with the same assertions; test time measured before and after",
       "branch": "test/23-fast-reconnect-tests",
-      "evidence": "PROGRESS.md table; commits 39d33d55, 31cd2cdf, 9a99ae03 on test/23-fast-reconnect-tests (pushed, no PR yet); each checked by a mutation"
+      "evidence": "PR #364 all checks green; R-003 B1/B2 fixed",
+      "pr": 364
     },
     {
       "id": "CI-06",
@@ -104,19 +105,21 @@
       "id": "AND-02",
       "priority": "P1",
       "title": "CI guard: released Android 2.0 core tests against changed fixtures",
-      "status": "in_progress",
+      "status": "verified",
       "branch": "ci/23-android-20-fixture-guard",
-      "evidence": "4b727695 (pushed, no PR yet); skip path dry-run locally",
-      "acceptance": "When fixtures/ differs from v2.0.0, the android job runs the released receiver's :core:test against the new vectors; identical fixtures skip with a note; no tag written; release workflow checker passes"
+      "evidence": "Probe PR #367 / run 47543571304: with a whitespace-only fixture change the guard fetched v2.0.0 and the released :core:test passed on ubuntu (BUILD SUCCESSFUL 1m 21s). On a Mac one released test needs a 127.0.0.2 alias (host limit, not a vector issue).",
+      "acceptance": "When fixtures/ differs from v2.0.0, the android job runs the released receiver's :core:test against the new vectors; identical fixtures skip with a note; no tag written; release workflow checker passes",
+      "pr": 368
     },
     {
       "id": "REL-02",
       "priority": "P1",
       "title": "#258: deterministic host test for capture start/stop/rebuild sequences",
-      "status": "implemented",
+      "status": "verified",
       "branch": "fix/23-capture-recovery-test",
       "acceptance": "Seeded sequences leave no running stream without an owner, never commit after stop, and the next capture can go live; a real ownership mutation fails the test",
-      "evidence": "2cb615f0; local run 0.09 s; mutation stop()->nil fails at seed 1 step 104"
+      "evidence": "PR #365 green; R-004 B1/B3 fixed; mutations caught: stop() returns nothing, release() ignores identity, dead stream left in the slot",
+      "pr": 365
     },
     {
       "id": "REL-03",
