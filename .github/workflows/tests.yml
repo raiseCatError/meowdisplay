@@ -591,10 +591,19 @@ jobs:
           SETTLE_SECONDS: 900
         run: |
           set -euo pipefail
+          now=$(date +%s)
+          # A missing, malformed or future boot time fails here instead of skipping the wait or
+          # sleeping out the job; the loop is also bounded by its own clock.
+          if [[ ! "${DUO_BOOTED_AT:-}" =~ ^[0-9]+$ ]] || (( DUO_BOOTED_AT > now || now - DUO_BOOTED_AT > 3600 )); then
+            echo "::error::bad boot time '${DUO_BOOTED_AT:-}' (now $now)"
+            exit 1
+          fi
+          started=$now
           while :; do
-            age=$(( $(date +%s) - DUO_BOOTED_AT ))
+            now=$(date +%s)
+            age=$(( now - DUO_BOOTED_AT ))
             echo "booted ${age}s ago, load $(sysctl -n vm.loadavg)"
-            (( age >= SETTLE_SECONDS )) && break
+            if (( age >= SETTLE_SECONDS || now - started >= SETTLE_SECONDS )); then break; fi
             sleep 30
           done
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
@@ -609,7 +618,8 @@ jobs:
           EXPECT_TESTS: ${{ steps.select.outputs.expect_tests }}
           XCTESTRUN: ${{ steps.products.outputs.xctestrun }}
         run: |
-          set -uo pipefail
+          # The step works out its own status: no -e, so a failed run still reaches the checks below.
+          set +e -uo pipefail
           log="$RUNNER_TEMP/ui-tests.log"
           # shellcheck disable=SC2086 # ARGS is one -only-testing/-skip-testing argument per word
           xcodebuild test-without-building \

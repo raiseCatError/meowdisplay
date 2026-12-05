@@ -496,7 +496,8 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             sleep(1)   // let the layout and the announced panel settle
             // The controls hide themselves after a few idle seconds; a touch brings them back.
-            wakeUntilSettingsReachable(app)
+            XCTAssertEqual(wakeUntilSettingsReachable(app), .completed,
+                           "Settings is reachable after a touch in \(orientation.rawValue)")
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: orientation \(orientation.rawValue) window \(window)")
@@ -684,7 +685,8 @@ final class AdaptiveLayoutTests: XCTestCase {
         for orientation in orientations {
             XCUIDevice.shared.orientation = orientation
             sleep(1)
-            wakeUntilSettingsReachable(app)
+            XCTAssertEqual(wakeUntilSettingsReachable(app), .completed,
+                           "Settings is reachable after a touch after requesting \(orientation.rawValue)")
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: requested \(orientation.rawValue), window \(window)")
