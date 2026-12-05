@@ -1,4 +1,5 @@
 import XCTest
+// CI measurement probe (not for merge).
 
 /// Covers `AVSyncPreference` (`Shared/StreamReceiver.swift`) — the Receiver
 /// Swift6-Hello-Final lock-protected sole authority for the receiver-local
