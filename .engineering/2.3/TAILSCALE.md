@@ -1,6 +1,6 @@
 # Integrated Tailscale: research notes (TS-01)
 
-Status: research in progress. No code or dependency has been added. Sources were read on 2026-12-05
+Status: research and code reading done; design not started. No code or dependency has been added. Sources were read on 2026-12-05
 through the GitHub API.
 
 ## Upstream state (verified 2026-12-05)
@@ -49,8 +49,31 @@ through the GitHub API.
   with a Mac on system Tailscale, or the reverse) work at the IP level if both nodes are in one tailnet
   and its ACLs allow these ports. The embedded node advertises its own 100.x/fd7a: addresses through
   the existing `remoteEndpoints` message, which needs no protocol change.
-- Not decided. The next step is to read Shared/ transport code (QUICTransportProtocol,
-  TransportProtocolSelection, Mac TailscaleDiscovery, the iOS Remote Access paths) before any design.
+- Read 2026-12-05 (origin/dev): the code already has the bridge pattern an embedded node needs.
+  `Mac/USBTLSBridge.swift` turns a usbmux tunnel into a one-shot loopback TCP listener. MacSender
+  dials it with the same `TLSConfigurator` path as LAN and Remote, so the splice carries ciphertext
+  only and adds no trust boundary. A tsnet fd (from `tailscale_dial` or `tailscale_accept`) fits
+  the same shape: an fd-to-NWConnection byte splice in place of the usbmux NWConnection.
+- Outbound dials (Mac to receiver 9001, receiver knock to Mac 9003) can skip a custom relay. Use
+  `NWParameters` with `ProxyConfiguration(socksv5Proxy:)` and the credentials from
+  `tailscale_loopback`, so TLS runs in Network.framework through the tsnet SOCKS5 proxy. That
+  needs macOS 14 and iOS 17; check the deployment targets (the Mac receiver targets macOS 12,
+  #241). Fall back to the fd splice below that.
+- Inbound (receiver listening on 9001, Mac on 9003) needs `tailscale_listen` plus a splice into the
+  existing NWListener. The listener then sees 127.0.0.1 as the source. Two consequences:
+  1. The Mac's knock handler dials back in this order (`handleRemoteConnectRequest`): Bonjour,
+     the saved Remote hint, then the **observed source host**. With a relay, the source is
+     127.0.0.1. Embedded mode must pass the real peer (`tailscale_getremoteaddr`) as the
+     observed host and dial it through the node (a new `ConnectionTarget` route), never through
+     the system stack. It must never treat 127.0.0.1 as the peer.
+  2. Per-address limits (for example the Android receiver's `maxPendingPerHost`, audit F-3) would
+     count every tailnet peer as one address. Give the relay its own bound, or key the limits by
+     the tsnet remote address.
+- No protocol change is needed. The embedded node advertises its 100.x/fd7a: addresses through
+  `remoteEndpoints`, and pins and input consent stay in force end to end.
+- Next step: a design note (ADR) with the module boundary (`TailnetNode` protocol, a fake for
+  host tests, the libtailscale adapter behind a build flag that is off by default), then a host
+  test of the splice with a socketpair standing in for the tsnet fd. Still no binary dependency.
 
 ## Constraints carried from the brief
 
