@@ -83,14 +83,15 @@
       "id": "PERF-01",
       "priority": "P1",
       "title": "Performance baseline with the Performance Lab (#123)",
-      "status": "pending"
+      "status": "blocked_on_hardware",
+      "evidence": "PERFORMANCE.md: host-side lead recorded (calculator O(n^2) on assigned variables, not changed); streaming metrics need the owner's hardware (#123 protocol v0)"
     },
     {
       "id": "TS-01",
       "priority": "P2",
       "title": "Research the integrated Tailscale options (tsnet, libtailscale, TailscaleKit) on Apple platforms",
-      "status": "in_progress",
-      "evidence": "TAILSCALE.md"
+      "status": "design_proposed",
+      "evidence": "TAILSCALE.md, ADR-001-integrated-tailscale.md; build awaits owner decisions listed in the ADR"
     },
     {
       "id": "AND-01",
@@ -107,6 +108,23 @@
       "branch": "ci/23-android-20-fixture-guard",
       "evidence": "4b727695 (pushed, no PR yet); skip path dry-run locally",
       "acceptance": "When fixtures/ differs from v2.0.0, the android job runs the released receiver's :core:test against the new vectors; identical fixtures skip with a note; no tag written; release workflow checker passes"
+    },
+    {
+      "id": "REL-02",
+      "priority": "P1",
+      "title": "#258: deterministic host test for capture start/stop/rebuild sequences",
+      "status": "implemented",
+      "branch": "fix/23-capture-recovery-test",
+      "acceptance": "Seeded sequences leave no running stream without an owner, never commit after stop, and the next capture can go live; a real ownership mutation fails the test",
+      "evidence": "2cb615f0; local run 0.09 s; mutation stop()->nil fails at seed 1 step 104"
+    },
+    {
+      "id": "REL-03",
+      "priority": "P1",
+      "title": "#281: audit Duo rotation and Extend resolution",
+      "status": "verified",
+      "acceptance": "Code state established",
+      "evidence": "RELIABILITY.md: no code change needed; physical check remains (PR #320 acceptance)"
     }
   ]
 }

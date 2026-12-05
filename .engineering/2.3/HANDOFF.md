@@ -16,8 +16,9 @@ Last updated: 2026-12-05, session 1 (about 12:00Z).
 
 | Branch | Head | PR | What |
 | --- | --- | --- | --- |
-| `ci/23-validation-redesign` | f23dd81e | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
-| `test/23-fast-reconnect-tests` | 9a99ae03 | none yet | CI-05: three slow macOS unit tests made fast, each checked by a mutation |
+| `ci/23-validation-redesign` | f23dd81e pushed, 6403a449 local (R-003 A1/A2) | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
+| `test/23-fast-reconnect-tests` | 5ddcaa0f | none yet | CI-05: three slow macOS unit tests made fast, each checked by a mutation; R-003 B1/B2 fixed |
+| `fix/23-capture-recovery-test` | 2cb615f0 | none yet | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
 | `ci/23-android-20-fixture-guard` | 4b727695 | none yet | AND-02: the released 2.0 core tests against changed fixtures |
 | `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded: cherry-picked into #363 (514b170b) |
 | `mission/2.3` | this | none | records (worktree `.../23-mission`) |
