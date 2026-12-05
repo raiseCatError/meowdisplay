@@ -97,3 +97,19 @@ Follow-up in 1084d2d8 (run 5): one logged wake helper (up to three touches, a wo
 extra touch) for openSettings, the fold check and the orientation loop; 600 s allowance for the
 three chrome-frame tests. PR #364 (CI-05) ran on dev's serial workflow: `mac` 12.9 min, all checks
 green.
+
+## Run 5: 47524073179 (1084d2d8: one wake helper, 600 s for chrome tests)
+
+Created 13:16Z. `mac` passed at 13:27:36 (**11.5 min**; mac-tests 10.3, apple-builds 11.2: the
+runners were slow again). Shards: boot 2.7, wait 2.1, download 1.0/0.05, tests 24.3 and 22.1 min.
+
+- Chrome-frame tests all passed under the 600 s allowance. No wake helper retry was logged.
+- Failures (3):
+  - `testDemoStreamControlsStayInsideTheWindowInBothOrientations`: "Settings in 3", one more
+    single-touch wake right after a rotation (a site the helper does not cover yet).
+  - `testStagePeekAllAppsFromTheGridsLastIconCoversThePeekAndGoesBack` and
+    `testExploreDemoSettingsAndExitLandscape`: "Timed out while evaluating UI query", then the
+    5-minute allowance.
+- Five of five Duo runs on this branch failed (baseline: 20 of 57 completed Duo jobs). Every Duo run
+  today is on this branch, so draft PR #366 runs dev's unchanged workflow and suite as a same-day
+  control.
