@@ -17,7 +17,9 @@
       "branch": "ci/23-validation-redesign",
       "base": "origin/dev 83d3b467",
       "acceptance": "The `mac` required check keeps its name and still fails when the Mac tests, the Mac receiver build or the iOS build fail. ios-duo no longer compiles. The promotion gate and release-publish verify still require every job. Measured on comparable runs: PR critical path without Duo below 12 min, with Duo below 35 min.",
-      "depends": ["CI-01"]
+      "depends": [
+        "CI-01"
+      ]
     },
     {
       "id": "CI-03",
@@ -26,35 +28,56 @@
       "status": "in_progress",
       "branch": "ci/23-validation-redesign",
       "acceptance": "Each behavior it protected has host-native coverage or a documented reason. CI_CLASSES, FULL_SUITE, the test plan and tests.yml agree. The tour stays runnable on demand.",
-      "depends": ["CI-01"]
+      "depends": [
+        "CI-01"
+      ]
     },
     {
       "id": "CI-04",
       "priority": "P0",
       "title": "Fix the fold-test enumeration flake (fading controls, #358)",
-      "status": "pending",
-      "acceptance": "The fold tests read every control frame from one snapshot or keep the controls awake while reading. No retries."
+      "status": "in_progress",
+      "acceptance": "The fold tests read every control frame from one snapshot or keep the controls awake while reading. No retries.",
+      "branch": "ci/23-validation-redesign (cherry-picked from ci/23-duo-fold-snapshot c368b3d4)"
     },
     {
       "id": "CI-05",
       "priority": "P0",
       "title": "Shorten the slowest macOS unit tests (real-time waits)",
-      "status": "pending",
-      "acceptance": "Injected clocks or shorter bounded timing for the top tests, with the same assertions; test time measured before and after"
+      "status": "in_progress",
+      "acceptance": "Injected clocks or shorter bounded timing for the top tests, with the same assertions; test time measured before and after",
+      "branch": "test/23-fast-reconnect-tests",
+      "evidence": "39d33d55: two reconnect tests 25.6 s and 23.6 s on CI become 3.2 s and 1.2 s locally (reconnectDelayScale 0.05); mutation check kills the recovery call and the test fails"
     },
     {
       "id": "CI-06",
       "priority": "P0",
       "title": "Independent review of the CI redesign",
-      "status": "pending",
-      "acceptance": "Codex review of the CI branch. Findings fixed or rejected with reasons in REVIEWS.md."
+      "status": "verified",
+      "acceptance": "Codex review of the CI branch. Findings fixed or rejected with reasons in REVIEWS.md.",
+      "evidence": "REVIEWS.md R-001: 2 fixed (5c651c97), 1 rejected with reason"
     },
     {
       "id": "REL-01",
       "priority": "P1",
       "title": "Reconcile the open correctness issues against current code",
-      "status": "pending",
-      "issues": [281, 358, 345, 219, 236, 255, 291, 263, 92, 142, 128, 137, 258]
+      "status": "verified",
+      "issues": [
+        281,
+        358,
+        345,
+        219,
+        236,
+        255,
+        291,
+        263,
+        92,
+        142,
+        128,
+        137,
+        258
+      ],
+      "evidence": "RELIABILITY.md"
     },
     {
       "id": "PERF-01",
@@ -66,13 +89,24 @@
       "id": "TS-01",
       "priority": "P2",
       "title": "Research the integrated Tailscale options (tsnet, libtailscale, TailscaleKit) on Apple platforms",
-      "status": "pending"
+      "status": "in_progress",
+      "evidence": "TAILSCALE.md"
     },
     {
       "id": "AND-01",
       "priority": "P1",
       "title": "Android 2.0 compatibility evidence (release tag, fixtures)",
-      "status": "pending"
+      "status": "verified",
+      "evidence": "COMPATIBILITY.md; released v2.0.0 core tests against current fixtures: 996/997 pass locally, the one failure binds 127.0.0.2 which macOS lacks by default (host limit)"
+    },
+    {
+      "id": "AND-02",
+      "priority": "P1",
+      "title": "CI guard: released Android 2.0 core tests against changed fixtures",
+      "status": "in_progress",
+      "branch": "ci/23-android-20-fixture-guard",
+      "evidence": "4b727695 (pushed, no PR yet); skip path dry-run locally",
+      "acceptance": "When fixtures/ differs from v2.0.0, the android job runs the released receiver's :core:test against the new vectors; identical fixtures skip with a note; no tag written; release workflow checker passes"
     }
   ]
 }

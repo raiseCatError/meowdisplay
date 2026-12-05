@@ -39,3 +39,24 @@ OpenSidecarMacTests already cover what it checks: exact decimals, precedence and
 button and that its state survives closing. Structure covers the second: `LocalCalculatorModel` is
 owned by `ReceiverControlStore`, and `isOpen` is separate from the keypad. The tour stays in the
 repository as an on-demand screenshot tour (`-only-testing`).
+
+## D-004 (2026-12-05): build the receiver for devices again, last in `apple-builds` (review R-001 #1)
+
+D-002 moved the PR's iOS compile check to a Simulator build. Codex pointed out that code behind
+`#if !targetEnvironment(simulator)` then compiles only in the release candidate, after merge. The
+device build now runs after the Simulator products are uploaded and after the macOS receiver build.
+It lengthens `apple-builds` (to be measured), but Duo does not wait for it.
+
+- Rejected: a device build scoped to PRs that touch MetalVideoRenderer.swift. It saves time only
+  when Duo is skipped, and a wrong scope would hide a break.
+
+## D-005 (2026-12-05): the promotion gate ties Duo's pass to the products it tested (review R-001 #2)
+
+Each job reports the attempt number of the products. The gate requires the two numbers to match.
+This was chosen over the suggested artifact IDs because the artifact name already carries the
+attempt.
+
+## D-006 (2026-12-05): the fold-snapshot fix ships with the CI redesign (PR #363)
+
+Both changes fix #358. Measuring them together on one PR saves a full macOS run each time. The
+change touches only iOSUITests/AdaptiveLayoutTests.swift.
