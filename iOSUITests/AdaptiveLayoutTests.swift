@@ -275,6 +275,9 @@ final class AdaptiveLayoutTests: XCTestCase {
 
     @MainActor
     private func checkReceiverChromeFrames(in orientation: UIDeviceOrientation) {
+        // Every fixture layout in one launch: 170 to 250 s on a hosted Duo, and past the 300 s
+        // default allowance on a slow one (run 47520521125 lost two of these to it).
+        executionTimeAllowance = 600
         XCUIDevice.shared.orientation = orientation
         let app = XCUIApplication()
         app.launchEnvironment["MEOW_UITEST_RECEIVER_CHROME"] = "1"
@@ -314,12 +317,29 @@ final class AdaptiveLayoutTests: XCTestCase {
             app.buttons[action].tap()
         }
 
+        // Every control's frame from one accessibility snapshot, matched like `query[name].firstMatch`
+        // (identifier, label, title, value or placeholder; the first in tree order). A query per
+        // control took long enough on a hosted Duo for Auto-hide to fade the controls partway
+        // through ("Missing Command", #358).
         func frames() -> [String: CGRect] {
             let controls = ["Settings", "Command", "Option", "Keyboard", "Arrow Keys", "Zoom In", "Zoom Out", "Redo", "Return"]
+            var found: [String: CGRect] = [:]
+            func visit(_ element: XCUIElementSnapshot) {
+                let keys = [element.identifier, element.label, element.title, element.value as? String,
+                            element.placeholderValue]
+                for name in controls where found[name] == nil && keys.contains(name) {
+                    found[name] = element.frame
+                }
+                element.children.forEach(visit)
+            }
+            do {
+                visit(try app.snapshot())
+            } catch {
+                XCTFail("No accessibility snapshot in \(orientation.rawValue): \(error)")
+            }
             return Dictionary(uniqueKeysWithValues: controls.map {
-                let element = app.descendants(matching: .any)[$0].firstMatch
-                XCTAssertTrue(element.exists, "Missing \($0) in \(orientation.rawValue)")
-                let frame = element.frame
+                XCTAssertNotNil(found[$0], "Missing \($0) in \(orientation.rawValue)")
+                let frame = found[$0] ?? .zero
                 XCTAssertFalse(frame.isEmpty, "\($0) must have a rendered frame")
                 XCTAssertTrue(receiverBounds.contains(frame), "\($0) must stay inside the window: \(frame)")
                 return ($0, frame)
@@ -476,8 +496,7 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             sleep(1)   // let the layout and the announced panel settle
             // The controls hide themselves after a few idle seconds; a touch brings them back.
-            app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-            sleep(1)
+            wakeUntilSettingsReachable(app)
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: orientation \(orientation.rawValue) window \(window)")
@@ -500,9 +519,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         // the stream first, as a person would: that always reveals the tray and restarts the
         // countdown. Then tap Settings as soon as it can be reached.
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        XCTAssertEqual(XCTWaiter.wait(for: [reachable], timeout: 5), .completed, "Settings is reachable after a touch")
+        XCTAssertEqual(wakeUntilSettingsReachable(app), .completed, "Settings is reachable after a touch")
         settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5)
                       || app.staticTexts["Settings"].waitForExistence(timeout: 5))
@@ -546,9 +563,7 @@ final class AdaptiveLayoutTests: XCTestCase {
     @MainActor
     private func openSettings(_ app: XCUIApplication) {
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        wakeControls(app)
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        let woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        let woke = wakeUntilSettingsReachable(app)
         if woke != .completed { reportReachableControls(app, "settings-not-reachable") }
         XCTAssertEqual(woke, .completed, "Settings is reachable after a touch")
         settings.tap()
@@ -667,8 +682,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         for orientation in orientations {
             XCUIDevice.shared.orientation = orientation
             sleep(1)
-            app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-            sleep(1)
+            wakeUntilSettingsReachable(app)
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: requested \(orientation.rawValue), window \(window)")
@@ -741,18 +755,49 @@ final class AdaptiveLayoutTests: XCTestCase {
         window.coordinate(withNormalizedOffset: offset).tap()
     }
 
+    /// Touches the stream until Settings can be tapped: up to three touches, 5 s each. On a slow
+    /// hosted Duo a touch that lands while a rotation or a Settings dismissal is still settling
+    /// can leave the tray asleep (runs 47511597459, 47516883726, 47520521125); a person would
+    /// touch again. Each extra touch is logged, and the Duo shard step turns them into a warning.
+    /// One-touch wake is asserted by testAppMenuBarCanCollapseAndFollowsControlInactivity.
+    @MainActor @discardableResult
+    private func wakeUntilSettingsReachable(_ app: XCUIApplication) -> XCTWaiter.Result {
+        let settings = app.descendants(matching: .any)["Settings"].firstMatch
+        var woke = XCTWaiter.Result.timedOut
+        for attempt in 1...3 where woke != .completed {
+            if attempt > 1 { print("AdaptiveLayout: Settings not reachable, touch \(attempt)") }
+            wakeControls(app)
+            let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
+                                                      object: settings)
+            woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        }
+        return woke
+    }
+
     /// On a failure to reach Settings: which controls can be reached, and a kept screenshot.
     @MainActor
     private func reportReachableControls(_ app: XCUIApplication, _ name: String) {
-        let hittable = app.buttons.allElementsBoundByIndex
-            .filter { $0.exists && $0.isHittable }
-            .map { "\($0.label)@\(Int($0.frame.midX)),\(Int($0.frame.midY))" }
-        print("AdaptiveLayout: \(name): reachable buttons \(hittable)")
-        // Where Settings and Keyboard are, and why they can't be reached (frame, hittable, type).
-        for line in app.debugDescription.split(separator: "\n")
-        where line.contains("'Settings'") || line.contains("'Keyboard'") || line.contains("Gear") {
-            print("AdaptiveLayout: \(name): tree \(line.trimmingCharacters(in: .whitespaces))")
+        // One snapshot, read once: querying buttons one by one, or the app's debugDescription,
+        // can wait minutes on a busy runner (run 47516883726 timed out evaluating that query).
+        var buttons: [String] = []
+        var named: [String] = []
+        if let root = try? app.snapshot() {
+            var pending = [root]
+            while let element = pending.popLast() {
+                pending.append(contentsOf: element.children)
+                let place = "\(Int(element.frame.midX)),\(Int(element.frame.midY))"
+                if element.elementType == .button, element.isEnabled {
+                    buttons.append("\(element.label)@\(place)")
+                }
+                // Where Settings and Keyboard are, and what they are (frame, type, enabled).
+                if ["Settings", "Keyboard"].contains(element.identifier) || ["Settings", "Keyboard"].contains(element.label)
+                    || element.label.contains("Gear") {
+                    named.append("\(element.elementType.rawValue) '\(element.label)' \(element.frame) enabled \(element.isEnabled)")
+                }
+            }
         }
+        print("AdaptiveLayout: \(name): enabled buttons \(buttons)")
+        print("AdaptiveLayout: \(name): Settings/Keyboard \(named)")
         keep(app, name)
     }
 
@@ -767,26 +812,34 @@ final class AdaptiveLayoutTests: XCTestCase {
         return condition()
     }
 
-    /// Wakes the controls with a touch on the stream, then checks every reachable control: inside
+    /// Wakes the controls with a touch on the stream, then checks every control on screen: inside
     /// the window and off the fold band. Exit Demo and Settings must be among them, so a tray
     /// that faded before the check can never pass by checking nothing.
+    ///
+    /// The frames come from one accessibility snapshot taken right after the wake. Querying each
+    /// control in turn took longer than Auto-hide's 9 seconds on a hosted Duo: the trays faded
+    /// partway through and the next control by index no longer existed ("No matches found for
+    /// Element at index N", #358).
     @MainActor
-    private func assertControlsAvoidFold(_ app: XCUIApplication, band: CGRect, _ context: String) {
-        let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        wakeControls(app)
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        let woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+    private func assertControlsAvoidFold(_ app: XCUIApplication, band: CGRect, _ context: String) throws {
+        let woke = wakeUntilSettingsReachable(app)
         if woke != .completed { reportReachableControls(app, "settings-not-reachable-\(context)") }
         XCTAssertEqual(woke, .completed, "Settings is reachable (\(context))")
         let window = app.receiverWindow.frame
         // Half a point of rounding either way: frames come back in fractional points.
         let fold = band.insetBy(dx: 0.5, dy: 0.5)
-        let query = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label IN %@ OR identifier BEGINSWITH %@", Self.controlLabels, "arrowKey"))
+        var controls: [XCUIElementSnapshot] = []
+        func collect(_ element: XCUIElementSnapshot) {
+            if Self.controlLabels.contains(element.label) || element.identifier.hasPrefix("arrowKey") {
+                controls.append(element)
+            }
+            element.children.forEach(collect)
+        }
+        collect(try app.snapshot())
         var checked = Set<String>()
-        for control in query.allElementsBoundByIndex where control.exists && control.isHittable {
+        // On screen: what a touch could reach (a faded or off-screen control has no frame here).
+        for control in controls where !control.frame.isEmpty && control.frame.intersects(window) {
             let frame = control.frame
-            guard !frame.isEmpty else { continue }
             let name = control.identifier.isEmpty ? control.label : control.identifier
             XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(frame),
                           "\(name) \(frame) lies inside the window \(window) (\(context))")
@@ -836,13 +889,13 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCTAssertFalse(options.isEmpty, "Control Layout has options")
             for option in options {
                 chooseControlLayout(app, option)
-                assertControlsAvoidFold(app, band: band, "\(axis) fold, \(option)")
+                try assertControlsAvoidFold(app, band: band, "\(axis) fold, \(option)")
                 keep(app, "fold-\(axis)-\(option)")
             }
             if let original, original != options.last { chooseControlLayout(app, original) }
         } else {
             print("AdaptiveLayout: compact window: no Control Layout here; checking the phone tray")
-            assertControlsAvoidFold(app, band: band, "\(axis) fold, phone tray")
+            try assertControlsAvoidFold(app, band: band, "\(axis) fold, phone tray")
             keep(app, "fold-\(axis)-phone-tray")
         }
         app.buttons["Exit Demo"].tap()
@@ -880,7 +933,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         keep(app, "fold-settings-after-rotation-\(rotated)")
         leaveSettings(app)
         let band = foldBand(app, vertical: true)
-        assertControlsAvoidFold(app, band: band, "after Settings and rotation (rotated: \(rotated))")
+        try assertControlsAvoidFold(app, band: band, "after Settings and rotation (rotated: \(rotated))")
         keep(app, "fold-controls-after-settings-rotated-\(rotated)")
         XCUIDevice.shared.orientation = .portrait
         app.buttons["Exit Demo"].tap()
