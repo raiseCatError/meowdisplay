@@ -1,7 +1,7 @@
 import XCTest
 
 /// App Review path: launch, Try the Demo, every release Settings category,
-/// Control off and on, then Exit Demo back to the home screen.
+/// Control off and on, then Exit Demo back to the home screen (the whole path).
 final class DemoModeSmokeTests: XCTestCase {
     private let categories = ["General", "Display", "Input", "Gestures", "Controls", "Audio",
                               "Connections", "Paired Macs", "Remote Access", "Permissions",

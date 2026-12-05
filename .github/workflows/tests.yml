@@ -1,6 +1,6 @@
 name: Tests
 
-# Nothing checked pull requests before this, so a branch that did not compile
+# Nothing checked pull requests before this workflow, so a branch that did not compile
 # (or a test target that could not build) only surfaced on someone's laptop.
 # Required checks (.github/rulesets): `mac`, `conventional` (pr-title.yml)
 # and `release-tooling`; `android` once the Android app is on the branch.
