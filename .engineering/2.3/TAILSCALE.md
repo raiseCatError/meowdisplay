@@ -39,6 +39,16 @@ through the GitHub API.
   SOCKS5 CONNECT carries TCP only, so the integrated path would probably be TLS over TCP first, with
   QUIC over tsnet UDP as a later step. TLS pinning and input consent stay end to end, so the relay
   sees only ciphertext.
+- Connection direction today (docs/architecture/PROTOCOL.md §6.17 and the knock section): the
+  receiver opens a pinned mutual-TLS knock to the Mac on port 9003, and the Mac dials back to the
+  receiver's listener on 9001 (media, TCP or QUIC). Tailscale addresses are exchanged as routing
+  hints (`remoteEndpoints`) on an admitted session and bound to the peer's pin. They never grant trust.
+  The Mac reads the system Tailscale through `tailscale status --json` (Mac/TailscaleDiscovery.swift).
+- So an embedded node needs **both** directions on each side. The receiver listens on 9001 and dials
+  9003 over tsnet. The Mac listens on 9003 and dials 9001 over tsnet. Mixed setups (embedded receiver
+  with a Mac on system Tailscale, or the reverse) work at the IP level if both nodes are in one tailnet
+  and its ACLs allow these ports. The embedded node advertises its own 100.x/fd7a: addresses through
+  the existing `remoteEndpoints` message, which needs no protocol change.
 - Not decided. The next step is to read Shared/ transport code (QUICTransportProtocol,
   TransportProtocolSelection, Mac TailscaleDiscovery, the iOS Remote Access paths) before any design.
 
