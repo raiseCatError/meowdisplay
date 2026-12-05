@@ -230,15 +230,18 @@ final class CalculatorSmartAnswersTests: XCTestCase {
         XCTAssertEqual(after.results, CalculatorSheet.evaluate(lines: lines, angle: .degrees, smart: german))
     }
 
+    // 513 lines: past the 256 where the stride grows with the sheet (`checkpointStride(for:)`), so
+    // a state per line would be 513 and the bound of 17 still means a stride's worth per state.
     func testAssignmentHeavySheetsKeepFewStates() {
-        let lines = (0..<2_500).map { "v\($0) = \($0)" } + ["v10 + v2499"]
+        let lines = (0..<512).map { "v\($0) = \($0)" } + ["v10 + v511"]
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: lines.count), 32)
         let before = CalculatorSheet.evaluate(lines: lines, angle: .degrees, smart: context, reusing: nil)
         XCTAssertLessThanOrEqual(before.checkpoints.count, 17, "saved states stay few, not one per line")
         var edited = lines
-        edited[2_000] = "v2000 = 7"
+        edited[400] = "v400 = 7"
         let after = CalculatorSheet.evaluate(lines: edited, angle: .degrees, smart: context, reusing: before)
         XCTAssertEqual(after.results, CalculatorSheet.evaluate(lines: edited, angle: .degrees, smart: context))
-        XCTAssertEqual(after.results.last?.value, 2_509)
+        XCTAssertEqual(after.results.last?.value, 521)
     }
     // Codex round 8.
     func testLocaleNumbersAndTheRailsLeadingComma() {
@@ -284,18 +287,21 @@ final class CalculatorSmartAnswersTests: XCTestCase {
         XCTAssertEqual(CalculatorSheet.normalizingNumbers("1,5", locale: context.locale), "1,5", "en_GB is left alone")
     }
 
+    // 511 lines have a stride of 31 and 512 have 32: one appended line changes the stride.
     func testCheckpointsSurviveAStrideChange() {
-        let lines = (0..<2_495).map { "v\($0) = \($0)" }
+        let lines = (0..<511).map { "v\($0) = \($0)" }
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: lines.count), 31)
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: lines.count + 1), 32)
         let before = CalculatorSheet.evaluate(lines: lines, angle: .degrees, smart: context, reusing: nil)
-        let grown = lines + ["v2494 + 1"]
+        let grown = lines + ["v510 + 1"]
         let appended = CalculatorSheet.evaluate(lines: grown, angle: .degrees, smart: context, reusing: before)
         XCTAssertGreaterThan(appended.checkpoints.count, 8, "earlier states are kept when the stride changes")
         XCTAssertLessThanOrEqual(appended.checkpoints.count, 17)
         var edited = grown
-        edited[2_495] = "v2494 + 2"
+        edited[511] = "v510 + 2"
         let after = CalculatorSheet.evaluate(lines: edited, angle: .degrees, smart: context, reusing: appended)
         XCTAssertEqual(after.results, CalculatorSheet.evaluate(lines: edited, angle: .degrees, smart: context))
-        XCTAssertEqual(after.results.last?.value, 2_496)
+        XCTAssertEqual(after.results.last?.value, 512)
         // Insertions, deletions and truncation match a full evaluation too.
         for change in [Array(edited.prefix(100)), Array(edited.prefix(50) + ["x = 3"] + edited.dropFirst(50)),
                        Array(edited.prefix(10) + edited.dropFirst(11))] {
