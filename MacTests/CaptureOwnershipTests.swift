@@ -218,3 +218,163 @@ private extension Result {
         return nil
     }
 }
+
+/// #258: repeated capture starts, stops, rebuilds, newer starts and system
+/// stops, interleaved at every suspension point a start has, never leave a
+/// capture stream running that nothing owns, and never keep the next
+/// session's capture from going live. Each step does what `MacSender`
+/// does with the result of a `CaptureOwnership` call (`startCapture`,
+/// `prepareCaptureStart`, `haltCaptureLifecycle`, `releaseCaptureStream` and
+/// the stream delegate's stop): a stream it is handed back is stopped, and a
+/// start whose commit is refused stops its own stream.
+final class CaptureOwnershipSequenceTests: XCTestCase {
+    private final class TrackedStream {
+        enum State { case created, running, stopped }
+        var state = State.created
+        func startCapture() { state = .running }
+        func stopCapture() { if state == .running { state = .stopped } }
+    }
+
+    /// A start suspended between two of its steps.
+    private struct Start {
+        enum Step { case reserved, created, installed, started }
+        let ticket: CaptureStartTicket
+        var step = Step.reserved
+        var stream: TrackedStream?
+    }
+
+    /// SplitMix64: the same sequence for a seed on every run.
+    private struct Seeded: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    private struct Model {
+        var ownership = CaptureOwnership<TrackedStream>()
+        var starts: [Start] = []
+        var streams: [TrackedStream] = []
+        var commits = 0
+        var committedWhileStopped = false
+
+        mutating func beginStart() {
+            guard case .success(let reservation) = ownership.reserveStart() else { return }
+            reservation.superseded?.stopCapture()
+            starts.append(Start(ticket: reservation.ticket))
+        }
+
+        /// One step of start `index`; `fails` stands for SCK or the session refusing it.
+        mutating func advance(_ index: Int, fails: Bool) {
+            var start = starts[index]
+            switch start.step {
+            case .reserved:
+                if fails {
+                    _ = ownership.abandon(start.ticket)
+                    starts.remove(at: index)
+                    return
+                }
+                let stream = TrackedStream()
+                streams.append(stream)
+                start.stream = stream
+                start.step = .created
+            case .created:
+                guard let stream = start.stream, ownership.install(stream, for: start.ticket) else {
+                    starts.remove(at: index)   // never started: nothing to stop
+                    return
+                }
+                start.step = .installed
+            case .installed:
+                if fails {
+                    _ = ownership.abandon(start.ticket)   // startCapture threw: never ran
+                    starts.remove(at: index)
+                    return
+                }
+                start.stream?.startCapture()
+                start.step = .started
+            case .started:
+                let stream = start.stream
+                if !fails, ownership.isCurrent(start.ticket), ownership.stream === stream,
+                   ownership.commit(start.ticket) {
+                    commits += 1
+                    if ownership.stopped { committedWhileStopped = true }
+                } else {
+                    _ = ownership.abandon(start.ticket)
+                    stream?.stopCapture()
+                }
+                starts.remove(at: index)
+                return
+            }
+            starts[index] = start
+        }
+
+        mutating func stop() { ownership.stop()?.stopCapture() }
+        mutating func rebuild() { ownership.releaseStream()?.stopCapture() }
+
+        /// ScreenCaptureKit stopped the live stream on its own (display gone, sleep).
+        mutating func systemStop() {
+            guard let live = ownership.liveStream else { return }
+            live.state = .stopped
+            ownership.release(live)
+        }
+
+        /// Streams running that neither the owner nor a start still in progress holds.
+        var orphans: Int {
+            let held = starts.compactMap(\.stream) + [ownership.stream].compactMap { $0 }
+            return streams.filter { stream in
+                stream.state == .running && !held.contains { $0 === stream }
+            }.count
+        }
+
+        var running: Int { streams.filter { $0.state == .running }.count }
+
+        /// A stopped stream never runs again (its start is past `startCapture`).
+        mutating func forgetStopped() { streams.removeAll { $0.state == .stopped } }
+    }
+
+    func testRepeatedTransitionsNeverLeaveACaptureStreamRunning() {
+        var totalCommits = 0
+        for seed in UInt64(1)...100 {
+            var random = Seeded(state: seed)
+            var model = Model()
+            for step in 0..<300 {
+                switch Int.random(in: 0..<100, using: &random) {
+                case 0..<12: model.beginStart()
+                case 12..<82 where !model.starts.isEmpty:
+                    // Half the time the newest start, the one that may still commit.
+                    let index = Bool.random(using: &random) ? model.starts.count - 1
+                        : Int.random(in: 0..<model.starts.count, using: &random)
+                    model.advance(index, fails: Int.random(in: 0..<10, using: &random) == 0)
+                case 82..<86: model.stop()
+                case 86..<92: model.ownership.resume()
+                case 92..<97: model.rebuild()
+                case 97..<100: model.systemStop()
+                default: break
+                }
+                model.forgetStopped()
+                guard model.orphans == 0, model.running <= model.starts.count + 1 else {
+                    return XCTFail("seed \(seed) step \(step): \(model.orphans) running streams nobody holds, "
+                                   + "\(model.running) running for \(model.starts.count) starts")
+                }
+            }
+            // The session ends: stop, then let every suspended start finish.
+            model.stop()
+            while !model.starts.isEmpty { model.advance(0, fails: false) }
+            XCTAssertEqual(model.running, 0, "seed \(seed): a capture stream outlived the session")
+            XCTAssertNil(model.ownership.stream, "seed \(seed)")
+            XCTAssertFalse(model.committedWhileStopped, "seed \(seed): a start committed after stop()")
+            // Nothing is stranded: the next session's capture can start and go live.
+            model.ownership.resume()
+            model.beginStart()
+            while !model.starts.isEmpty { model.advance(0, fails: false) }
+            XCTAssertNotNil(model.ownership.liveStream, "seed \(seed): a new capture could not go live")
+            model.stop()
+            totalCommits += model.commits
+        }
+        XCTAssertGreaterThan(totalCommits, 300, "the sequences must reach the live state often")
+    }
+}
