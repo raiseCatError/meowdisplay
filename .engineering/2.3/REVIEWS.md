@@ -16,3 +16,19 @@ repositories). That suite passes here (164 tests after the fixes).
 Confirmed by the reviewer: the required check names are preserved. A CI-file change forces a full
 run against an old-layout anchor, and the new anchor reader requires worker evidence. `actions: read`
 is the only new permission, and no new secret is added.
+
+## R-002 (2026-12-05): Codex, Duo sharding `514b170b..30e0c08b`
+
+Brief and output: T7 `scratch/23-mission/reviews/duo-shards-{brief,codex}.md`. Static review plus
+29 targeted Python tests in its sandbox (the full suite needs temporary directories that its sandbox does not allow).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | `plan ... \| tee` hides a planner failure (no pipefail), so the shard skips every test step and passes | **Fixed** in 634536c3: no pipe. The verdict also requires a passed test step in every shard whose plan has tests |
+| 2 | High | The verdict compared the shard's job attempt, not the artifact it downloaded; a shard could test older products and pass | **Fixed** in 634536c3: the test step's name carries the downloaded attempt, and the verdict requires it to equal `apple-builds`' latest attempt |
+| 3 | High | A re-run of only `apple-builds` leaves an old `ios-duo` pass that the dev anchors credit | **Fixed** in 634536c3: `ios-duo` needs `apple-builds`, so it re-runs and fails against the new attempt |
+| 4 | Medium | Shard 1 checked only one passing test per class, so one method could drop silently (this was already true before the split) | **Fixed** in 634536c3: every method is named and must pass or skip |
+| - | Static | `-only-testing` has precedence over `-skip-testing` (Xcode 27.1 man page), so shard 1 might run everything | **Fixed**: per-method `-only-testing` for both shards |
+| - | Static | The snapshot match differs from the subscript (title, value, placeholder) | **Fixed**: matches those too. The tree order of duplicate matches is not guaranteed. Accepted: the controls have unique names |
+| - | Static | The verdict fails on one transient API error | **Fixed**: 4 tries with back-off |
+| - | Static | Depends on the default matrix leg names `duo-tests (N)` | Accepted: a rename fails closed, and the tests pin the names |

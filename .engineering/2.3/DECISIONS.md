@@ -60,3 +60,27 @@ attempt.
 
 Both changes fix #358. Measuring them together on one PR saves a full macOS run each time. The
 change touches only iOSUITests/AdaptiveLayoutTests.swift.
+
+## D-007 (2026-12-05): the Duo suite runs in two shards; `ios-duo` becomes their verdict
+
+Run 1 showed about 30 min of intrinsic test time on one hosted Duo, with no memory pressure left
+(2 MB swap). Shard 2 runs `duo_shards.SHARD_TWO`, the six slowest tests (about 960 s). Shard 1
+runs every other test method of the selected classes, read from iOSUITests/, so a new test
+lands in shard 1. Each shard names its methods one by one, and each must have passed or
+skipped. `ios-duo` is an ubuntu job with the shards' `if`. It needs `apple-builds` and
+`duo-tests`, and checks through the jobs API that each shard's test step passed on
+`apple-builds`' latest attempt: the step's name carries the attempt it downloaded. It keeps the
+outputs the promotion gate and the dev anchors read.
+
+- Cost: a full run uses 4 macOS jobs at once (mac-tests, apple-builds, two shards) of the
+  account's 5. Full runs are dev pushes (batched), promotions and PRs that touch UI tests or CI.
+- Rejected: parallel test workers on one runner (7 GB; the 2026-11-14 campaign found the Duo
+  memory-bound); class-level split (1,347 s against 500 s); `-only-testing:Class` plus
+  `-skip-testing:Class/method` (xcodebuild gives -only-testing precedence).
+
+## D-008 (2026-12-05): the device build is the iOS compile check; the Simulator build only feeds Duo
+
+`apple-builds` builds the receiver and its UI tests for devices (build-for-testing, as dev did
+before) on every iOS change. It builds them for the Simulator, first in the job, only when the
+Duo shards run. A PR without Duo pays for one iOS build, not two, and the required `mac` check
+stays near the 9-minute mark.
