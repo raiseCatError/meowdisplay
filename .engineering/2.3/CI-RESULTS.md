@@ -113,3 +113,25 @@ runners were slow again). Shards: boot 2.7, wait 2.1, download 1.0/0.05, tests 2
 - Five of five Duo runs on this branch failed (baseline: 20 of 57 completed Duo jobs). Every Duo run
   today is on this branch, so draft PR #366 runs dev's unchanged workflow and suite as a same-day
   control.
+
+## Run 6 (47529466464, 6e9f6b3f) and the same-time control (47529482028, dev's workflow)
+
+Both started 14:15Z on the same day's runners.
+
+| | Tests start after boot | Load at test start | Result |
+| --- | --- | --- | --- |
+| Control: dev's serial `ios-duo`, full suite (35 tests) | 18 min (it builds first: 18 min) | not logged | **passed**, 0 accessibility-query timeouts; tests 45 min, job 68 min |
+| Run 6 shard 1 (26 tests) | 4 min | 645 / 404 / 198 | failed: `testControlsSettingsFollowTheWindowSizeClasses` (query timeout, 5-min allowance), `testDemoStreamControlsStayInsideTheWindowInBothOrientations` |
+| Run 6 shard 2 (7 tests) | 3.5 min | 738 / 448 / 218 | failed: `testReceiverChromeFramesStayStableInLandscapeLeft` (query timeout) |
+
+- Busiest processes at test start (run 6): CoreSimulator runtime processes (43 %, 17 %, 14 % CPU and many
+  more), diagnosticd, lsd, fskitd. 830 to 856 processes. CPU is not saturated: the load is hundreds of
+  simulator processes that are still runnable after the boot.
+- Accessibility-query timeouts per shard: runs 3, 5 and 6: one in each shard; run 4: none (but two tests
+  lost to the time allowance and two to single wake touches). Control: none.
+- `mac` passed at 14:25:29 (**10.0 min** from the push).
+
+**Conclusion.** Moving the build off the Duo runner (CI-02) made the shards start their tests while the
+simulator is still settling, and that is what breaks the accessibility queries. The old flow got that time
+for free from its build. Run 7 (160a440f) tests this: the shards wait until the boot is 15 min old and log
+the load every 30 s. The wait can then be tuned from the curve, or replaced with useful work on the runner.

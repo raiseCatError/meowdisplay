@@ -16,10 +16,10 @@ Last updated: 2026-12-05, session 1 (about 12:00Z).
 
 | Branch | Head | PR | What |
 | --- | --- | --- | --- |
-| `ci/23-validation-redesign` | 6e9f6b3f (run 6) | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
+| `ci/23-validation-redesign` | 160a440f (run 7: 15-min settle) | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
 | `test/23-fast-reconnect-tests` | 5ddcaa0f | #364 (draft, into dev) | CI-05: three slow macOS unit tests made fast, each checked by a mutation; R-003 B1/B2 fixed |
 | `fix/23-capture-recovery-test` | 81e28cef | #365 (draft, green) |
-| `ci/23-duo-control` | 3b424d96 | #366 (draft control, never merge) | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
+| `ci/23-duo-control` | 3b424d96 | #366 (closed control) | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
 | `ci/23-android-20-fixture-guard` | 4b727695 | none yet | AND-02: the released 2.0 core tests against changed fixtures |
 | `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded: cherry-picked into #363 (514b170b) |
 | `mission/2.3` | this | none | records (worktree `.../23-mission`) |
@@ -40,8 +40,7 @@ test minutes, and ios-duo's verdict output.
    start. Control PR #366 runs dev's unchanged workflow with the full suite (47529482028), on the same
    runners at the same time. Compare: if dev's suite passes and the shards don't, test later after
    boot (a settle step) or find the busy process; if both fail, it is the runners.
-2. Close control PR #366 after its run (it is a measurement, never merged). Delete its branch only
-   with the owner's say-so? No: it is this mission's own isolated branch; closing the PR is enough.
+2. Control PR #366 is closed (measurement done; its branch `ci/23-duo-control` stays).
 3. CI-05 #364 and #258 #365 are green drafts. AND-02 (`ci/23-android-20-fixture-guard`) needs a draft
    PR once #363 is idle (it touches tests.yml, so it runs the full suite: 4 macOS jobs).
 4. A comparable non-Duo PR `mac` measurement on the new workflow (expect about 9 min, bounded by
