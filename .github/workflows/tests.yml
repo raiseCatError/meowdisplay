@@ -513,7 +513,7 @@ jobs:
       matrix:
         shard: [1, 2]
     # Boot 3, wait for the build 1-3, tests about 15 (one runner took 32 for the whole suite).
-    timeout-minutes: 45
+    timeout-minutes: 60
     # actions: read lists this run's jobs, to wait for apple-builds.
     permissions:
       contents: read
@@ -544,7 +544,9 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Boot the iPhone Duo simulator
         if: steps.select.outputs.empty == 'false'
-        run: scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
+        run: |
+          scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
+          echo "DUO_BOOTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       # Until apple-builds has uploaded the products, not until it has finished: its macOS
       # receiver build comes after the upload. Fails, never waits forever, when the upload
       # failed or was skipped, apple-builds ended without it, or nothing happened in time
@@ -578,6 +580,23 @@ jobs:
           # What keeps the load up (runs 3 to 5: load average 600 to 780 here, still rising).
           ps -Ao pcpu,pmem,state,comm -r | head -15 || true
           echo "processes: $(ps -A | wc -l), in uninterruptible wait: $(ps -Ao state | grep -c '^U' || true)"
+      # Runs 3 to 6 started the tests 6 to 8 min after the boot, at load 600 to 780 and rising, and
+      # 6 of 8 shards lost a test to accessibility queries that timed out with the app idle. Dev's
+      # serial job starts them 10 to 18 min after the boot (it builds first) and had none on the
+      # same runners (control run 47529482028, 35 tests). Wait until the boot is SETTLE_SECONDS
+      # old; the load samples show when the simulator actually settles, to tune this from.
+      - name: Let the simulator settle after its boot
+        if: steps.select.outputs.empty == 'false'
+        env:
+          SETTLE_SECONDS: 900
+        run: |
+          set -euo pipefail
+          while :; do
+            age=$(( $(date +%s) - DUO_BOOTED_AT ))
+            echo "booted ${age}s ago, load $(sysctl -n vm.loadavg)"
+            (( age >= SETTLE_SECONDS )) && break
+            sleep 30
+          done
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
       # at once (MEOW_NO_LIVE_MAC) instead of first waiting out their connection timeouts.
       # The name carries the apple-builds attempt whose products this runs: ios-duo reads it.
