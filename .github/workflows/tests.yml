@@ -483,82 +483,74 @@ jobs:
   # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
   # were made for. Not a required check on dev; promotion-gate requires its complete suite.
   #
-  # It compiles nothing: it boots the Duo at once and, while the simulator settles, waits for
-  # apple-builds to build the receiver and its UI tests for the simulator, then runs those
+  # The suite runs in two shards, each on its own runner and simulator (scripts/ci/duo_shards.py):
+  # the second runs the slowest tests, the first everything else, so a new test lands in the
+  # first. ios-duo below passes only when both shards did.
+  #
+  # A shard compiles nothing: it boots the Duo at once and, while the simulator settles, waits
+  # for apple-builds to build the receiver and its UI tests for the simulator, then runs those
   # products. The boot and the build still overlap, as #183 needs (tests that began minutes
   # after a fresh boot failed with "Timed out while evaluating UI query"), but the build no
   # longer competes with the simulator for this runner's 3 cores and 7 GB.
-  ios-duo:
+  duo-tests:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: xcode-27
-    # Boot 3, wait for the build 5-8, tests 20-30 (measured before this change: build 8-22 and
-    # tests 27-37 on this runner).
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    # Boot 3, wait for the build 1-3, tests about 15 (one runner took 32 for the whole suite).
+    timeout-minutes: 45
     # actions: read lists this run's jobs, to wait for apple-builds.
     permissions:
       contents: read
       actions: read
-    outputs:
-      # The classes it ran: promotion-gate requires the complete suite.
-      classes: ${{ steps.select.outputs.classes }}
-      # The apple-builds attempt whose products it tested (see apple-builds' products_attempt).
-      products_attempt: ${{ steps.build.outputs.attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      # Every class, except on a pull request into dev or a feature branch whose selection
-      # (ui_selection.py) names known classes: never narrower on the dev gate, on a pull
-      # request into or a push to main or release/*, on a manual run, or when the changes
-      # job failed.
-      - name: Choose the UI test classes
+      # The classes (every class, unless a pull request into dev or a feature branch narrows
+      # them) and this shard's part of them.
+      - name: Choose the UI tests
         id: select
         env:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
-        run: |
-          set -euo pipefail
-          all_classes="DemoModeSmokeTests AdaptiveLayoutTests"
-          classes=$all_classes
-          if [[ "$CHANGES" == success && "$EVENT" == pull_request && "$BASE" != main && "$BASE" != release/* \
-                && -n "$SELECTED" ]]; then
-            known=true
-            for c in $SELECTED; do [[ " $all_classes " == *" $c "* ]] || known=false; done
-            if [[ "$known" == true ]]; then classes=$SELECTED; fi
-          fi
-          only=()
-          for c in $classes; do only+=("-only-testing:OpenSidecariOSUITests/$c"); done
-          echo "classes=$classes" >> "$GITHUB_OUTPUT"
-          echo "only=${only[*]}" >> "$GITHUB_OUTPUT"
-          echo "Duo UI test classes: $classes" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Select Xcode (.xcode-version)
+        if: steps.select.outputs.empty == 'false'
         run: scripts/ci/select-xcode.sh
       - name: Create an iPhone Duo simulator
+        if: steps.select.outputs.empty == 'false'
         id: duo
         # An assignment, so the step fails when the script does (never an error text as the UDID).
         run: |
           udid=$(scripts/ci/duo-simulator.sh)
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Boot the iPhone Duo simulator
+        if: steps.select.outputs.empty == 'false'
         run: scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
       # Until apple-builds has uploaded the products, not until it has finished: its macOS
       # receiver build comes after the upload. Fails, never waits forever, when the upload
       # failed or was skipped, apple-builds ended without it, or nothing happened in time
       # (scripts/ci/wait_for_job.py).
       - name: Wait for the receiver build (apple-builds)
+        if: steps.select.outputs.empty == 'false'
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci/wait_for_job.py apple-builds "Upload the simulator products" "$GITHUB_OUTPUT"
       - name: Download the simulator products
+        if: steps.select.outputs.empty == 'false'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ios-sim-products-${{ steps.build.outputs.attempt }}
           path: ${{ runner.temp }}/ios-sim-artifact
       - name: Unpack the simulator products
+        if: steps.select.outputs.empty == 'false'
         id: products
         run: |
           set -euo pipefail
@@ -574,31 +566,80 @@ jobs:
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
       # at once (MEOW_NO_LIVE_MAC) instead of first waiting out their connection timeouts.
       - name: UI tests on iPhone Duo
+        if: steps.select.outputs.empty == 'false'
         env:
           TEST_RUNNER_MEOW_NO_LIVE_MAC: "1"
-          CLASSES: ${{ steps.select.outputs.classes }}
-          ONLY: ${{ steps.select.outputs.only }}
+          ARGS: ${{ steps.select.outputs.args }}
+          EXPECT_CLASSES: ${{ steps.select.outputs.expect_classes }}
+          EXPECT_TESTS: ${{ steps.select.outputs.expect_tests }}
           XCTESTRUN: ${{ steps.products.outputs.xctestrun }}
         run: |
           set -uo pipefail
           log="$RUNNER_TEMP/ui-tests.log"
-          # shellcheck disable=SC2086 # ONLY is one -only-testing argument per class
+          # shellcheck disable=SC2086 # ARGS is one -only-testing/-skip-testing argument per word
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
             -destination "id=${{ steps.duo.outputs.udid }}" \
-            $ONLY \
+            $ARGS \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 300 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
-          # A class that ran nothing (renamed, removed, filtered out) fails, never passes.
-          for class in $CLASSES; do
+          # A class or listed test that ran nothing (renamed, removed, filtered out) fails, never
+          # passes.
+          for class in $EXPECT_CLASSES; do
             if ! grep -q "Test Suite '$class' started" "$log" \
                 || ! grep -Eq "Test Case '-\[OpenSidecariOSUITests\.$class test[^]]*\]' passed" "$log"; then
               echo "::error::$class ran no passing test"
               status=1
             fi
           done
+          for test in $EXPECT_TESTS; do
+            if ! grep -Fq "Test Case '-[OpenSidecariOSUITests.${test%%/*} ${test#*/}]' passed" "$log"; then
+              echo "::error::$test did not pass"
+              status=1
+            fi
+          done
           exit "$status"
+
+  # The Duo verdict (the `ios-duo` name the promotion gate, release publication and the dev
+  # anchors read): both shards passed, each on the products of apple-builds' latest attempt.
+  # It runs and is skipped exactly when the shards are, so a skipped Duo never reads as a pass.
+  ios-duo:
+    needs: [changes, duo-tests]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: read lists this run's jobs.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      # The classes the shards ran: promotion-gate requires the complete suite.
+      classes: ${{ steps.select.outputs.classes }}
+      # The apple-builds attempt whose products they tested (see apple-builds' products_attempt).
+      products_attempt: ${{ steps.verify.outputs.products_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Both shards passed
+        env:
+          RESULT: ${{ needs.duo-tests.result }}
+        run: |
+          [[ "$RESULT" == success ]] || { echo "::error::duo-tests is $RESULT"; exit 1; }
+      - name: Choose the UI tests
+        id: select
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
+        run: python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"
+      - name: Every shard tested this run's products
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/duo_shards.py verify "$GITHUB_OUTPUT"
 
   # The integration gate's verdict, where people see it: a push to dev whose jobs failed
   # opens (or adds to) one issue, and the first push on which they all pass again closes it.
@@ -606,7 +647,7 @@ jobs:
   # every later push to dev runs it again until it passes. Runs that were cancelled for a
   # newer push say nothing either way.
   integration-report:
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -652,7 +693,7 @@ jobs:
   # name on that commit: a "not a promotion" pass there must never answer for main.
   promotion-gate:
     name: ${{ ((github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/'))) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && 'promotion-gate' || 'promotion-gate (not a promotion)' }}
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

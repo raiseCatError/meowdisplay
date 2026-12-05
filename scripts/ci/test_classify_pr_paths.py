@@ -253,12 +253,17 @@ class Workflows(Base):
         # Each job (or step) is skipped only on an explicit 'false', and runs if classification failed.
         uses = re.findall(r"if: \$\{\{ (.*?) \}\}", text)
         expected = {"release-tooling": ["release_tooling"], "press-kit": ["press_kit"], "android": ["android"],
-                    "mac-tests": ["mac"], "apple-builds": ["mac", "ios_build", "ios_ui"], "ios-duo": ["ios_ui"]}
+                    "mac-tests": ["mac"], "apple-builds": ["mac", "ios_build", "ios_ui"], "duo-tests": ["ios_ui"]}
         for job, keys in expected.items():
             with self.subTest(job=job):
                 block = re.search(rf"^  {job}:\n    needs: changes\n    if: \$\{{\{{ (.*?) \}}\}}$", text, re.M)
                 self.assertEqual(block.group(1), "!cancelled() && (needs.changes.result != 'success' || "
                                  + " || ".join(f"needs.changes.outputs.{key} != 'false'" for key in keys) + ")")
+        # The Duo verdict runs, and is skipped, exactly when its shards are: a skipped Duo never
+        # reads as a pass (dev_anchors counts ios_ui as proven when ios-duo passed).
+        verdict = re.search(r"^  ios-duo:\n    needs: \[changes, duo-tests\]\n    if: \$\{\{ (.*?) \}\}$", text, re.M)
+        self.assertEqual(verdict.group(1), "!cancelled() && (needs.changes.result != 'success' || "
+                         "needs.changes.outputs.ios_ui != 'false')")
         # The Simulator and device builds and their SDK gate run for the iOS build and for ios-duo,
         # which runs the Simulator products.
         steps = [u for u in uses if "ios_build" in u and "needs.changes.outputs.mac" not in u]

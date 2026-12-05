@@ -156,18 +156,23 @@ class Repository(unittest.TestCase):
         for path in FOLD_GEOMETRY:
             self.assertTrue((ROOT / path).is_file(), path)
 
-    def test_the_duo_job_runs_every_class_unless_a_pull_request_narrows_it(self):
-        job = self.text[self.text.index("\n  ios-duo:\n"):self.text.index("\n  integration-report:\n")]
-        fallback = re.search(r"^\s*all_classes=\"([\w ]+)\"$", job, re.M)
-        self.assertEqual(fallback.group(1).split(), list(CI_CLASSES))
-        self.assertIn('if [[ "$CHANGES" == success && "$EVENT" == pull_request && "$BASE" != main && "$BASE" != release/* \\\n'
-                      '                && -n "$SELECTED" ]]; then', job)
-        self.assertIn('[[ " $all_classes " == *" $c "* ]] || known=false', job)
-        # Each class must have started and passed a test; a class that ran nothing fails.
+    def test_the_duo_shards_run_their_plan_and_fail_on_a_test_that_ran_nothing(self):
+        job = self.text[self.text.index("\n  duo-tests:\n"):self.text.index("\n  ios-duo:\n")]
+        self.assertIn('python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"', job)
+        self.assertIn("shard: [1, 2]", job)
+        self.assertIn("fail-fast: false", job)
+        # Each class must have started and passed a test, each listed test must have passed.
         self.assertIn("grep -q \"Test Suite '$class' started\" \"$log\"", job)
+        self.assertIn("for test in $EXPECT_TESTS; do", job)
+        # A shard with nothing to run skips every step after the plan (and so passes).
+        steps = re.findall(r"^      - name: (.+)\n(        if: .+)?", job, re.M)
+        after = steps[[name for name, _ in steps].index("Choose the UI tests") + 1:]
+        self.assertTrue(after)
+        for name, condition in after:
+            self.assertEqual(condition, "        if: steps.select.outputs.empty == 'false'", name)
 
     def test_the_builds_job_compiles_the_ui_tests_on_every_ios_change(self):
-        builds = self.text[self.text.index("\n  apple-builds:\n"):self.text.index("\n  ios-duo:\n")]
+        builds = self.text[self.text.index("\n  apple-builds:\n"):self.text.index("\n  duo-tests:\n")]
         step = builds[builds.index("- name: Build iOS receiver app\n"):]
         self.assertIn("xcodebuild build-for-testing", step[:step.index("- name:", 10)])
 

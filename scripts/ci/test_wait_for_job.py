@@ -175,7 +175,7 @@ class Workflow(unittest.TestCase):
         return re.search(rf"^  {name}:\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text, re.M | re.S).group(1)
 
     def test_ios_duo_waits_for_apple_builds_and_downloads_that_attempt(self):
-        duo = self.block("ios-duo")
+        duo = self.block("duo-tests")
         self.assertIn(f"python3 -I scripts/ci/wait_for_job.py apple-builds \"{STEP}\" \"$GITHUB_OUTPUT\"", duo)
         # The step it waits for is apple-builds' upload, and nothing it needs comes after it.
         builds = self.block("apple-builds")

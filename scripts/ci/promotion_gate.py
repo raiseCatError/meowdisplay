@@ -35,7 +35,9 @@ FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests")
 # Every Tests job a promoted commit must have passed (all but the dev-only integration-report).
 # `mac` judges mac-tests and apple-builds; all three are required here as well.
 REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "mac-tests", "apple-builds",
-                 "ios-duo", "promotion-gate")
+                 "duo-tests", "ios-duo", "promotion-gate")
+# Matrix jobs: the API lists each leg as "name (value)"; every leg must have passed.
+MATRIX_JOBS = {"duo-tests": ("1", "2")}
 WORKFLOW = ".github/workflows/tests.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_BRANCH = re.compile(r"release/[0-9]+\.[0-9]+\.[0-9]+")
@@ -100,14 +102,15 @@ def verify(sha: str, branch: str, repository: str, api: Callable[[str], dict]) -
     jobs = api(f"/repos/{repository}/actions/runs/{int(newest['id'])}/jobs?filter=latest&per_page=100")["jobs"]
     by_name = {j.get("name"): j for j in jobs}
     problems = []
-    for job in REQUIRED_JOBS:
-        j = by_name.get(job)
+    for name in [leg for job in REQUIRED_JOBS
+                 for leg in ([f"{job} ({value})" for value in MATRIX_JOBS[job]] if job in MATRIX_JOBS else [job])]:
+        j = by_name.get(name)
         if j is None:
-            problems.append(f"{job} is missing")
+            problems.append(f"{name} is missing")
         elif j.get("head_sha", sha) != sha:
-            problems.append(f"{job} ran on another commit")
+            problems.append(f"{name} ran on another commit")
         elif j.get("status") != "completed" or j.get("conclusion") != "success":
-            problems.append(f"{job} is {j.get('conclusion') or j.get('status')}")
+            problems.append(f"{name} is {j.get('conclusion') or j.get('status')}")
     if problems:
         return False, f"{where}: " + "; ".join(problems)
     return True, f"{where} passed on {sha[:12]}: every required job, the complete Duo UI suite included"
