@@ -14,7 +14,7 @@ From the issue threads and dev history on 2026-12-05. Nothing in this file was r
 | #142 Streaming Profile flicker | iOS and Android parity (#288) | Physical check |
 | #128 Mac-side Connect | Three causes fixed (#150 and others) | Physical Mac + iPhone check |
 | #137 two-finger double-tap reset | #157 | Physical trial |
-| #258 capture lifecycle | Static re-audit found no leak (2026-11-16) | **Host test added** on `fix/23-capture-recovery-test`: 200 seeded sequences of 300 starts, stops, rebuilds, newer starts and system stops; no stream is left running that nothing holds |
+| #258 capture lifecycle | Static re-audit found no leak (2026-11-16) | **Host test added** on `fix/23-capture-recovery-test`: 100 seeded sequences of 300 starts, stops, rebuilds, newer starts and system stops; no stream is left running that nothing holds |
 | #255 sleeping Mac | #268, #318 (Stay Awake with Lid Closed) in 2.2.0 | Physical QA recorded on the issue |
 | #291 USB/LAN label | #313 in 2.2.0 | Two-Mac Thunderbolt check |
 
