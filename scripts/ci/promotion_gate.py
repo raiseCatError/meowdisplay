@@ -31,9 +31,11 @@ import urllib.request
 from typing import Callable, Optional
 
 # The Duo classes the complete suite runs (ui_selection.CI_CLASSES; the tests check they agree).
-FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests", "LocalCalculatorTourTests")
+FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests")
 # Every Tests job a promoted commit must have passed (all but the dev-only integration-report).
-REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "ios-duo", "promotion-gate")
+# `mac` judges mac-tests and apple-builds; all three are required here as well.
+REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "mac-tests", "apple-builds",
+                 "ios-duo", "promotion-gate")
 WORKFLOW = ".github/workflows/tests.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_BRANCH = re.compile(r"release/[0-9]+\.[0-9]+\.[0-9]+")

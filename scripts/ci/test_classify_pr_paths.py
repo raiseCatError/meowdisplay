@@ -252,15 +252,22 @@ class Workflows(Base):
         self.assertEqual(full_ci.group(1).split(), list(JOBS))
         # Each job (or step) is skipped only on an explicit 'false', and runs if classification failed.
         uses = re.findall(r"if: \$\{\{ (.*?) \}\}", text)
-        expected = {"release-tooling": "release_tooling", "press-kit": "press_kit", "android": "android",
-                    "mac": "mac", "ios-duo": "ios_ui"}
-        for job, key in expected.items():
+        expected = {"release-tooling": ["release_tooling"], "press-kit": ["press_kit"], "android": ["android"],
+                    "mac-tests": ["mac"], "apple-builds": ["mac", "ios_build", "ios_ui"], "ios-duo": ["ios_ui"]}
+        for job, keys in expected.items():
             with self.subTest(job=job):
                 block = re.search(rf"^  {job}:\n    needs: changes\n    if: \$\{{\{{ (.*?) \}}\}}$", text, re.M)
                 self.assertEqual(block.group(1), "!cancelled() && (needs.changes.result != 'success' || "
-                                                 f"needs.changes.outputs.{key} != 'false')")
-        steps = [u for u in uses if "ios_build" in u]
-        self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"] * 2)
+                                 + " || ".join(f"needs.changes.outputs.{key} != 'false'" for key in keys) + ")")
+        # The iOS build and its SDK gate run for the iOS build and for ios-duo, which runs their products.
+        steps = [u for u in uses if "ios_build" in u and "needs.changes.outputs.mac" not in u]
+        self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"
+                                 " || needs.changes.outputs.ios_ui != 'false'"] * 2)
+        # The `mac` check judges both halves and always runs, so it can't pass by being skipped.
+        mac = re.search(r"^  mac:\n(.*?)(?=^  [\w-]+:\n)", text, re.M | re.S).group(1)
+        self.assertIn("needs: [changes, mac-tests, apple-builds]\n    if: ${{ always() }}\n", mac)
+        self.assertIn("check mac-tests mac\n", mac)
+        self.assertIn("check apple-builds mac ios_build ios_ui\n", mac)
         for use in uses:
             for key in re.findall(r"needs\.changes\.outputs\.(\w+)", use):
                 self.assertIn(key, JOBS)
@@ -454,7 +461,7 @@ class GitHubMode(unittest.TestCase):
         self.assertEqual(values["ios_ui_tests"], "")
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="main")
         self.assertTrue(APPS <= self.selected(values))
-        self.assertEqual(values["ios_ui_tests"], "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests")
+        self.assertEqual(values["ios_ui_tests"], "DemoModeSmokeTests AdaptiveLayoutTests")
         self.commit({}, delete=["Mac/A.swift"])
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="dev")
         self.assertEqual(self.selected(values), {"mac", RT})
@@ -467,7 +474,7 @@ class GitHubMode(unittest.TestCase):
     def test_main_and_release_pushes_run_full_ci(self):
         before = self.git("rev-parse", "HEAD")
         self.commit({"README.md": "x\n"})
-        every = "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests"
+        every = "DemoModeSmokeTests AdaptiveLayoutTests"
         for ref in ["refs/heads/main", "refs/heads/release/2.1.0"]:
             with self.subTest(ref=ref):
                 _, values = self.run_cli("push", ref, before=before)

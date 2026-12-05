@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ui_selection import ALL_CLASSES, CI_CLASSES, FOLD_GEOMETRY, classes_in_test_file, select  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-SMOKE, ADAPTIVE, CALC = CI_CLASSES
+SMOKE, ADAPTIVE = CI_CLASSES
 EVERY = " ".join(CI_CLASSES)
 NEW_TOUR = "import XCTest\n\nfinal class NewTourTests: XCTestCase {\n    func testIt() {}\n}\n"
 
@@ -166,9 +166,9 @@ class Repository(unittest.TestCase):
         # Each class must have started and passed a test; a class that ran nothing fails.
         self.assertIn("grep -q \"Test Suite '$class' started\" \"$log\"", job)
 
-    def test_the_mac_job_compiles_the_ui_tests_on_every_ios_change(self):
-        mac = self.text[self.text.index("\n  mac:\n"):self.text.index("\n  ios-duo:\n")]
-        step = mac[mac.index("- name: Build iOS receiver app\n"):]
+    def test_the_builds_job_compiles_the_ui_tests_on_every_ios_change(self):
+        builds = self.text[self.text.index("\n  apple-builds:\n"):self.text.index("\n  ios-duo:\n")]
+        step = builds[builds.index("- name: Build iOS receiver app\n"):]
         self.assertIn("xcodebuild build-for-testing", step[:step.index("- name:", 10)])
 
     def test_the_suite_can_be_run_on_request(self):

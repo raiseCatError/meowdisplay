@@ -32,8 +32,10 @@ import re
 from typing import Callable, Optional
 
 # The receiver UI test classes CI runs. tests.yml lists the same classes for
-# when it has no selection; the tests check both.
-CI_CLASSES = ("DemoModeSmokeTests", "AdaptiveLayoutTests", "LocalCalculatorTourTests")
+# when it has no selection; the tests check both. LocalCalculatorTourTests is
+# an on-demand screenshot tour, not a CI class: the host tests cover what it
+# checks (LocalCalculatorTests, LocalCalculatorPlacementTests).
+CI_CLASSES = ("DemoModeSmokeTests", "AdaptiveLayoutTests")
 ALL_CLASSES = frozenset(CI_CLASSES)
 
 TEST_DIR = "iOSUITests/"

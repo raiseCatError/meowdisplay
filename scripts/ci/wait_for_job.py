@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Wait, inside a Tests job, for another job of the same workflow run to finish.
+
+ios-duo boots its simulator while apple-builds builds the receiver for it, then
+calls this to wait for that build and learn which attempt's artifact to use:
+
+  wait_for_job.py JOB OUTPUT
+
+It reads the run's jobs (filter=latest: the newest attempt of each job) until
+JOB has completed. If JOB succeeded, it appends `attempt=N` (the attempt that
+produced JOB's artifacts) to OUTPUT and exits 0. A re-run of only the failed
+jobs reuses an earlier attempt's passed JOB, built from the same commit.
+
+It fails closed (exit 1, OUTPUT untouched) when JOB failed, was cancelled or
+skipped, never appeared, didn't finish within the time limit, or the API kept
+failing. It never reports success it didn't see.
+
+Reads GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL, and
+optionally WAIT_TIMEOUT_SECONDS (default 2400) and WAIT_INTERVAL_SECONDS
+(default 15).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.request
+from typing import Callable, Optional
+
+# How long a job may be absent from the run before that counts as never appearing:
+# jobs that need the same job as this one are created together, but not atomically.
+MISSING_GRACE_SECONDS = 180
+# Consecutive API failures tolerated (transient 5xx and timeouts) before giving up.
+MAX_API_ERRORS = 8
+
+
+def find(jobs: list[dict], name: str) -> Optional[dict]:
+    """The newest attempt of the job called `name`, if the run has one."""
+    matches = [j for j in jobs if j.get("name") == name]
+    return max(matches, key=lambda j: j.get("run_attempt", 0)) if matches else None
+
+
+def wait(name: str, list_jobs: Callable[[], list], *, timeout: float, interval: float,
+         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+         log: Callable[[str], None] = print) -> tuple[bool, str, Optional[int]]:
+    """(passed, why, attempt). list_jobs() returns the run's latest jobs or raises."""
+    start = clock()
+    errors = 0
+    last_state = None
+    while True:
+        elapsed = clock() - start
+        try:
+            job = find(list_jobs(), name)
+            errors = 0
+        except Exception as error:  # noqa: BLE001 - any failure to read is retried, then fails
+            errors += 1
+            if errors >= MAX_API_ERRORS:
+                return False, f"the run's jobs could not be read ({errors} times): {error}", None
+            job = None
+            log(f"reading the run's jobs failed ({error}); retrying")
+        else:
+            if job is None:
+                if elapsed >= MISSING_GRACE_SECONDS:
+                    return False, f"{name} is not part of this run", None
+            elif job.get("status") == "completed":
+                conclusion = job.get("conclusion")
+                if conclusion != "success":
+                    return False, f"{name} is {conclusion}", None
+                attempt = job.get("run_attempt")
+                if not isinstance(attempt, int) or attempt < 1:
+                    return False, f"{name} has no attempt number", None
+                return True, f"{name} passed (attempt {attempt}) after {int(elapsed)} s", attempt
+            else:
+                state = job.get("status")
+                if state != last_state:
+                    log(f"{name} is {state}; waiting ({int(elapsed)} s so far)")
+                    last_state = state
+        if elapsed >= timeout:
+            return False, f"{name} did not finish within {int(timeout)} s", None
+        sleep(interval)
+
+
+def github_jobs() -> list:
+    base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    path = (f"/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
+            "/jobs?filter=latest&per_page=100")
+    request = urllib.request.Request(base + path, headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+        "Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)["jobs"]
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    name, output = argv[1], argv[2]
+    try:
+        passed, why, attempt = wait(
+            name, github_jobs,
+            timeout=float(os.environ.get("WAIT_TIMEOUT_SECONDS", "2400")),
+            interval=float(os.environ.get("WAIT_INTERVAL_SECONDS", "15")))
+    except Exception as error:  # noqa: BLE001 - a broken wait is a failed wait
+        passed, why, attempt = False, f"the wait could not run: {error}", None
+    if not passed:
+        print(f"::error::{why}")
+        return 1
+    with open(output, "a", encoding="utf-8") as out:
+        out.write(f"attempt={attempt}\n")
+    print(why)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

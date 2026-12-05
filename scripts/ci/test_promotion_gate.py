@@ -55,7 +55,7 @@ class Job(unittest.TestCase):
                     self.assertIn(job, why)
 
     def test_a_narrowed_or_unknown_duo_run_fails(self):
-        for classes in ("AdaptiveLayoutTests", "", "DemoModeSmokeTests AdaptiveLayoutTests", FULL + " Extra"):
+        for classes in ("AdaptiveLayoutTests", "", "DemoModeSmokeTests", FULL + " LocalCalculatorTourTests"):
             with self.subTest(classes=classes):
                 results = needs(ios_duo={"result": "success", "outputs": {"classes": classes}})
                 self.assertFalse(gate.judge(results, "push", "refs/heads/release/2.2.0", "")[0])
