@@ -4,8 +4,11 @@
 The suite runs about 28 minutes on one hosted Duo, so it is split over two
 `duo-tests` jobs, each with its own simulator. SHARD_TWO names the slowest
 tests; the second shard runs those of them in the selected classes, the first
-runs everything else in the selected classes. A new test therefore lands in
-the first shard by default and is never left out.
+runs every other test method of the selected classes, read from iOSUITests/.
+A new test therefore lands in the first shard by default and is never left
+out. Each shard names its methods one by one (-only-testing has precedence
+over -skip-testing in xcodebuild, so a class with exclusions is not an
+option), and each named method must have passed or skipped.
 
   duo_shards.py plan SHARD OUTPUT
       The classes (ui test selection, as ios-duo always chose them) and, for
@@ -13,11 +16,13 @@ the first shard by default and is never left out.
       SHARD 0 writes the classes only. Reads CHANGES, EVENT, BASE, SELECTED.
 
   duo_shards.py verify OUTPUT
-      For the `ios-duo` job: every shard of this run passed, each on the
-      simulator products of apple-builds' latest attempt or a later one, so a
-      re-run that rebuilt the products can't keep a pass for older ones. Writes
-      products_attempt (apple-builds' attempt) to OUTPUT. Reads GH_TOKEN,
-      GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL.
+      For the `ios-duo` job: every shard of this run passed, and each shard
+      with tests ran them (its UI test step succeeded) on the simulator
+      products of apple-builds' latest attempt: the step's name carries the
+      attempt it downloaded. A re-run that rebuilt the products can't keep a
+      pass for older ones. Writes products_attempt (apple-builds' attempt) to
+      OUTPUT. Reads CHANGES, EVENT, BASE, SELECTED (for each shard's plan),
+      GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL.
 
 Both fail closed (exit 1, OUTPUT untouched) on anything they can't establish.
 """
@@ -25,7 +30,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -34,6 +41,14 @@ TARGET = "OpenSidecariOSUITests"
 SHARDS = (1, 2)
 SHARD_JOB = "duo-tests"
 BUILDS_JOB = "apple-builds"
+# The shard's test step; tests.yml appends " (products of attempt N)", N the apple-builds
+# attempt whose products it downloaded.
+TEST_STEP = "UI tests on iPhone Duo"
+TEST_STEP_NAME = re.compile(re.escape(TEST_STEP) + r" \(products of attempt (\d*)\)")
+TEST_DIR = Path(__file__).resolve().parents[2] / "iOSUITests"
+TOP_LEVEL = re.compile(r"^(?:(?:final|public|internal)\s+)*(?:class|extension|struct|enum)\s+(\w+)")
+TEST_METHOD = re.compile(r"^\s+(?:@\w+\s+)*(?:(?:override|public|internal|open|final|@objc)\s+)*"
+                         r"func (test\w*)\(\)")
 # The second shard: Class/test, with its seconds on the hosted Duo (run 47511597459). About
 # half of the suite's 1,850 s; the first shard runs the rest.
 SHARD_TWO = (
@@ -66,25 +81,47 @@ def classes(changes: str, event: str, base: str, selected: str, all_classes: tup
     return chosen
 
 
-def plan(shard: int, chosen: list[str]) -> dict[str, str]:
-    """xcodebuild's -only-testing/-skip-testing arguments for SHARD, and what must pass:
-    expect_classes (each ran a passing test) and expect_tests (each passed)."""
-    heavy = [t for t in SHARD_TWO if t.split("/")[0] in chosen]
+def test_methods(sources: dict[str, str]) -> list[str]:
+    """Every "Class/testMethod" XCTest runs from these Swift sources: each non-private
+    `func test...()` belongs to the top-level class or extension it follows."""
+    found: list[str] = []
+    for name in sorted(sources):
+        owner = None
+        for line in sources[name].splitlines():
+            top = TOP_LEVEL.match(line)
+            if top:
+                owner = top.group(1)
+            method = TEST_METHOD.match(line)
+            if method and owner and not re.search(r"\b(private|fileprivate|static|class)\s+func\b", line):
+                found.append(f"{owner}/{method.group(1)}")
+    return found
+
+
+def read_sources(directory: Path = TEST_DIR) -> dict[str, str]:
+    sources = {path.name: path.read_text(encoding="utf-8") for path in directory.glob("*.swift")}
+    if not sources:
+        raise RuntimeError(f"no UI test sources in {directory}")
+    return sources
+
+
+def plan(shard: int, chosen: list[str], methods: list[str]) -> dict[str, str]:
+    """xcodebuild's -only-testing arguments for SHARD (one per test method) and what must pass:
+    expect_classes (each ran a passing test) and expect_tests (each passed or skipped)."""
+    selected = [m for m in methods if m.split("/")[0] in chosen]
     if shard == 1:
-        only = [f"-only-testing:{TARGET}/{c}" for c in chosen]
-        only += [f"-skip-testing:{TARGET}/{t}" for t in heavy]
-        expect_classes, expect_tests = chosen, []
+        tests = [m for m in selected if m not in SHARD_TWO]
     elif shard == 2:
-        only = [f"-only-testing:{TARGET}/{t}" for t in heavy]
-        expect_classes, expect_tests = [], heavy
+        tests = [m for m in selected if m in SHARD_TWO]
     else:
         raise ValueError(f"no shard {shard}")
-    return {"args": " ".join(only), "expect_classes": " ".join(expect_classes),
-            "expect_tests": " ".join(expect_tests), "empty": "true" if not (expect_classes or expect_tests) else "false"}
+    classes_run = [c for c in chosen if any(t.startswith(c + "/") for t in tests)]
+    return {"args": " ".join(f"-only-testing:{TARGET}/{t}" for t in tests),
+            "expect_classes": " ".join(classes_run), "expect_tests": " ".join(tests),
+            "empty": "false" if tests else "true"}
 
 
-def verdict(jobs: list[dict]) -> tuple[bool, str, int | None]:
-    """(passed, why, apple-builds' attempt) from the run's latest jobs."""
+def verdict(jobs: list[dict], plans: dict[int, dict[str, str]]) -> tuple[bool, str, int | None]:
+    """(passed, why, apple-builds' attempt) from the run's latest jobs and each shard's plan."""
     builds = [j for j in jobs if j.get("name") == BUILDS_JOB]
     if not builds:
         return False, f"{BUILDS_JOB} is missing", None
@@ -101,9 +138,21 @@ def verdict(jobs: list[dict]) -> tuple[bool, str, int | None]:
         job = max(matches, key=lambda j: j.get("run_attempt") or 0)
         if job.get("status") != "completed" or job.get("conclusion") != "success":
             problems.append(f"{name} is {job.get('conclusion') or job.get('status')}")
-        elif (job.get("run_attempt") or 0) < built:
-            problems.append(f"{name} (attempt {job.get('run_attempt')}) tested older products than "
-                            f"{BUILDS_JOB} attempt {built}: re-run it")
+            continue
+        steps = [s for s in job.get("steps") or [] if str(s.get("name", "")).startswith(TEST_STEP)]
+        if plans[shard]["empty"] == "true":
+            if any(s.get("conclusion") != "skipped" for s in steps):
+                problems.append(f"{name} ran tests where its plan has none")
+            continue
+        if len(steps) != 1:
+            problems.append(f"{name} has {len(steps)} test steps, not one")
+            continue
+        named = TEST_STEP_NAME.fullmatch(str(steps[0].get("name", "")))
+        if steps[0].get("conclusion") != "success" or not named:
+            problems.append(f"{name}'s tests are {steps[0].get('conclusion')} ({steps[0].get('name')})")
+        elif named.group(1) != str(built):
+            problems.append(f"{name} tested the products of attempt {named.group(1) or 'none'}, not "
+                            f"{BUILDS_JOB} attempt {built}'s: re-run it")
     extra = sorted({j.get("name") for j in jobs if str(j.get("name", "")).startswith(SHARD_JOB + " (")}
                    - {f"{SHARD_JOB} ({s})" for s in SHARDS})
     if extra:
@@ -117,11 +166,23 @@ def run_jobs(api: Callable[[str], dict]) -> list[dict]:
     repository, run_id = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_RUN_ID"])
     jobs: list[dict] = []
     for page in range(1, 11):
-        batch = api(f"/repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
+        path = f"/repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}"
+        for attempt in range(4):  # transient API failures
+            try:
+                batch = api(path)["jobs"]
+                break
+            except Exception:
+                if attempt == 3:
+                    raise
+                sleep(5 * (attempt + 1))
         jobs.extend(batch)
         if len(batch) < 100:
             return jobs
     raise RuntimeError("too many jobs")
+
+
+def sleep(seconds: float) -> None:
+    time.sleep(seconds)
 
 
 def github_api(path: str) -> dict:
@@ -135,18 +196,19 @@ def github_api(path: str) -> dict:
 
 def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
     try:
+        chosen = classes(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
+                         os.environ.get("BASE", ""), os.environ.get("SELECTED", ""), ci_classes())
         if len(argv) == 4 and argv[1] == "plan":
             shard = int(argv[2])
-            chosen = classes(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
-                             os.environ.get("BASE", ""), os.environ.get("SELECTED", ""), ci_classes())
             lines = {"classes": " ".join(chosen)}
             if shard:
-                lines.update(plan(shard, chosen))
+                lines.update(plan(shard, chosen, test_methods(read_sources())))
             output = argv[3]
             message = f"Duo UI test classes: {lines['classes']}" + (f"; shard {shard}: {lines['args'] or 'nothing'}"
                                                                     if shard else "")
         elif len(argv) == 3 and argv[1] == "verify":
-            passed, why, built = verdict(run_jobs(api))
+            methods = test_methods(read_sources())
+            passed, why, built = verdict(run_jobs(api), {s: plan(s, chosen, methods) for s in SHARDS})
             if not passed:
                 print(f"::error::ios-duo: {why}")
                 return 1
@@ -161,6 +223,9 @@ def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
         for key, value in lines.items():
             handle.write(f"{key}={value}\n")
     print(message)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(message + "\n")
     return 0
 
 

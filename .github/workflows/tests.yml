@@ -519,7 +519,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
-        run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"
       - name: Select Xcode (.xcode-version)
         if: steps.select.outputs.empty == 'false'
         run: scripts/ci/select-xcode.sh
@@ -565,7 +565,8 @@ jobs:
           sysctl vm.swapusage
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
       # at once (MEOW_NO_LIVE_MAC) instead of first waiting out their connection timeouts.
-      - name: UI tests on iPhone Duo
+      # The name carries the apple-builds attempt whose products this runs: ios-duo reads it.
+      - name: UI tests on iPhone Duo (products of attempt ${{ steps.build.outputs.attempt }})
         if: steps.select.outputs.empty == 'false'
         env:
           TEST_RUNNER_MEOW_NO_LIVE_MAC: "1"
@@ -594,8 +595,8 @@ jobs:
             fi
           done
           for test in $EXPECT_TESTS; do
-            if ! grep -Fq "Test Case '-[OpenSidecariOSUITests.${test%%/*} ${test#*/}]' passed" "$log"; then
-              echo "::error::$test did not pass"
+            if ! grep -Eq "Test Case '-\[OpenSidecariOSUITests\.${test%%/*} ${test#*/}\]' (passed|skipped)" "$log"; then
+              echo "::error::$test did not run"
               status=1
             fi
           done
@@ -604,8 +605,9 @@ jobs:
   # The Duo verdict (the `ios-duo` name the promotion gate, release publication and the dev
   # anchors read): both shards passed, each on the products of apple-builds' latest attempt.
   # It runs and is skipped exactly when the shards are, so a skipped Duo never reads as a pass.
+  # It needs apple-builds too, so a re-run that rebuilds the products also re-runs this check.
   ios-duo:
-    needs: [changes, duo-tests]
+    needs: [changes, apple-builds, duo-tests]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -638,6 +640,10 @@ jobs:
       - name: Every shard tested this run's products
         id: verify
         env:
+          CHANGES: ${{ needs.changes.result }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci/duo_shards.py verify "$GITHUB_OUTPUT"
 

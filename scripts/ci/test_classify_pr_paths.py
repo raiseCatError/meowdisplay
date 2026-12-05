@@ -261,7 +261,7 @@ class Workflows(Base):
                                  + " || ".join(f"needs.changes.outputs.{key} != 'false'" for key in keys) + ")")
         # The Duo verdict runs, and is skipped, exactly when its shards are: a skipped Duo never
         # reads as a pass (dev_anchors counts ios_ui as proven when ios-duo passed).
-        verdict = re.search(r"^  ios-duo:\n    needs: \[changes, duo-tests\]\n    if: \$\{\{ (.*?) \}\}$", text, re.M)
+        verdict = re.search(r"^  ios-duo:\n    needs: \[changes, apple-builds, duo-tests\]\n    if: \$\{\{ (.*?) \}\}$", text, re.M)
         self.assertEqual(verdict.group(1), "!cancelled() && (needs.changes.result != 'success' || "
                          "needs.changes.outputs.ios_ui != 'false')")
         # The Simulator and device builds and their SDK gate run for the iOS build and for ios-duo,

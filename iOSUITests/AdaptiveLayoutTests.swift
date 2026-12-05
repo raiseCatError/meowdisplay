@@ -315,13 +315,16 @@ final class AdaptiveLayoutTests: XCTestCase {
         }
 
         // Every control's frame from one accessibility snapshot, matched like `query[name].firstMatch`
-        // (identifier or label, first in tree order). A query per control took long enough on a
-        // hosted Duo for Auto-hide to fade the controls partway through ("Missing Command", #358).
+        // (identifier, label, title, value or placeholder; the first in tree order). A query per
+        // control took long enough on a hosted Duo for Auto-hide to fade the controls partway
+        // through ("Missing Command", #358).
         func frames() -> [String: CGRect] {
             let controls = ["Settings", "Command", "Option", "Keyboard", "Arrow Keys", "Zoom In", "Zoom Out", "Redo", "Return"]
             var found: [String: CGRect] = [:]
             func visit(_ element: XCUIElementSnapshot) {
-                for name in controls where found[name] == nil && (element.identifier == name || element.label == name) {
+                let keys = [element.identifier, element.label, element.title, element.value as? String,
+                            element.placeholderValue]
+                for name in controls where found[name] == nil && keys.contains(name) {
                     found[name] = element.frame
                 }
                 element.children.forEach(visit)
