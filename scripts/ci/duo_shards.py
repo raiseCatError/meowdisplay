@@ -49,15 +49,16 @@ TEST_DIR = Path(__file__).resolve().parents[2] / "iOSUITests"
 TOP_LEVEL = re.compile(r"^(?:(?:final|public|internal)\s+)*(?:class|extension|struct|enum)\s+(\w+)")
 TEST_METHOD = re.compile(r"^\s+(?:@\w+\s+)*(?:(?:override|public|internal|open|final|@objc)\s+)*"
                          r"func (test\w*)\(\)")
-# The second shard: Class/test, with its seconds on the hosted Duo (run 47511597459). About
-# half of the suite's 1,850 s; the first shard runs the rest.
+# The second shard: Class/test, with its seconds on the hosted Duo (run 47511597459). Run 1
+# measured these at 921 s and the rest at 926 s; the first shard runs the rest.
 SHARD_TWO = (
     "AdaptiveLayoutTests/testReceiverChromeFramesStayStableInPortrait",        # 188
-    "AdaptiveLayoutTests/testReceiverChromeFramesStayStableInLandscapeLeft",   # 205
+    "AdaptiveLayoutTests/testReceiverChromeFramesStayStableInLandscapeLeft",   # 91 (failed), 170 in run 3
     "AdaptiveLayoutTests/testReceiverChromeFramesStayStableInLandscapeRight",  # 221
     "AdaptiveLayoutTests/testAppMenuBarCanCollapseAndFollowsControlInactivity",  # 93
     "DemoModeSmokeTests/testExploreDemoSettingsAndExit",                      # 123
     "DemoModeSmokeTests/testExploreDemoSettingsAndExitLandscape",             # 119
+    "DemoModeSmokeTests/testWindowSwitcherDefaultsToStagePeekAndRailPersists",  # 86
 )
 
 

@@ -563,9 +563,17 @@ final class AdaptiveLayoutTests: XCTestCase {
     @MainActor
     private func openSettings(_ app: XCUIApplication) {
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        wakeControls(app)
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        let woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        // A touch that lands during a rotation or a fade can leave the tray asleep (runs
+        // 47511597459 and 47516883726 on the hosted Duo); a person would touch again. The
+        // wake itself is tested by testAppMenuBarCanCollapseAndFollowsControlInactivity.
+        var woke = XCTWaiter.Result.timedOut
+        for attempt in 1...3 where woke != .completed {
+            if attempt > 1 { print("AdaptiveLayout: Settings not reachable, touch \(attempt)") }
+            wakeControls(app)
+            let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
+                                                      object: settings)
+            woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        }
         if woke != .completed { reportReachableControls(app, "settings-not-reachable") }
         XCTAssertEqual(woke, .completed, "Settings is reachable after a touch")
         settings.tap()
@@ -761,10 +769,19 @@ final class AdaptiveLayoutTests: XCTestCase {
     /// On a failure to reach Settings: which controls can be reached, and a kept screenshot.
     @MainActor
     private func reportReachableControls(_ app: XCUIApplication, _ name: String) {
-        let hittable = app.buttons.allElementsBoundByIndex
-            .filter { $0.exists && $0.isHittable }
-            .map { "\($0.label)@\(Int($0.frame.midX)),\(Int($0.frame.midY))" }
-        print("AdaptiveLayout: \(name): reachable buttons \(hittable)")
+        // One snapshot: querying buttons one by one can wait minutes on a busy runner
+        // (run 47516883726 timed out evaluating that query).
+        var buttons: [String] = []
+        if let root = try? app.snapshot() {
+            var pending = [root]
+            while let element = pending.popLast() {
+                pending.append(contentsOf: element.children)
+                if element.elementType == .button, element.isEnabled {
+                    buttons.append("\(element.label)@\(Int(element.frame.midX)),\(Int(element.frame.midY))")
+                }
+            }
+        }
+        print("AdaptiveLayout: \(name): buttons \(buttons)")
         // Where Settings and Keyboard are, and why they can't be reached (frame, hittable, type).
         for line in app.debugDescription.split(separator: "\n")
         where line.contains("'Settings'") || line.contains("'Keyboard'") || line.contains("Gear") {
