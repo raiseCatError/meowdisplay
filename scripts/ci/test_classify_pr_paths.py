@@ -259,10 +259,11 @@ class Workflows(Base):
                 block = re.search(rf"^  {job}:\n    needs: changes\n    if: \$\{{\{{ (.*?) \}}\}}$", text, re.M)
                 self.assertEqual(block.group(1), "!cancelled() && (needs.changes.result != 'success' || "
                                  + " || ".join(f"needs.changes.outputs.{key} != 'false'" for key in keys) + ")")
-        # The iOS build and its SDK gate run for the iOS build and for ios-duo, which runs their products.
+        # The Simulator and device builds and their SDK gate run for the iOS build and for ios-duo,
+        # which runs the Simulator products.
         steps = [u for u in uses if "ios_build" in u and "needs.changes.outputs.mac" not in u]
         self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"
-                                 " || needs.changes.outputs.ios_ui != 'false'"] * 2)
+                                 " || needs.changes.outputs.ios_ui != 'false'"] * 3)
         # The `mac` check judges both halves and always runs, so it can't pass by being skipped.
         mac = re.search(r"^  mac:\n(.*?)(?=^  [\w-]+:\n)", text, re.M | re.S).group(1)
         self.assertIn("needs: [changes, mac-tests, apple-builds]\n    if: ${{ always() }}\n", mac)

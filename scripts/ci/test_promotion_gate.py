@@ -21,7 +21,8 @@ FULL = " ".join(gate.FULL_SUITE)
 
 def needs(**overrides):
     results = {job: {"result": "success", "outputs": {}} for job in gate.REQUIRED_JOBS if job != "promotion-gate"}
-    results["ios-duo"]["outputs"] = {"classes": FULL}
+    results["ios-duo"]["outputs"] = {"classes": FULL, "products_attempt": "1"}
+    results["apple-builds"]["outputs"] = {"products_attempt": "1"}
     for job, value in overrides.items():
         job = job.replace("_", "-")
         if value is None:
@@ -59,6 +60,19 @@ class Job(unittest.TestCase):
             with self.subTest(classes=classes):
                 results = needs(ios_duo={"result": "success", "outputs": {"classes": classes}})
                 self.assertFalse(gate.judge(results, "push", "refs/heads/release/2.2.0", "")[0])
+
+    def test_duo_must_have_tested_this_runs_simulator_products(self):
+        for duo_attempt, built in (("1", "2"), ("", "1"), ("1", ""), ("", ""), ("2", "1")):
+            with self.subTest(duo=duo_attempt, built=built):
+                results = needs(ios_duo={"result": "success",
+                                         "outputs": {"classes": FULL, "products_attempt": duo_attempt}},
+                                apple_builds={"result": "success", "outputs": {"products_attempt": built}})
+                passed, why = gate.judge(results, "push", "refs/heads/main", "")
+                self.assertFalse(passed)
+                self.assertIn("re-run ios-duo", why)
+        same = needs(ios_duo={"result": "success", "outputs": {"classes": FULL, "products_attempt": "3"}},
+                     apple_builds={"result": "success", "outputs": {"products_attempt": "3"}})
+        self.assertTrue(gate.judge(same, "push", "refs/heads/main", "")[0])
 
     def test_elsewhere_the_complete_suite_is_not_required(self):
         broken = needs(ios_duo={"result": "skipped", "outputs": {}})
@@ -218,6 +232,15 @@ class Workflows(unittest.TestCase):
                 name = eval(python, {}, {"g_event_name": event, "g_ref": ref, "g_base_ref": base})
                 expected = "promotion-gate" if gate.is_promotion(event, ref, base) else "promotion-gate (not a promotion)"
                 self.assertEqual(name, expected)
+
+    def test_both_jobs_report_the_products_attempt(self):
+        builds = self.tests[self.tests.index("\n  apple-builds:\n"):self.tests.index("\n  ios-duo:\n")]
+        duo = self.tests[self.tests.index("\n  ios-duo:\n"):self.tests.index("\n  integration-report:\n")]
+        self.assertIn("products_attempt: ${{ steps.package.outputs.attempt }}", builds)
+        self.assertIn('echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', builds)
+        self.assertIn("name: ios-sim-products-${{ github.run_attempt }}", builds)
+        self.assertIn("products_attempt: ${{ steps.build.outputs.attempt }}", duo)
+        self.assertIn("name: ios-sim-products-${{ steps.build.outputs.attempt }}", duo)
 
     def test_the_duo_job_reports_its_classes_and_never_narrows_a_promotion(self):
         duo = self.tests[self.tests.index("\n  ios-duo:\n"):self.tests.index("\n  integration-report:\n")]

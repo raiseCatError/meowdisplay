@@ -339,14 +339,18 @@ jobs:
   # (an artifact), so the Duo runner, short of memory with its simulator booted, never compiles:
   # there the same build took 16 min (median), here about 5.
   # The iOS receiver shares Shared/ with both Mac apps, so an iOS-only break (or an API that
-  # exists only on macOS) fails here. A simulator build needs no runtime and no signing; device
-  # builds run in the release and App Store candidate workflows. The iOS build goes first, so
-  # ios-duo can start its tests sooner.
+  # exists only on macOS) fails here. The receiver is also built for devices (unsigned), last, for
+  # code that only compiles there. The Simulator build goes first, so ios-duo can start its tests
+  # sooner.
   apple-builds:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mac != 'false' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: xcode-27
     timeout-minutes: 30
+    outputs:
+      # The attempt whose simulator products it uploaded: promotion-gate requires ios-duo to
+      # have tested exactly these (a failed-jobs re-run can rebuild them without re-running Duo).
+      products_attempt: ${{ steps.package.outputs.attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -385,42 +389,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY=""
 
-      # `GeometryProxy.reservedRegions` (iPhone Duo fold/camera geometry)
-      # exists only in the iOS 27.1+ SDK, so the receiver compiles it in
-      # behind a compile-time gate. Prove which side of that gate this
-      # toolchain took: the built app must reference the symbol exactly when
-      # the SDK declares it — excluded on older SDKs, enabled on 27.1+.
-      - name: Check reserved-region SDK gate
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
-        run: |
-          xcodebuild -version
-          xcrun swiftc --version
-          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          app="$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
-          interfaces=("$sdk"/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/*.swiftinterface)
-          # A wrong path must fail here, never pass as "not referenced".
-          test -d "$app"
-          test -f "${interfaces[0]}"
-          if grep -q 'func reservedRegions(' "${interfaces[@]}"; then
-            declared=yes
-          else
-            declared=no
-          fi
-          if find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -exec xcrun nm -u {} + 2>/dev/null \
-              | grep -q 'GeometryProxyV15reservedRegions'; then
-            referenced=yes
-          else
-            referenced=no
-          fi
-          echo "iOS Simulator SDK $(xcrun --sdk iphonesimulator --show-sdk-version): reservedRegions declared=$declared referenced=$referenced"
-          test "$declared" = "$referenced"
-
       # One archive (tar keeps the bundles' symlinks and executable bits, which an artifact's zip
       # doesn't), named for this attempt so a re-run never mixes attempts.
       - name: Package the simulator products for ios-duo
+        id: package
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
         run: |
           set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           products="$RUNNER_TEMP/ios-receiver/Build/Products"
           ls "$products"/*.xctestrun
           tar -C "$products" -czf "$RUNNER_TEMP/ios-sim-products.tgz" .
@@ -450,6 +426,59 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      # The receiver for devices too: code behind `#if !targetEnvironment(simulator)` (for example
+      # MetalVideoRenderer's presented handler) only compiles here. Last in the job, so the Duo
+      # tests never wait for it.
+      - name: Build iOS receiver app for devices
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          xcodebuild build \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecariOS \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-device" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # `GeometryProxy.reservedRegions` (iPhone Duo fold/camera geometry)
+      # exists only in the iOS 27.1+ SDK, so the receiver compiles it in
+      # behind a compile-time gate. Prove which side of that gate this
+      # toolchain took, for the device and the Simulator build: each app must
+      # reference the symbol exactly when its SDK declares it — excluded on
+      # older SDKs, enabled on 27.1+.
+      - name: Check reserved-region SDK gate
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          check() {
+            local platform="$1" app="$2" sdk declared referenced
+            sdk="$(xcrun --sdk "$platform" --show-sdk-path)"
+            local interfaces=("$sdk"/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/*.swiftinterface)
+            # A wrong path must fail here, never pass as "not referenced".
+            test -d "$app"
+            test -f "${interfaces[0]}"
+            if grep -q 'func reservedRegions(' "${interfaces[@]}"; then
+              declared=yes
+            else
+              declared=no
+            fi
+            if find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -exec xcrun nm -u {} + 2>/dev/null \
+                | grep -q 'GeometryProxyV15reservedRegions'; then
+              referenced=yes
+            else
+              referenced=no
+            fi
+            echo "$platform SDK $(xcrun --sdk "$platform" --show-sdk-version): reservedRegions declared=$declared referenced=$referenced"
+            test "$declared" = "$referenced"
+          }
+          check iphoneos "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/OpenSidecariOS.app"
+          check iphonesimulator "$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
+
   # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
   # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
   # were made for. Not a required check on dev; promotion-gate requires its complete suite.
@@ -473,6 +502,8 @@ jobs:
     outputs:
       # The classes it ran: promotion-gate requires the complete suite.
       classes: ${{ steps.select.outputs.classes }}
+      # The apple-builds attempt whose products it tested (see apple-builds' products_attempt).
+      products_attempt: ${{ steps.build.outputs.attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

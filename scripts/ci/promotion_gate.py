@@ -60,9 +60,17 @@ def judge(results: dict, event: str, ref: str, base_ref: str) -> tuple[bool, str
         result = (results.get(job) or {}).get("result", "missing")
         if result != "success":
             problems.append(f"{job} is {result}")
-    duo = ((results.get("ios-duo") or {}).get("outputs") or {}).get("classes", "")
+    duo_outputs = (results.get("ios-duo") or {}).get("outputs") or {}
+    duo = duo_outputs.get("classes", "")
     if duo.split() != list(FULL_SUITE):
         problems.append(f"ios-duo ran {duo or 'no classes'}, not the complete suite")
+    # A failed-jobs re-run can rebuild apple-builds' products and keep an earlier Duo pass:
+    # the Duo pass counts only for the products this run's apple-builds uploaded.
+    built = ((results.get("apple-builds") or {}).get("outputs") or {}).get("products_attempt", "")
+    tested = duo_outputs.get("products_attempt", "")
+    if not built or tested != built:
+        problems.append(f"ios-duo tested the products of attempt {tested or 'none'}, "
+                        f"apple-builds uploaded attempt {built or 'none'}'s: re-run ios-duo")
     if problems:
         return False, "; ".join(problems)
     return True, "every Tests job passed, the complete Duo UI suite included"
