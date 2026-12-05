@@ -500,7 +500,9 @@ final class AdaptiveLayoutTests: XCTestCase {
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: orientation \(orientation.rawValue) window \(window)")
-            for name in ["Exit Demo", "Settings"] {
+            // Settings first: the tray fades 9 s after the wake, and a slow runner can spend 5 s
+            // finding Exit Demo (run 47538831524 attempt 2). Exit Demo is always shown.
+            for name in ["Settings", "Exit Demo"] {
                 let control = app.descendants(matching: .any)[name].firstMatch
                 XCTAssertTrue(control.waitForExistence(timeout: 5), "\(name) in \(orientation.rawValue)")
                 XCTAssertTrue(window.contains(control.frame), "\(name) lies inside the window in \(orientation.rawValue)")
@@ -686,7 +688,9 @@ final class AdaptiveLayoutTests: XCTestCase {
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: requested \(orientation.rawValue), window \(window)")
-            for name in ["Exit Demo", "Settings"] {
+            // Settings first: the tray fades 9 s after the wake, and a slow runner can spend 5 s
+            // finding Exit Demo (run 47538831524 attempt 2). Exit Demo is always shown.
+            for name in ["Settings", "Exit Demo"] {
                 let control = app.descendants(matching: .any)[name].firstMatch
                 XCTAssertTrue(control.waitForExistence(timeout: 5), "\(name) after requesting \(orientation.rawValue)")
                 XCTAssertTrue(window.contains(control.frame),
