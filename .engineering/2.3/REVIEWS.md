@@ -32,3 +32,16 @@ Brief and output: T7 `scratch/23-mission/reviews/duo-shards-{brief,codex}.md`. S
 | - | Static | The snapshot match differs from the subscript (title, value, placeholder) | **Fixed**: matches those too. The tree order of duplicate matches is not guaranteed. Accepted: the controls have unique names |
 | - | Static | The verdict fails on one transient API error | **Fixed**: 4 tries with back-off |
 | - | Static | Depends on the default matrix leg names `duo-tests (N)` | Accepted: a rename fails closed, and the tests pin the names |
+
+## R-003 (2026-12-05): Codex, device-first builds `30e0c08b..f23dd81e` and CI-05 `test/23-fast-reconnect-tests`
+
+Brief and output: T7 `scratch/23-mission/reviews/round3-{brief,codex}.md`. The reviewer worked statically and
+reproduced the anchor and `mac` verdicts with mocked job records. It started no simulator and ran no xcodebuild.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| A1 | Medium | `iOSUITests/` selected only `ios_ui`. A failed device build next to a green Duo could advance the `ios_ui` anchor, and the next docs-only dev push could then pass `mac` | **Fixed** in 6403a449: `iOSUITests/` selects `ios_build` and `ios_ui`. Test added in test_classify_pr_paths |
+| A2 | Medium | The SDK gate turned a failed `find`, `nm` or interface `grep` into "not referenced" or "not declared" | **Fixed** in 6403a449. The gate stops on any `nm` error or `grep` status other than 0 or 1, and it requires at least one inspected binary. Five cases were checked under /bin/bash 3.2 |
+| B1 | Low | Reconnect tests: the headroom fell from about 16.5 s to 8.8 s | **Fixed** in 5ddcaa0f: the `eventually` bounds are 20 s, so the headroom is the same as before. A pass still takes about 1 s |
+| B2 | Low | Calculator: a stride cap at 32 would pass the shorter sheets | **Fixed** in 5ddcaa0f: the test asserts `checkpointStride` for 100, 2,495, 2,501 and 100,000 lines |
+| B3 | Low | QUIC: a cap of the 30 s goodbye timeout at 1 s would pass the new test | **Accepted.** The production timeout constant is unchanged, and the four-second bound to reach the waiting state stays. Checking the full 30 s again would cost the 4 s this change saves |
