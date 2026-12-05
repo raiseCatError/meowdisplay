@@ -767,11 +767,16 @@ final class AdaptiveLayoutTests: XCTestCase {
         return condition()
     }
 
-    /// Wakes the controls with a touch on the stream, then checks every reachable control: inside
+    /// Wakes the controls with a touch on the stream, then checks every control on screen: inside
     /// the window and off the fold band. Exit Demo and Settings must be among them, so a tray
     /// that faded before the check can never pass by checking nothing.
+    ///
+    /// The frames come from one accessibility snapshot taken right after the wake. Querying each
+    /// control in turn took longer than Auto-hide's 9 seconds on a hosted Duo: the trays faded
+    /// partway through and the next control by index no longer existed ("No matches found for
+    /// Element at index N", #358).
     @MainActor
-    private func assertControlsAvoidFold(_ app: XCUIApplication, band: CGRect, _ context: String) {
+    private func assertControlsAvoidFold(_ app: XCUIApplication, band: CGRect, _ context: String) throws {
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
         wakeControls(app)
         let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
@@ -781,12 +786,18 @@ final class AdaptiveLayoutTests: XCTestCase {
         let window = app.receiverWindow.frame
         // Half a point of rounding either way: frames come back in fractional points.
         let fold = band.insetBy(dx: 0.5, dy: 0.5)
-        let query = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label IN %@ OR identifier BEGINSWITH %@", Self.controlLabels, "arrowKey"))
+        var controls: [XCUIElementSnapshot] = []
+        func collect(_ element: XCUIElementSnapshot) {
+            if Self.controlLabels.contains(element.label) || element.identifier.hasPrefix("arrowKey") {
+                controls.append(element)
+            }
+            element.children.forEach(collect)
+        }
+        collect(try app.snapshot())
         var checked = Set<String>()
-        for control in query.allElementsBoundByIndex where control.exists && control.isHittable {
+        // On screen: what a touch could reach (a faded or off-screen control has no frame here).
+        for control in controls where !control.frame.isEmpty && control.frame.intersects(window) {
             let frame = control.frame
-            guard !frame.isEmpty else { continue }
             let name = control.identifier.isEmpty ? control.label : control.identifier
             XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(frame),
                           "\(name) \(frame) lies inside the window \(window) (\(context))")
@@ -836,13 +847,13 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCTAssertFalse(options.isEmpty, "Control Layout has options")
             for option in options {
                 chooseControlLayout(app, option)
-                assertControlsAvoidFold(app, band: band, "\(axis) fold, \(option)")
+                try assertControlsAvoidFold(app, band: band, "\(axis) fold, \(option)")
                 keep(app, "fold-\(axis)-\(option)")
             }
             if let original, original != options.last { chooseControlLayout(app, original) }
         } else {
             print("AdaptiveLayout: compact window: no Control Layout here; checking the phone tray")
-            assertControlsAvoidFold(app, band: band, "\(axis) fold, phone tray")
+            try assertControlsAvoidFold(app, band: band, "\(axis) fold, phone tray")
             keep(app, "fold-\(axis)-phone-tray")
         }
         app.buttons["Exit Demo"].tap()
@@ -880,7 +891,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         keep(app, "fold-settings-after-rotation-\(rotated)")
         leaveSettings(app)
         let band = foldBand(app, vertical: true)
-        assertControlsAvoidFold(app, band: band, "after Settings and rotation (rotated: \(rotated))")
+        try assertControlsAvoidFold(app, band: band, "after Settings and rotation (rotated: \(rotated))")
         keep(app, "fold-controls-after-settings-rotated-\(rotated)")
         XCUIDevice.shared.orientation = .portrait
         app.buttons["Exit Demo"].tap()
