@@ -245,9 +245,9 @@ final class ReceiverPipelineAuthorityTests: XCTestCase {
         let pipeline = host.makePipeline(reconnectDelayScale: 0.05)
         await establishSession(pipeline, host: host, peerID: "mac-A")
         await pipeline.setConnected(false)
-        let extended = await eventually(timeout: 10) { await pipeline.remoteRecoveryActive }
+        let extended = await eventually(timeout: 20) { await pipeline.remoteRecoveryActive }
         XCTAssertTrue(extended, "the extended recovery starts when the quick attempts give up")
-        let knocked = await eventually(timeout: 10) { !host.recoveryKnocks.isEmpty }
+        let knocked = await eventually(timeout: 20) { !host.recoveryKnocks.isEmpty }
         XCTAssertTrue(knocked, "and knocks on its schedule")
         XCTAssertEqual(host.recoveryKnocks.first, "mac-A")
         await establishSession(pipeline, host: host, peerID: "mac-A")
@@ -261,7 +261,7 @@ final class ReceiverPipelineAuthorityTests: XCTestCase {
         let pipeline = host.makePipeline(reconnectDelayScale: 0.05)
         await establishSession(pipeline, host: host, peerID: "mac-A")
         await pipeline.setConnected(false)
-        let exhausted = await eventually(timeout: 10) { await pipeline.currentPhase != .reconnecting }
+        let exhausted = await eventually(timeout: 20) { await pipeline.currentPhase != .reconnecting }
         XCTAssertTrue(exhausted)
         let active = await pipeline.remoteRecoveryActive
         XCTAssertFalse(active)

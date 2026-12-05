@@ -292,6 +292,11 @@ final class CalculatorSmartAnswersTests: XCTestCase {
         let lines = (0..<511).map { "v\($0) = \($0)" }
         XCTAssertEqual(CalculatorSheet.checkpointStride(for: lines.count), 31)
         XCTAssertEqual(CalculatorSheet.checkpointStride(for: lines.count + 1), 32)
+        // The stride keeps growing with the sheet (no cap), so a long sheet still keeps about 16 states.
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: 2_495), 155)
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: 2_501), 156)
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: 100_000), 6_250)
+        XCTAssertEqual(CalculatorSheet.checkpointStride(for: 100), 16)
         let before = CalculatorSheet.evaluate(lines: lines, angle: .degrees, smart: context, reusing: nil)
         let grown = lines + ["v510 + 1"]
         let appended = CalculatorSheet.evaluate(lines: grown, angle: .degrees, smart: context, reusing: before)
