@@ -45,3 +45,16 @@ reproduced the anchor and `mac` verdicts with mocked job records. It started no 
 | B1 | Low | Reconnect tests: the headroom fell from about 16.5 s to 8.8 s | **Fixed** in 5ddcaa0f: the `eventually` bounds are 20 s, so the headroom is the same as before. A pass still takes about 1 s |
 | B2 | Low | Calculator: a stride cap at 32 would pass the shorter sheets | **Fixed** in 5ddcaa0f: the test asserts `checkpointStride` for 100, 2,495, 2,501 and 100,000 lines |
 | B3 | Low | QUIC: a cap of the 30 s goodbye timeout at 1 s would pass the new test | **Accepted.** The production timeout constant is unchanged, and the four-second bound to reach the waiting state stays. Checking the full 30 s again would cost the 4 s this change saves |
+
+## R-004 (2026-12-05): Codex, Duo test fixes `6403a449..8d7397ac` and the #258 sequence test (2cb615f0)
+
+Brief and output: T7 `scratch/23-mission/reviews/round4-{brief,codex}.md`. Static review, plus 13 shard tests in its sandbox.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| A1 | Medium | Touching up to three times in `openSettings` can hide a first-touch wake regression after a rotation or a Settings transition | **Mitigated** in af6e94fa: the shard step emits a `::warning::` with the number of extra touches. One-touch reachability stays asserted by the app-menu fixture, the orientation loop and the fold checks. The reviewer confirmed that a second touch can't toggle the controls off (the touch clears the idle state and restarts the 9 s countdown) |
+| A2 | Low | The failure path still read `debugDescription`, which can stall | **Fixed** in af6e94fa: the Settings/Keyboard search reads the same single snapshot |
+| - | Confirmed | Shards 26/7, every one of the 33 methods assigned exactly once under every class selection | - |
+| B1 | Medium | System stops only hit committed streams; no late callbacks for retired streams | **Fixed** in 81e28cef: stops also hit an installed, uncommitted stream; retired streams deliver late callbacks that must change nothing (a `release()` identity mutation now fails at seed 3, step 234) |
+| B2 | Medium | The fake's stop never fails; MacSender's discard stop can throw and leave a stream running; `wasCurrent` bookkeeping is not modelled | **Documented** as a limitation in the PR. That needs a MacSender-level seam and is out of scope for a test-only change |
+| B3 | Medium | `committedWhileStopped` could not fail; the restart check ran only after a full stop | **Fixed** in 81e28cef: removed; recovery must reach a *running* live stream inside the session (a "dead stream left in the slot" mutation now fails) |

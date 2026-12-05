@@ -16,9 +16,9 @@ Last updated: 2026-12-05, session 1 (about 12:00Z).
 
 | Branch | Head | PR | What |
 | --- | --- | --- | --- |
-| `ci/23-validation-redesign` | f23dd81e pushed, 6403a449 local (R-003 A1/A2) | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
-| `test/23-fast-reconnect-tests` | 5ddcaa0f | none yet | CI-05: three slow macOS unit tests made fast, each checked by a mutation; R-003 B1/B2 fixed |
-| `fix/23-capture-recovery-test` | 2cb615f0 | none yet | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
+| `ci/23-validation-redesign` | 8d7397ac pushed (run 4), af6e94fa local (R-004 A1/A2): push after run 4 | #363 (draft, into dev) | CI-02/03/04 + Duo shards (D-001..D-008), reviews R-001 and R-002 addressed |
+| `test/23-fast-reconnect-tests` | 5ddcaa0f | #364 (draft, into dev) | CI-05: three slow macOS unit tests made fast, each checked by a mutation; R-003 B1/B2 fixed |
+| `fix/23-capture-recovery-test` | 81e28cef | none yet (open after #363's builds) | #258: seeded capture-ownership sequence test (worktree `.../23-p1`) |
 | `ci/23-android-20-fixture-guard` | 4b727695 | none yet | AND-02: the released 2.0 core tests against changed fixtures |
 | `ci/23-duo-fold-snapshot` | c368b3d4 | none | superseded: cherry-picked into #363 (514b170b) |
 | `mission/2.3` | this | none | records (worktree `.../23-mission`) |
@@ -44,6 +44,10 @@ test minutes, and ios-duo's verdict output.
    test), PERF (host-side only, Performance Lab needs hardware), Tailscale ADR (TAILSCALE.md).
 
 ## Rules that bit this session
+
+- 2026-12-05 ~12:50Z the internal disk fell to 7 GiB free (not from this mission: DerivedData is on T7).
+  The owner said to override the storage floor "for now": local builds used `T7_INTERNAL_MIN_KB=4194304`.
+  Ask again in a new session before overriding it.
 
 - `$TMPDIR` outside `t7run` is internal `/var/folders`: use `/Volumes/T7Tmp/ai-dev/scratch/23-mission/tmp`.
 - `codex exec` needs `< /dev/null` or it waits on stdin. Tell it never to boot simulators.
