@@ -73,3 +73,27 @@ Created 11:54:55Z. Times in minutes from job start unless stated.
 Follow-up in 8d7397ac (run 4): `openSettings` touches up to three times; the diagnostic reads one
 snapshot; `testWindowSwitcherDefaultsToStagePeekAndRailPersists` moves to shard 2 (926 s / 921 s
 on run 1's timings). The R-003 fixes (6403a449) are in the same push.
+
+## Run 4: 47520521125 (8d7397ac: wake retry in openSettings, snapshot diagnostic, 26/7 shards)
+
+Created 12:36:05Z. `mac` passed at 12:46:39 (**10.6 min**). mac-tests 8.95 min; apple-builds 10.3 min
+(Simulator build 4.0, device 3.1, macOS receiver 1.8, gate 0.15).
+
+| Shard | Boot | Wait | Download | Tests | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 (26 tests) | 4.5 | 1.75 | 0.25 | 28.1 min (1,542 s) | 2 failures |
+| 2 (7 tests) | 4.0 | 3.75 | 0.85 | 28.4 min | 2 tests lost to the time allowance |
+
+- The runners were much slower than in run 1: the chrome-frame tests took 253 s and were still
+  running at 358 s and 380 s when the 300 s default allowance killed them (xcodebuild restarted
+  the runner, and the shard's "did not run" check failed the job, as designed).
+- Shard 1: `testControlsStayInsideTheWindowThroughEveryOrientationIncludingUpsideDown` ("Settings
+  after requesting 1") and `testSettingsThroughARotationWithAFoldThenControlsKeepOffIt` ("Settings
+  is reachable after Settings and rotation"). Both are one wake touch right after a rotation, the
+  same pattern as runs 1 and 3. `openSettings` needed no extra touch this time.
+- `ios-duo` failed closed in 6 s.
+
+Follow-up in 1084d2d8 (run 5): one logged wake helper (up to three touches, a workflow warning per
+extra touch) for openSettings, the fold check and the orientation loop; 600 s allowance for the
+three chrome-frame tests. PR #364 (CI-05) ran on dev's serial workflow: `mac` 12.9 min, all checks
+green.
