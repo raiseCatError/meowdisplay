@@ -275,6 +275,9 @@ final class AdaptiveLayoutTests: XCTestCase {
 
     @MainActor
     private func checkReceiverChromeFrames(in orientation: UIDeviceOrientation) {
+        // Every fixture layout in one launch: 170 to 250 s on a hosted Duo, and past the 300 s
+        // default allowance on a slow one (run 47520521125 lost two of these to it).
+        executionTimeAllowance = 600
         XCUIDevice.shared.orientation = orientation
         let app = XCUIApplication()
         app.launchEnvironment["MEOW_UITEST_RECEIVER_CHROME"] = "1"
@@ -563,17 +566,7 @@ final class AdaptiveLayoutTests: XCTestCase {
     @MainActor
     private func openSettings(_ app: XCUIApplication) {
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        // A touch that lands during a rotation or a fade can leave the tray asleep (runs
-        // 47511597459 and 47516883726 on the hosted Duo); a person would touch again. The
-        // wake itself is tested by testAppMenuBarCanCollapseAndFollowsControlInactivity.
-        var woke = XCTWaiter.Result.timedOut
-        for attempt in 1...3 where woke != .completed {
-            if attempt > 1 { print("AdaptiveLayout: Settings not reachable, touch \(attempt)") }
-            wakeControls(app)
-            let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
-                                                      object: settings)
-            woke = XCTWaiter.wait(for: [reachable], timeout: 5)
-        }
+        let woke = wakeUntilSettingsReachable(app)
         if woke != .completed { reportReachableControls(app, "settings-not-reachable") }
         XCTAssertEqual(woke, .completed, "Settings is reachable after a touch")
         settings.tap()
@@ -692,8 +685,7 @@ final class AdaptiveLayoutTests: XCTestCase {
         for orientation in orientations {
             XCUIDevice.shared.orientation = orientation
             sleep(1)
-            app.receiverWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
-            sleep(1)
+            wakeUntilSettingsReachable(app)
             let window = app.receiverWindow.frame
             XCTAssertFalse(window.isEmpty)
             print("AdaptiveLayout: requested \(orientation.rawValue), window \(window)")
@@ -766,6 +758,25 @@ final class AdaptiveLayoutTests: XCTestCase {
         window.coordinate(withNormalizedOffset: offset).tap()
     }
 
+    /// Touches the stream until Settings can be tapped: up to three touches, 5 s each. On a slow
+    /// hosted Duo a touch that lands while a rotation or a Settings dismissal is still settling
+    /// can leave the tray asleep (runs 47511597459, 47516883726, 47520521125); a person would
+    /// touch again. Each extra touch is logged, and the Duo shard step turns them into a warning.
+    /// One-touch wake is asserted by testAppMenuBarCanCollapseAndFollowsControlInactivity.
+    @MainActor @discardableResult
+    private func wakeUntilSettingsReachable(_ app: XCUIApplication) -> XCTWaiter.Result {
+        let settings = app.descendants(matching: .any)["Settings"].firstMatch
+        var woke = XCTWaiter.Result.timedOut
+        for attempt in 1...3 where woke != .completed {
+            if attempt > 1 { print("AdaptiveLayout: Settings not reachable, touch \(attempt)") }
+            wakeControls(app)
+            let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
+                                                      object: settings)
+            woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        }
+        return woke
+    }
+
     /// On a failure to reach Settings: which controls can be reached, and a kept screenshot.
     @MainActor
     private func reportReachableControls(_ app: XCUIApplication, _ name: String) {
@@ -814,10 +825,7 @@ final class AdaptiveLayoutTests: XCTestCase {
     /// Element at index N", #358).
     @MainActor
     private func assertControlsAvoidFold(_ app: XCUIApplication, band: CGRect, _ context: String) throws {
-        let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        wakeControls(app)
-        let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: settings)
-        let woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+        let woke = wakeUntilSettingsReachable(app)
         if woke != .completed { reportReachableControls(app, "settings-not-reachable-\(context)") }
         XCTAssertEqual(woke, .completed, "Settings is reachable (\(context))")
         let window = app.receiverWindow.frame
