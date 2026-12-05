@@ -168,3 +168,17 @@ Second sample: all jobs re-run (attempt 2), which also checks that the shards te
   was woken at 27 s, the loop spent 5 s finding Exit Demo, and reached Settings after the tray's 9 s
   auto-hide. 2aa2e901 checks Settings first in both orientation loops (run 8, 47546413181).
 - ios-duo failed closed (shard 1 failed).
+
+## Run 8: 47546413181 (2aa2e901: Settings checked first) — **green**
+
+Created 17:11:48Z. `mac` **13.0 min** (mac-tests 10.35, apple-builds 12.7: slow builds this hour);
+`ios-duo` **36.8 min**.
+
+| Shard | Boot | Wait | Download | Settle | Tests |
+| --- | --- | --- | --- | --- | --- |
+| 1 (26 tests) | 3.5 | 1.4 | 1.7 | 11.9 | 17.2 min (962 s), 0 failures |
+| 2 (7 tests) | 1.7 | 2.65 | 1.9 | 10.4 | 16.8 min (936 s), 0 failures |
+
+No accessibility-query timeouts and no extra wake touches. With the settle: run 7 (pass), run 7 attempt 2
+(25 of 26 + 7 of 7, one race fixed in 2aa2e901, no timeouts), run 8 (pass). Run 9 (602a4b24, R-005 fixes)
+is the next sample.
