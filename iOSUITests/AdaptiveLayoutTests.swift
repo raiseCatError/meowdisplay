@@ -769,24 +769,27 @@ final class AdaptiveLayoutTests: XCTestCase {
     /// On a failure to reach Settings: which controls can be reached, and a kept screenshot.
     @MainActor
     private func reportReachableControls(_ app: XCUIApplication, _ name: String) {
-        // One snapshot: querying buttons one by one can wait minutes on a busy runner
-        // (run 47516883726 timed out evaluating that query).
+        // One snapshot, read once: querying buttons one by one, or the app's debugDescription,
+        // can wait minutes on a busy runner (run 47516883726 timed out evaluating that query).
         var buttons: [String] = []
+        var named: [String] = []
         if let root = try? app.snapshot() {
             var pending = [root]
             while let element = pending.popLast() {
                 pending.append(contentsOf: element.children)
+                let place = "\(Int(element.frame.midX)),\(Int(element.frame.midY))"
                 if element.elementType == .button, element.isEnabled {
-                    buttons.append("\(element.label)@\(Int(element.frame.midX)),\(Int(element.frame.midY))")
+                    buttons.append("\(element.label)@\(place)")
+                }
+                // Where Settings and Keyboard are, and what they are (frame, type, enabled).
+                if ["Settings", "Keyboard"].contains(element.identifier) || ["Settings", "Keyboard"].contains(element.label)
+                    || element.label.contains("Gear") {
+                    named.append("\(element.elementType.rawValue) '\(element.label)' \(element.frame) enabled \(element.isEnabled)")
                 }
             }
         }
-        print("AdaptiveLayout: \(name): buttons \(buttons)")
-        // Where Settings and Keyboard are, and why they can't be reached (frame, hittable, type).
-        for line in app.debugDescription.split(separator: "\n")
-        where line.contains("'Settings'") || line.contains("'Keyboard'") || line.contains("Gear") {
-            print("AdaptiveLayout: \(name): tree \(line.trimmingCharacters(in: .whitespaces))")
-        }
+        print("AdaptiveLayout: \(name): enabled buttons \(buttons)")
+        print("AdaptiveLayout: \(name): Settings/Keyboard \(named)")
         keep(app, name)
     }
 

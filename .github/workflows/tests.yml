@@ -612,6 +612,11 @@ jobs:
               status=1
             fi
           done
+          # openSettings touches again when one touch left Settings asleep; keep that visible.
+          retries=$(grep -c "AdaptiveLayout: Settings not reachable, touch" "$log" || true)
+          if (( retries > 0 )); then
+            echo "::warning::Settings needed more than one touch to wake $retries time(s); see 'Settings not reachable' in the log"
+          fi
           exit "$status"
 
   # The Duo verdict (the `ios-duo` name the promotion gate, release publication and the dev
