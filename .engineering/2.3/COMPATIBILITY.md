@@ -81,3 +81,20 @@ Gaps (deliberately not recorded):
   engine with ScreenCaptureKit. Not host-testable as is.
 - Transport negotiation beyond TCP: 2.0's hello offers `transports: ["tcp"]`, recorded; QUIC is not offered by
   2.0, so there is nothing to replay.
+
+## Session 5 (2026-12-06): the four remaining gaps, and the seam each needs
+
+#368 is unchanged (78b9f330). Under #363's workflow, in the integration candidate #378, it was green
+(run 47682464003), including the `android` replay. None of the four gaps below was closed this session. Each one
+needs a production seam that the brief does not allow adding only for a recording. They are listed here so
+the next session can add each one with its own review:
+
+| Gap | What 2.0 reads | Seam needed in the Mac sender | Risk if added |
+| --- | --- | --- | --- |
+| Granted Remote Finder | `state: granted` with the folder list, then `list` and `read` replies | inject the folder roots (today the real home folders) behind a protocol that a test can fill with a temporary tree | low: DEBUG-only injection, same pattern as `refuseCaptureForTesting()` |
+| Clipboard transfer | `event`, `read`, `data`, `readEnd`, and a granted state | the clipboard hub asks the owner through a UI presenter; a test presenter that answers "allow" | medium: the consent path itself. The seam must not be able to grant in release builds (compile it out) |
+| Window-mode workspace | catalog, thumbnails, icons, backdrop, window close | a capture engine protocol in place of ScreenCaptureKit, with a fake engine that serves fixed windows | high: Window mode's engine is large; this is a refactor, not a seam |
+| QUIC with 2.0 | none: 2.0 offers `transports: ["tcp"]` only | none | nothing to replay |
+
+Remote Finder and clipboard are the next two to do, each in its own PR with a review of the consent path.
+No physical Android device was used.

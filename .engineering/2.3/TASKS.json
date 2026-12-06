@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-06",
+  "updated": "2026-12-07",
   "tasks": [
     {
       "id": "CI-01",
@@ -148,7 +148,7 @@
       "status": "implemented_dry_checked",
       "branch": "feature/23-embedded-tailscale",
       "acceptance": "Release jobs fail closed without a verified framework; signed export and IPA compared with a verified reference. No release run.",
-      "evidence": "SESSION-4-LOG.md Tailscale 2, 10; REVIEWS.md R-009"
+      "evidence": "SESSION-4-LOG.md Tailscale 2, 10; REVIEWS.md R-009; session 5: final DMG check fail-closed, per-arch signature checks, BUILD-INFO bound to slice digests, notices from all architectures"
     },
     {
       "id": "TS-04",
@@ -156,15 +156,15 @@
       "title": "Packaging and supply-chain review (Codex)",
       "status": "reviewed_open_findings",
       "acceptance": "Every finding fixed or recorded for the owner",
-      "evidence": "REVIEWS.md R-009: High 3, rest of High 2, Medium 4 and 8 open"
+      "evidence": "REVIEWS.md R-009 and R-011. Open: publication digest binding (R-011 2), iOS fresh-job verify (R-011 3), license text comparison (R-011 6), checker enforces order not execution (R-011 7)"
     },
     {
       "id": "TS-05",
       "priority": "P0",
       "title": "R-009: TestGetRemoteAddr flake, more frequent with patch 0001",
-      "status": "open_shipping_gate",
+      "status": "fixed_pending_review_and_ci",
       "acceptance": "Explained and fixed, or 0001 changed, before the integrated option ships",
-      "evidence": "SESSION-4-LOG.md Tailscale 9"
+      "evidence": "TAILSCALE.md session 5: mechanism shown in C (unp_gc flush of a descriptor held only in transit); 0003 v2 (#375 5212d203): 100/100 TestGetRemoteAddr, race clean, 7/7 mutations caught; REVIEWS.md R-010 (round 1 answered), R-012 (round 2)"
     },
     {
       "id": "TS-06",
@@ -200,6 +200,44 @@
       "branch": "fix/23-display-scaling-hint",
       "acceptance": "One sentence in the Displays tab footer, localized key; CI green",
       "evidence": "#376 89adec89, run 47658334944"
+    },
+    {
+      "id": "CI-07",
+      "priority": "P1",
+      "title": "Pinned, digest-checked XcodeGen in CI and the credentialed release jobs",
+      "status": "implemented",
+      "branch": "ci/23-pinned-xcodegen",
+      "pr": "#377",
+      "acceptance": "Every xcodegen in tests.yml, release-mac.yml sign and release-ios.yml upload comes from install-xcodegen.sh (2.49.0, SHA-256); the checker refuses mutable installs in environment-bound jobs",
+      "evidence": "#377 29d9d9bd green; 53f54de4 adds the failing-version-command refusal"
+    },
+    {
+      "id": "INT-01",
+      "priority": "P0",
+      "title": "Session 5 non-Tailscale integration candidate and merge-approval manifest",
+      "status": "verified",
+      "branch": "integration/23-session5",
+      "pr": "#378 (DO NOT MERGE)",
+      "acceptance": "dev plus #371 #363 #377 #364 #365 #368 #373 #372 #376 merge clean and the full Tests run is green",
+      "evidence": "run 47682464003 green on 60d844f1, including both Duo shards; MERGE-MANIFEST.md"
+    },
+    {
+      "id": "PERF-03",
+      "priority": "P1",
+      "title": "QUIC media frames copied on every chunk (copy-on-write)",
+      "status": "verified_host",
+      "branch": "perf/23-quic-media-assembly",
+      "pr": "#379",
+      "acceptance": "Before/after numbers from the real assembler; a test for interleaved partial frames",
+      "evidence": "PERFORMANCE.md session 5: 4.4x (1.5 MB) and 5.3x (6 MB) per keyframe on the host"
+    },
+    {
+      "id": "AND-04",
+      "priority": "P2",
+      "title": "Android 2.0 gaps: granted Remote Finder, clipboard transfer, Window-mode workspace",
+      "status": "planned_needs_seams",
+      "acceptance": "Each recorded and replayed in the v2.0.0 core through a DEBUG-only seam, consent path reviewed",
+      "evidence": "COMPATIBILITY.md session 5 (seam per gap)"
     }
   ]
 }

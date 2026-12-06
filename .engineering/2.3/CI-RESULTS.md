@@ -271,3 +271,14 @@ Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-
 | 47661559601 | #368 78b9f330 | `ios-duo` failed; `mac`, `android` (new Kotlin replay), `release-tooling` green | Duo: `AdaptiveLayoutTests.testDemoStreamControlsStayInsideTheWindowInBothOrientations`, "Settings is reachable after a touch": the old workflow's touch/wake flake class again (#368 changes no iOS source). Same resolution: #363 first |
 | 47663377401 | #375 6119fc52 | `tailnet-apps` failed; every other job green, including both #363-style Duo shards (29 and 35 min) | the patch-test step exited 1 with no output: with `-v`, go test prints the failure reason before `--- FAIL`, the reason grep found nothing and `set -e` + pipefail ended the script silently. Fixed e7323b5c (whole-log search, `|| true`), checked with a stand-in go for all four outcomes |
 | 47668306112 | #375 e7323b5c | `tailnet-apps` **green** (33.6 min, cache miss) | first framework-enabled app build: sizes, load and launch in SESSION-4-REPORT.md 3. Flake hit on attempt 1, passed on 2 |
+
+## Session 5 (2026-12-06 UTC)
+
+| Run | PR / head | Result | Notes |
+| --- | --- | --- | --- |
+| 47682464003 | #378 60d844f1 (integration candidate: dev + #371 #363 #377 #364 #365 #368 #373 #372 #376) | **green**, 57 min wall | `mac-tests` 9, `apple-builds` 12, `android` 8 (includes #368's Kotlin replay), `duo-tests` 49 and 43 min. #368's Duo flake did not recur under #363's workflow. Ran alongside #377's run, so the Duo shards shared macOS runners |
+| 47682324144 | #377 29d9d9bd | **green**, 38.5 min wall | pinned XcodeGen; Duo shards 37 and 32 min |
+| 47688551951 | #377 53f54de4 | see below | the failing-version-command refusal |
+| 47689825047 | #379 da4d4c43 | `mac` green (runs the new QUIC test); `ios-duo` see below | QUIC assembly |
+| 47682679599 | #375 a32eee06 | cancelled | superseded by a later push |
+| 47690285227 | #375 5212d203 | superseded by a373b373 | v2 rework |

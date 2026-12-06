@@ -154,3 +154,64 @@ for another platform), release workflow checker, Ruby release tests 202/0 failur
 **Open shipping gate tracked here: the `TestGetRemoteAddr` flake.** Upstream's test fails without our patches
 (8/100) and more often with them (22/100; builds with 0001: 14/100 vs 4/100 without). Patch 0001 (fd
 ownership) probably widens an upstream race. Not explained. Details: SESSION-4-LOG.md, Tailscale 9.
+
+## R-010 (2026-12-06, session 5): Codex, the R-009 root cause and patch 0003 round 1 (`d0bf1728`, `87c1ae93`, `5812b943`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-r009-{brief,codex}.md`. Verdict: the evidence strongly
+supports the Darwin `unp_gc` diagnosis. Keep 0001. Hold 0003 until its teardown is fixed. All five findings
+were answered by the v2 rework in #375 5212d203 (TAILSCALE.md session 5).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | A full listener queue blocks `Sendmsg` while it holds `sendMu`, so teardown cannot wake it and every retained copy is stranded | **Fixed**: no lock across `SendmsgN`; the loop is a counted user of the socket; `shutdown()` wakes it; `TsnetClose` shuts its listeners down. Test `TestASendBlockedOnAFullQueueIsWokenByShutdown` |
+| 2 | High | A failed receive (EMSGSIZE, truncated record) pins the sender's copy; the app's accept loop ends and the listener stays open | **Fixed**: sequence-numbered records release by number; partial, short send and EMSGSIZE are terminal; the app closes the listener when its loop ends. Tests for partial, lost descriptor, EAGAIN, and a Swift test |
+| 3 | Medium | Teardown drains in-flight copies while a `TsnetAccept` already holding `ln` is still receiving | **Fixed**: receives register under the map lock; the drain waits for the last one. Test `TestTeardownKeepsInFlightCopiesUntilAReceiveUnderWayEnds` |
+| 4 | Medium | `fstat` identity can collide or fail silently | **Fixed**: listener-local sequence numbers replace identity |
+| 5 | Medium | Swift `Listener.close()` publishes `closed` before `shutdown`; the number can be reused in between (pre-existing) | **Fixed**: `shutdown` under the listener lock |
+
+Each fix has a mutation that its test catches (7 of 7, `s5/r009/mutate-v2.sh`).
+
+## R-011 (2026-12-06, session 5): Codex, packaging and supply chain (`2da96f76`, `575258bd`, `d5525781`, #377)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-packaging-{brief,codex}.md`. Fixes in #375 779e1c44 and
+#377 53f54de4. After the fixes, the packaging suite caught 32 damaged builds out of 32, with the intact ones passing (re-run on 5212d203; DMGs
+not mounted locally, unmounted copies checked). Two cases are new: an x86_64 slice
+without the runtime flag, and a second build-info header).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | `tailnet-apps` exports `MEOW_TAILNET_REFERENCE` to the packaging suite, so the plain-DMG case fails (reproduced locally) | **Fixed**: the suite clears both variables and sets them per case |
+| 2 | Medium | Publication's digest exception is not bound to the bytes `verify-artifacts` checked; `record` re-downloads by pattern | **Open**: carry verify-artifacts' hashes (or artifact IDs) into `record` and publication. Needs a release-workflow change and a release candidate to test |
+| 3 | Medium | The iOS reference is writable by the build it checks (same runner user) | **Open**: verify and upload the IPA in a fresh job that stages its own reference from the framework job's digest. Owner decision: it changes the credentialed iOS release job |
+| 4 | Medium | Fail-open verifier paths: helper without its exec bit, `find` status lost, `codesign \| grep -q` under pipefail | **Fixed**: helper required when a reference exists, `find` output captured with status checked, entitlements captured before matching |
+| 5 | Medium | Hardened runtime, authority and timestamp checked on the host architecture only | **Fixed**: `codesign --architecture` per slice in both verifiers; mixed-signature fixture built with lipo |
+| 6 | Medium | Notices parser: first magic anywhere, rows outside the record, `=>` ignored; license text not compared | **Partly fixed**: strict parser (16-aligned header, inline flag, uvarint lengths, sentinels, Go version, exactly one header, `=>` rejected); tests assert the intended diagnostic. **Open**: comparing notice text with the license files of the verified module sources |
+| 7 | Medium | The workflow checker enforces text order, not execution; mutable tools still reachable (setup-ruby bundler cache, runner tools) | **Open**: needs one unconditional entry point per job that the checker can require. Recorded for the owner; the two release jobs use SHA-pinned actions and `Gemfile.lock` has checksums |
+| 8 | Low | The XcodeGen installer accepted a failing version command | **Fixed** (#377 53f54de4) |
+
+Still needs a real signed release candidate: Developer ID export behaviour (does export keep the runtime
+flag; checked at export time by `verify-app-bundle.sh`), notarization, and mounting the real DMG in CI.
+No reproducibility claim is made for the framework build.
+
+## R-012 (2026-12-06, session 5): Codex, patch 0003 round 2 (`5212d203`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-r009-round2-{brief,codex}.md`. The first attempt stopped
+when Codex's provider flagged its web search of kernel sources (`s5-r009-round2-codex-attempt1.log`). The
+second attempt reviewed local files only. Verdict: the rework protects the ordinary single-reader handoff and
+fixes the Swift shutdown race. Hold 0003 for the cases below. Fixes in #375 8c8cc43c (Go, packaging) and
+a373b373 (app).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | Concurrent `TsnetAccept`s can interleave reads and split one record between them (pre-existing, now also breaks sequence release) | **Fixed**: `recvMu` serializes reads; `broken` stops every read after a damaged record; shutdown takes no part in it. Tests `TestConcurrentAcceptsEachReadAWholeRecord`, `TestNoAcceptReadsAfterADamagedRecord` |
+| 2 | High | `TsnetClose` can miss a listener that `TsnetListen` publishes after the snapshot | **Fixed**: `server.closed` set in the snapshot's critical section; `publish` refuses and `TsnetListen` unwinds. Test `TestAListenerIsNotPublishedAfterItsServerClosed` |
+| 3 | High for C callers that close concurrently | An accept under way reads the integer fd that C may close and reuse | **Documented** in `tailscale.h` (never close while an accept is under way). The apps' `Listener.close()` already follows the rule. Not changed for other C callers |
+| 4 | Medium | A listener torn down between accept and `getremoteaddr` gives a nil address; a failed accept loop leaves the service dead while the tailnet reports running | **Fixed (second part)**: the app closes all listeners when one loop ends unexpectedly, and the next poll reopens every service. Mutation caught by `testAListenerWhoseAcceptFailsIsClosedAndOpenedAgain`. **Accepted (first part)**: it happens only while the listener is being torn down. Cost: when it happens, connections bridged on the other services are closed too. That case is rare (C's descriptor table full, or a partial record) |
+| 5 | Medium | After a terminal failure, queued rights stay on C's end until C closes it | **Documented** in `tailscale.h`; the app closes the listener when its loop ends |
+| 6 | Medium | The 0001 marker `main.newConn` exists upstream (introduced in session 5 when v2 dead-stripped `recvAcceptRecord`) | **Fixed**: 0001's `recvAcceptRecord` is the production reader again; `build-libtailscale.sh` refuses a marker that the pinned source defines (checked against the pristine tree: today's markers pass, `main.newConn` and an upstream method are refused) |
+| - | Low | `SO_NOSIGPIPE` error ignored | **Fixed**: `TsnetListen` fails on it |
+| - | Test evidence | The drain test registered a receive by hand; the mutation driver counted any failure | **Fixed**: `TestTeardownDuringARealAcceptKeepsItsConnectionLive` goes through a real `TsnetAccept`. `mutate-v3.sh` counts a mutation only if its own test prints `--- FAIL` or times out: 12 of 12. **Not changed**: the full-queue test infers blocking from 100 ms, and the server-close test uses a listener with no workers. Mutations still catch both |
+
+Verified after the fixes: 25 patch tests pass, `TestGetRemoteAddr` 10 of 10, race detector clean,
+`verify-framework.sh` ok on the rebuilt framework (stable Xcode 27.1), packaging suite 32 of 32,
+Swift `IntegratedTailnetTests` 28 of 28.

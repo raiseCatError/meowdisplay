@@ -152,3 +152,64 @@ Detail in SESSION-4-LOG.md (Tailscale 1-10) and REVIEWS.md R-009. Owner QA: TAIL
 - Load cost on a host process (Apple silicon): +5.1 MiB, +7 threads, dlopen 1.2 s.
 - **Open (shipping gates)**: the `TestGetRemoteAddr` flake and its link to patch 0001; Codex High 3
   (XcodeGen in credentialed jobs) and the rest of High 2; notices completeness; real-tailnet QA by the owner.
+
+## Session 5: R-009, the `TestGetRemoteAddr` short read (2026-12-06 UTC)
+
+**Mechanism (shown in C, without Go).** libtailscale's accept loop sends each accepted connection's descriptor
+to C over the listener's Unix socketpair (`sendmsg`, SCM_RIGHTS), then closes its own copy. In transit, the socket is held only
+by the message. On Darwin, when any Unix-domain socket closes while descriptors are in flight, the kernel
+schedules its in-flight descriptor collector (`unp_gc`). During `recvmsg`'s externalize window it can treat
+the in-transit socket as garbage and flush it (`sorflush`). C then receives a live descriptor number whose
+socket reads EOF: "conn N: short read: 0". Patch 0001 closes more sockets sooner, so the collector runs more
+often, which explains why 0001 raised the failure rate. It is not a bug in 0001.
+
+Evidence (T7 `scratch/23-mission/s5/r009/`):
+
+- `kern/unpgc.c`, C only: when the sender closes first, 34 and 190 EOFs per 100,000 transfers without
+  churn, and 538 and 483 with a thread churning Unix socket closes. When the sender keeps its reference
+  until receipt: 0 EOFs in 400,000 transfers.
+- `cmp/summary.txt`, round-robin, prebuilt test binaries, `TestGetRemoteAddr` 100 runs each: unpatched 5
+  failures, 0001 alone 11, 0002 alone 0, 0001+0002 12, 0001+0002+0003 0 (Fisher p = 0.0003 against
+  0001+0002). `cmp/P123-extended.log`: 300 of 300 passed.
+- Regression test `TestAcceptedConnectionsSurviveConcurrentUnixSocketCloses`: 513 EOFs in 20,000 rounds
+  without 0003, 0 with it.
+- What would falsify it: an EOF with the sender still holding its copy. None in 400,000 C transfers, 400
+  `TestGetRemoteAddr` runs or the regression test.
+
+**Fix: patch 0003.** The sender keeps its copy until C has received the record. Round 1 used `fstat` socket
+identity and a send mutex. Codex round 1 (REVIEWS.md R-010) found five problems: a lock held across a send
+that could block forever, a failed receive pinning the copy, a teardown drain racing an accept already under
+way, identity collisions, and a Swift shutdown race. The v2 rework (#375 5212d203):
+
+- No lock is held across `SendmsgN`. The accept loop is one of the listener socket's two users, so the
+  socket stays open while it sends. `shutdown()` wakes a blocked send and closes the tsnet listener.
+  `TsnetClose` calls it for every listener of the server. `SO_NOSIGPIPE` is set on the Go end on Darwin
+  (Linux uses Go's EPIPE handling).
+- Each record carries a listener-local sequence number in its last 8 bytes (IP field: 56 bytes). A record
+  read whole releases the sender's copy by its number, even when its descriptor was dropped. A short send, a
+  partial record or EMSGSIZE is terminal for the listener. EAGAIN before any byte is not, so non-blocking C
+  callers still poll.
+- `TsnetAccept` registers itself (`receiving++`) under the map lock. The last user's drain waits until no
+  receive is under way.
+- Swift: `Listener.close()` shuts the descriptor down under its lock, and the app closes a listener whose
+  accept loop ended.
+
+Verified locally: the patch tests pass (21 tests), including six new deterministic tests, one for each path.
+`TestGetRemoteAddr` passed 10 of 10 in the script and 100 of 100 in a separate run of the v2 build. The
+race detector was clean. Seven mutations of the patched source each failed their test. The Swift
+`IntegratedTailnetTests` passed 28 of 28 (swiftc and xctest on the host).
+Codex round 2 (REVIEWS.md R-012) held 0003 again. Its findings: concurrent accepts could split a record,
+`TsnetClose` could miss a listener being published, the 0001 marker was upstream's too, and the app left a
+dead service reported as running. The v3 fixes (#375 8c8cc43c, a373b373):
+
+- One accept reads at a time (`recvMu`), and none after a damaged record.
+- A closed server publishes no listener.
+- The C close rules are in `tailscale.h`.
+- 0001's own reader is linked again, and the build refuses a marker that upstream already defines.
+- The app reopens its services when an accept loop ends.
+
+Verified: 25 patch tests, 10/10 and race clean in the script, 12 of 12 mutations each failing their own test,
+`verify-framework.sh` on the rebuilt framework, packaging 32/32, Swift 28/28. Codex round 3: REVIEWS.md R-013.
+CI: CI-RESULTS.md session 5.
+
+Not verified: a real tailnet, a physical iPhone or iPad, and macOS 12/13 hosts.

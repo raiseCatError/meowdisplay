@@ -86,3 +86,25 @@ cases, 2,000 random samples, contiguous and segmented `CMSampleBuffer`s, read ba
 
 Adaptive streaming: not started this session (no measured bottleneck to act on without the #123 hardware
 protocol). The packaging and Annex-B work are the host-measurable per-frame costs found so far.
+
+## Session 5: QUIC media frames were copied on every chunk (#379, da4d4c43)
+
+`ReceiverFramePipeline.ingestQUICMedia` copied the channel's `QUICFrameAssembler` out of `mediaAssemblers`,
+appended the chunk and wrote it back. While the dictionary still held the original, the assembler's `Data`
+was shared, so each append copied every byte buffered so far (copy-on-write). A frame spanning k receive
+chunks (256 KiB each) cost O(k²) bytes of copying on the receiver's pipeline actor. Fix: take the assembler
+out (`removeValue`) before the append, so its buffer is uniquely referenced.
+
+Measured with `scripts/perf/quic-media-assembly-bench.swift` (`swiftc -O`, Apple silicon host, real
+`QUICFrameAssembler`, both call patterns, best of 5, per frame):
+
+| Frame | Before | After | Speed-up |
+| --- | ---: | ---: | ---: |
+| P-frame 40 KB | 5.0 µs | 4.9 µs | 1.0× |
+| keyframe 1.5 MB | 798 µs | 183 µs | 4.4× |
+| keyframe 6 MB | 4.16 ms | 0.79 ms | 5.3× |
+
+Host only. Not measured on a device: an iPad's absolute numbers differ, but the quadratic term is the same.
+It applies only to QUIC sessions; TCP framing does not use the assembler. Test:
+`testInterleavedPartialFramesOnTwoChannelsEachArriveWhole` (partial video and audio frames interleaved across
+receives). CI builds and runs it. The local disk is below the build floor.
