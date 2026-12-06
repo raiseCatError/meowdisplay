@@ -210,6 +210,24 @@ Created 17:49:43Z. `mac` passed at 18:01:15 (**11.5 min**; mac-tests 9.9, apple-
 
 No accessibility-query timeouts, no extra wake touches, no warnings. The same five skips as run 8.
 
+## Session 2, run 10: 47607833724 (02dc8fc4: tiers, touch probe, host behavior merged) — **green**
+
+Comprehensive tier (the PR changes CI files). Created 04:21:48Z. `mac` passed at 04:34:16 (**12.5 min**;
+mac-tests 7.7, down from 9.9 in run 9 with #371's host tests in; apple-builds 12.2). `ios-duo` passed at 05:03:35
+(**41.7 min**).
+
+| Shard | Boot | Wait | Settle | Tests |
+| --- | --- | --- | --- | --- |
+| 1 (26 tests) | 6.3 | <0.4 | 15.2 | 18.9 min: 21 passed, 5 skipped by design |
+| 2 (7 tests) | 2.0 | 3.8 | 11.0 | 15.6 min: 7 passed |
+
+Touch probe: 0 wake retries in either shard (the warning step never fired); no accessibility-query timeouts.
+Shard 1's slow boot (6.3 min against 2.0) plus the fixed 15-min settle put `ios-duo` 3.8 min over run 9: on the
+comprehensive tier the critical path is boot + 15-min settle + the larger shard, about 35 to 42 min. The
+comprehensive tier runs only on PRs into and pushes to main and release/*, manual runs, and CI-file changes; a
+routine PR into dev runs host tests only (`mac`, about 12.5 min) and dev pushes run the 7-test platform suite.
+The 15 to 25 min comprehensive target is **not met**; the settle (D-007/D-009) is the largest single cost.
+
 ## Summary of the redesign runs
 
 | Run | Head | `mac` | `ios-duo` | Duo result |
@@ -221,5 +239,6 @@ No accessibility-query timeouts, no extra wake touches, no warnings. The same fi
 | 8 | 2aa2e901 | 13.0 | **36.8** | green |
 | 9 | 602a4b24 | 11.5 | **37.9** | green |
 | probe #369 (no Duo) | cf3f2418 | 11.3 (+3.5 queue) | skipped | - |
+| 10 (session 2) | 02dc8fc4 | 12.5 | **41.7** | green, 0 wake retries (probe) |
 
 Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-query timeouts in 8 shard runs.
