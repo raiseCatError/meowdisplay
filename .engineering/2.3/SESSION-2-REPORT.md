@@ -19,12 +19,12 @@ not measured), **Blocked** (needs the owner or hardware).
 | --- | --- | --- |
 | Duo test audit: every one of the 33 CI UI tests mapped to behavior, platform need and host coverage | Implemented, verified by reading | DUO-TEST-AUDIT.md |
 | Duo tiers: host on every PR, 7-test platform suite on dev pushes, complete suite for promotion and unsure cases (D-011) | Implemented (#363), verified | 185 CI-script tests; run 10 green; promotion gate rejects `platform-suite` (tested) |
-| First touch never normalized by retries: touch probe (surface + window counts), received-touch failures fail at once (D-011, replaces D-010) | Implemented (#371 + #363), verified | run 10: 0 retries, green; the window counter's first CI run is run 11 (see §2) |
+| First touch never normalized by retries: touch probe (surface + window counts), received-touch failures fail at once (D-011, replaces D-010) | Implemented (#371 + #363), verified | runs 10 and 11 green with 0 wake retries; run 11 is the first with the window counter |
 | Auto-hide countdown extracted as a host-tested value type that production drives | Implemented (#371), verified | ControlAutoHideCountdownTests incl. 300-seed model check; mutations caught |
 | Calculator O(n²) → linear, canonical equivalence kept, regression benchmark | Implemented (#371), verified | 4,000 lines 6.68 → 1.24 s; ratio test; 2,000-sheet equivalence; mutation caught |
 | D-013: keep the Mac app build in `mac-tests` | Decided by measurement | separating it saved 1.2 min but grew apple-builds 3–4 min |
 | Routine PR ≈ 5–10 min | **Partial** | a routine PR into dev runs host checks only: `mac` 12.5 min (mac-tests 7.7, apple-builds 12.2 is the floor). Not met |
-| Comprehensive ≈ 15–25 min | **Not met** | run 10: 41.7 min (boot + the 15-min settle D-009 + an 18.9-min shard). Now only on promotion, CI changes and unsure runs |
+| Comprehensive ≈ 15–25 min | **Not met** | runs 10 and 11: 41.7 and 34.3 min (boot + the 15-min settle D-009 + a 14–19 min shard). Now only on promotion, CI changes and unsure runs |
 | Focused local check ≈ 1–3 min | Implemented | `-only-testing:` a class runs in about 1 min incremental (e.g. TailnetRelayTests 10 tests + build ≈ 70 s) |
 | Android 2.0: what today's Mac sends, replayed in the released v2.0.0 core | Implemented (#368), verified locally; CI pending on 208c1275 | first-connection recording, per-step replay; 4 Kotlin tests pass against v2.0.0; 6 fixture mutations caught (3 before R-007, 3 after) |
 | Streaming host benchmark + optimization | Implemented (perf/23-streaming-bench), verified | Annex-B split 6.8–8.3× faster (PERFORMANCE.md lead 3), equivalence on 3,000 random frames, mutation caught |
@@ -41,7 +41,7 @@ not measured), **Blocked** (needs the owner or hardware).
 | baseline medians | | 16.0 | 47.0 | |
 | session 1 runs 7–9 | | 11.5–13.0 | 35.6–37.9 | 15-min settle |
 | 10: 47607833724 | 02dc8fc4 | 12.5 | 41.7 | tiers + probe; 0 wake retries; shard 1 boot 6.3 min |
-| 11: 47611626320 | 23e34f9a | RUN11_MAC | RUN11_DUO | window counter, `full` output, attribute parsing |
+| 11: 47611626320 | 23e34f9a | 12.7 | 34.3 | window counter, `full` output, attribute parsing; 0 wake retries |
 
 Required-check semantics are unchanged: `mac`, `conventional`, `release-tooling` and `android` on dev; the promotion
 gate on main and release/* still requires the complete Duo suite on the tested products, and now refuses a

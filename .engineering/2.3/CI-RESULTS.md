@@ -228,6 +228,20 @@ comprehensive tier runs only on PRs into and pushes to main and release/*, manua
 routine PR into dev runs host tests only (`mac`, about 12.5 min) and dev pushes run the 7-test platform suite.
 The 15 to 25 min comprehensive target is **not met**; the settle (D-009) is the largest single cost.
 
+## Session 2, run 11: 47611626320 (23e34f9a: window count, `full` output, attribute parsing) — **green**
+
+Comprehensive tier. Created 05:08:55Z. `mac` passed at 05:21:37 (**12.7 min**; mac-tests 10.3, apple-builds 12.4).
+`ios-duo` passed at 05:43:12 (**34.3 min**, the fastest comprehensive verdict so far).
+
+| Shard | Boot | Wait | Settle | Tests |
+| --- | --- | --- | --- | --- |
+| 1 (26 tests) | 2.5 | 2.6 | 12.7 | 14.6 min: 21 passed, 5 skipped by design |
+| 2 (7 tests) | 3.7 | 1.6 | 13.2 | 14.3 min: 7 passed |
+
+First run of the probe's window counter (R-006 #2): no wake retries, no failures, no warnings, so the
+recognizer does not disturb touch delivery on the hosted Duo. mac-tests took 10.3 min here against 7.7 in run 10
+(same tests; runner variance).
+
 ## Summary of the redesign runs
 
 | Run | Head | `mac` | `ios-duo` | Duo result |
@@ -240,5 +254,6 @@ The 15 to 25 min comprehensive target is **not met**; the settle (D-009) is the 
 | 9 | 602a4b24 | 11.5 | **37.9** | green |
 | probe #369 (no Duo) | cf3f2418 | 11.3 (+3.5 queue) | skipped | - |
 | 10 (session 2) | 02dc8fc4 | 12.5 | **41.7** | green, 0 wake retries (probe) |
+| 11 (session 2) | 23e34f9a | 12.7 | **34.3** | green, 0 wake retries (surface + window probe) |
 
 Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-query timeouts in 8 shard runs.
