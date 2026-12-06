@@ -18,9 +18,9 @@ Last updated: 2026-12-06, end of session 2. **Read SESSION-2-REPORT.md next** (t
 | --- | --- | --- | --- |
 | `ci/23-validation-redesign` | 23e34f9a | #363 | `23-ci` |
 | `test/23-host-behavior` | 43edac96 | #371 (draft) | `23-host` |
-| `ci/23-android-20-fixture-guard` (local name `android/23-sender-messages`) | 06e42b4d | #368 | `23-android` |
+| `ci/23-android-20-fixture-guard` (local name `android/23-sender-messages`) | 208c1275 | #368 | `23-android` |
 | `perf/23-streaming-bench` | 39eb325f | none | `23-perf` |
-| `feature/23-embedded-tailscale` | b159b540 | none | `23-tailscale` |
+| `feature/23-embedded-tailscale` | a30417af | none | `23-tailscale` |
 
 Tailscale scratch (not in git): build output and Go toolchain/module cache at
 `/Volumes/T7Tmp/ai-dev/scratch/23-mission/tailscale/out` (rebuild with
