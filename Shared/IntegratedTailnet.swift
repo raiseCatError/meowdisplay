@@ -270,6 +270,9 @@ final class IntegratedTailnet: ObservableObject {
                     try? bridge.deliverInbound(connection, toLoopbackPort: loopbackPort,
                                                peerKey: connection.remoteAddress.flatMap(routing.peerKey(for:)))
                 }
+                // An accept that fails ends this listener (libtailscale shuts it down after a
+                // record it could not read whole): free its descriptor now, not at `stop`.
+                listener.close()
             }
         }
     }

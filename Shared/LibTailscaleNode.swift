@@ -279,11 +279,14 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         /// Wakes a blocked `accept` (it then throws); the descriptor is freed once none is running.
         func close() {
             let first: Bool = synced {
-                defer { closed = true }
-                return !closed
+                guard !closed else { return false }
+                closed = true
+                // Under the lock, so `releaseIfDone` cannot close the descriptor first and let its
+                // number be reused before this shuts it down.
+                shutdown(listener, SHUT_RDWR)
+                return true
             }
             guard first else { return }
-            shutdown(listener, SHUT_RDWR)
             releaseIfDone()
         }
 

@@ -49,8 +49,8 @@ fresh
 sed -i '' 's/^patch 0002-listener-cleanup.patch .*/patch 0002-listener-cleanup.patch 0000/' "$work/b/BUILD-INFO.txt"
 caught "a build without the pinned listener patch" "$here/verify-framework.sh" "$work/b"
 # Same length, so the Mach-O stays well formed and only the patched function's name is gone.
-fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$mac_fw/MeowTailnet"; redigest
-caught "a build that records the fd patch without its code" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/main\.newConn/main.newCoXn/g' "$mac_fw/MeowTailnet"; redigest
+caught_with "a build that records the fd patch without its code" "lacks main.newConn" "$here/verify-framework.sh" "$work/b"
 fresh; perl -0777 -pi -e 's/tailscale\.com\/logtail\/filch\.\(\*Filch\)\.Close/tailscale.com\/logtail.(*Logger).sendLocked/' \
   "$xcf/ios-arm64/MeowTailnet.framework/MeowTailnet"; redigest
 caught "a build with logtail's uploader" "$here/verify-framework.sh" "$work/b"
@@ -63,7 +63,7 @@ caught "notices for a module outside the build" "$here/verify-framework.sh" "$wo
 fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/thin" "$mac_fw/MeowTailnet"; redigest
 caught "a macOS slice without x86_64" "$here/verify-framework.sh" "$work/b"
 # BUILD-INFO.txt from one run beside a slice from another (a platform-only rebuild, a stale cache).
-fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"
+fresh; perl -0777 -pi -e 's/main\.newConn/main.newCoXn/g' "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"
 caught_with "a slice changed after BUILD-INFO.txt was written" "not the one BUILD-INFO.txt records" "$here/verify-framework.sh" "$work/b"
 fresh; sed -i '' '/^slice ios-arm64 /d' "$work/b/BUILD-INFO.txt"
 caught_with "a BUILD-INFO.txt without a slice's digest" "ios-arm64: the binary is not the one" "$here/verify-framework.sh" "$work/b"
@@ -170,7 +170,7 @@ cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/replaced.
 dmg_app replaced "$work/replaced.app"
 caught "a DMG whose framework binary was replaced, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
 cp -R "$work/signed.app" "$work/patched.app"
-perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/' "$work/patched.app/$fw_bin"; sign_app "$work/patched.app"
+perl -0777 -pi -e 's/main\.newConn/main.newCoXn/' "$work/patched.app/$fw_bin"; sign_app "$work/patched.app"
 dmg_app patched "$work/patched.app"
 caught "a DMG whose framework code was changed, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
 cp -R "$work/signed.app" "$work/truncated.app"

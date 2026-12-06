@@ -1,88 +1,149 @@
 diff --git a/tailscale.go b/tailscale.go
-index 83eb247..1ecddb5 100644
+index 83eb247..a1887c1 100644
 --- a/tailscale.go
 +++ b/tailscale.go
-@@ -65,21 +65,115 @@ type listener struct {
+@@ -10,6 +10,7 @@ import "C"
+ import (
+ 	"bytes"
+ 	"context"
++	"encoding/binary"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
+@@ -65,32 +66,187 @@ type listener struct {
  	// m maps the fd number C holds for an accepted connection (not our
  	// sender-side number; recvmsg installs a new one) to its remote IP.
  	m map[C.int]string
 -	// closeOnce closes fd exactly once, whoever tears the listener down first.
 -	closeOnce sync.Once
-+	// sendMu orders the accept loop's sends on fd with its teardown. users
-+	// counts the goroutines that use fd (the reader and the accept loop);
-+	// each calls cleanup once when done with it, and the last one closes
-+	// it, so fd's number is never used after it could be reused.
-+	sendMu sync.Mutex
-+	closed bool
-+	users  int
++	// fdMu guards users and shut. users counts the goroutines that use fd
++	// (the reader and the accept loop); each calls cleanup once when done
++	// with it, and the last one closes it, so fd's number is never used
++	// after it could be reused. A send holds no lock (it blocks while C's
++	// queue is full): the accept loop is itself a user, so fd stays open
++	// while it sends. shutdown wakes both users without closing fd.
++	fdMu  sync.Mutex
++	users int
++	shut  bool
 +
 +	// inFlight holds our descriptor for each connection sent to C and not
-+	// yet received, by socket identity. A descriptor whose only references
-+	// are in a message in transit is unreachable to Darwin's in-flight
-+	// descriptor collector (unp_gc) while recvmsg moves it into C's table,
-+	// which can then flush the socket: C reads EOF from a live connection
-+	// (review R-009). Holding our copy until C has its own prevents that.
-+	flightMu sync.Mutex
-+	inFlight map[sockID]int
-+}
-+
-+// sockID identifies an open socket independently of its descriptor number.
-+type sockID struct{ dev, ino uint64 }
-+
-+func socketID(fd int) (sockID, error) {
-+	var st syscall.Stat_t
-+	if err := syscall.Fstat(fd, &st); err != nil {
-+		return sockID{}, err
-+	}
-+	return sockID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, nil
++	// yet received, by the sequence number in its accept record. A
++	// descriptor whose only references are in a message in transit can be
++	// flushed by Darwin's in-flight descriptor collector (unp_gc); C then
++	// reads EOF from a live connection (review R-009). Holding our copy
++	// until C has its own prevents that. receiving counts TsnetAccept calls
++	// under way: after teardown (draining) the last of them closes what C
++	// never received, so a receive in progress keeps its sender's copy.
++	flightMu  sync.Mutex
++	nextSeq   uint64
++	inFlight  map[uint64]int
++	receiving int
++	draining  bool
 +}
 +
 +// sendConn passes connFd and its remote IP to C as one accept record and
 +// takes ownership of connFd: it is closed once TsnetAccept has received
-+// C's copy (see inFlight), or at once if nothing was delivered.
-+func (l *listener) sendConn(connFd int, rec []byte) error {
-+	id, idErr := socketID(connFd)
-+	if idErr == nil {
-+		l.flightMu.Lock()
-+		if l.inFlight == nil {
-+			l.inFlight = map[sockID]int{}
-+		}
-+		l.inFlight[id] = connFd
-+		l.flightMu.Unlock()
++// C's copy, at once if nothing was delivered, or when the listener is torn
++// down. Only the accept loop, a user of fd, calls it.
++func (l *listener) sendConn(connFd int, ip string) error {
++	l.flightMu.Lock()
++	if l.inFlight == nil {
++		l.inFlight = map[uint64]int{}
 +	}
-+	l.sendMu.Lock()
-+	var err error = syscall.EBADF
-+	if !l.closed {
-+		err = syscall.Sendmsg(l.fd, rec, syscall.UnixRights(connFd), nil, 0)
++	l.nextSeq++
++	seq := l.nextSeq
++	l.inFlight[seq] = connFd
++	l.flightMu.Unlock()
++
++	var rec [listenAddrLen]byte
++	copy(rec[:listenIPLen], ip)
++	binary.BigEndian.PutUint64(rec[listenIPLen:], seq)
++	l.fdMu.Lock()
++	usable := l.users > 0 && !l.shut
++	l.fdMu.Unlock()
++	n, err := 0, error(syscall.EPIPE)
++	if usable {
++		n, err = syscall.SendmsgN(l.fd, rec[:], syscall.UnixRights(connFd), nil, 0)
 +	}
-+	l.sendMu.Unlock()
-+	if err != nil || idErr != nil {
-+		// Nothing was delivered, or the descriptor cannot be matched on
-+		// receipt: close it now, as upstream does.
-+		if idErr == nil {
-+			l.flightMu.Lock()
-+			if l.inFlight[id] == connFd {
-+				delete(l.inFlight, id)
-+			}
-+			l.flightMu.Unlock()
-+		}
-+		syscall.Close(connFd)
++	if err == nil && n == len(rec) {
++		return nil
++	}
++	if n <= 0 {
++		// Nothing was delivered: ours is the only copy.
++		l.forget(seq)
++	} else {
++		// Part of a record is on the stream, so nothing after it can be
++		// framed: shut the listener down. Its drain closes connFd.
++		l.shutdown()
++	}
++	if err == nil {
++		err = fmt.Errorf("libtailscale: sent %d of %d bytes of an accept record", n, len(rec))
 +	}
 +	return err
 +}
 +
-+// received closes our copy of the connection C now holds as fd.
-+func (l *listener) received(fd int) {
-+	id, err := socketID(fd)
-+	if err != nil {
-+		return
-+	}
++// forget closes our copy of the connection sent as seq, if we still hold it.
++func (l *listener) forget(seq uint64) {
 +	l.flightMu.Lock()
-+	ours, ok := l.inFlight[id]
-+	delete(l.inFlight, id)
++	fd, ok := l.inFlight[seq]
++	delete(l.inFlight, seq)
 +	l.flightMu.Unlock()
 +	if ok {
-+		syscall.Close(ours)
++		syscall.Close(fd)
++	}
++}
++
++// beginReceive registers a TsnetAccept under way. The caller holds
++// listeners.mu and found this listener's entry: cleanup removes the entry
++// before it drains, so no receive begins after the drain.
++func (l *listener) beginReceive() {
++	l.flightMu.Lock()
++	l.receiving++
++	l.flightMu.Unlock()
++}
++
++// endReceive ends a TsnetAccept that read the record numbered seq (0 for
++// none): C holds that connection now, or it was lost, so our copy goes. The
++// last receive to end after teardown closes what C never received.
++func (l *listener) endReceive(seq uint64) {
++	var closing []int
++	l.flightMu.Lock()
++	if fd, ok := l.inFlight[seq]; ok && seq != 0 {
++		closing = append(closing, fd)
++		delete(l.inFlight, seq)
++	}
++	l.receiving--
++	if l.draining && l.receiving == 0 {
++		closing = append(closing, l.takeInFlightLocked()...)
++	}
++	l.flightMu.Unlock()
++	for _, fd := range closing {
++		syscall.Close(fd)
++	}
++}
++
++func (l *listener) takeInFlightLocked() []int {
++	var fds []int
++	for seq, fd := range l.inFlight {
++		fds = append(fds, fd)
++		delete(l.inFlight, seq)
++	}
++	return fds
++}
++
++// shutdown wakes both users of fd (the reader waiting for C to close its
++// end, a send waiting for C to accept) and ends the accept loop's Accept,
++// so both finish and the last closes fd. For TsnetClose, and for a stream
++// that can no longer be framed.
++func (l *listener) shutdown() {
++	l.fdMu.Lock()
++	if l.users > 0 && !l.shut {
++		l.shut = true
++		syscall.Shutdown(l.fd, syscall.SHUT_RDWR)
++	}
++	l.fdMu.Unlock()
++	if l.ln != nil {
++		l.ln.Close()
 +	}
  }
  
@@ -98,31 +159,84 @@ index 83eb247..1ecddb5 100644
  	}
  	listeners.mu.Unlock()
 -	l.closeOnce.Do(func() { syscall.Close(l.fd) })
-+	l.sendMu.Lock()
-+	l.closed = true
++	l.fdMu.Lock()
 +	l.users--
 +	last := l.users <= 0
 +	if last {
 +		syscall.Close(l.fd)
-+	} else {
-+		// Wake the other goroutine; it closes fd when it is done.
++	} else if !l.shut {
++		// Wake the other user; it closes fd when it is done.
++		l.shut = true
 +		syscall.Shutdown(l.fd, syscall.SHUT_RDWR)
 +	}
-+	l.sendMu.Unlock()
++	l.fdMu.Unlock()
 +	if last {
-+		// C can no longer accept (the entry is gone): records it never
-+		// received are discarded with its end.
++		// No new accept can begin (the entry is gone). Once none is under
++		// way, the records C never received go with its end.
++		var closing []int
 +		l.flightMu.Lock()
-+		for id, fd := range l.inFlight {
-+			syscall.Close(fd)
-+			delete(l.inFlight, id)
++		l.draining = true
++		if l.receiving == 0 {
++			closing = l.takeInFlightLocked()
 +		}
 +		l.flightMu.Unlock()
++		for _, fd := range closing {
++			syscall.Close(fd)
++		}
 +	}
  	if l.ln != nil {
  		l.ln.Close()
  	}
-@@ -271,12 +365,12 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ }
+ 
+-// listenAddrLen is the size of the fixed-size, NUL-padded record that
+-// carries each accepted connection's remote IP over the listener
+-// socketpair. Fixed size so TsnetAccept frames the stream with
+-// exact-size reads; 45 bytes covers the longest textual IP.
++// listenAddrLen is the size of the fixed-size record that carries each
++// accepted connection over the listener socketpair: its remote IP,
++// NUL-padded, in the first listenIPLen bytes (45 covers the longest textual
++// IP), then the sequence number that matches it to our copy of the
++// descriptor (big-endian; 0 for none). Fixed size so TsnetAccept frames the
++// stream with exact-size reads.
+ const listenAddrLen = 64
+ 
++const listenIPLen = listenAddrLen - 8
++
+ // conns tracks all the pipe(2)s allocated via tsnet_dial.
+ var conns struct {
+ 	mu sync.Mutex
+@@ -170,8 +326,22 @@ func TsnetClose(sd C.int) C.int {
+ 		return C.EBADF
+ 	}
+ 
++	// Wake this server's listeners: an accept loop blocked sending to a C
++	// side that no longer accepts would otherwise hold its descriptors.
++	var owned []*listener
++	listeners.mu.Lock()
++	for _, l := range listeners.m {
++		if l.s == s {
++			owned = append(owned, l)
++		}
++	}
++	listeners.mu.Unlock()
++	for _, l := range owned {
++		l.shutdown()
++	}
++
+ 	// TODO: cancel Up
+-	// TODO: close related listeners / conns.
++	// TODO: close related conns.
+ 	if !s.started {
+ 		// Server was never started, nothing to close.
+ 		return 0
+@@ -266,17 +436,18 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 	}
+ 	sp := fds[1]
+ 	fdC := C.int(fds[0])
++	noSigPipe(sp)
+ 
+ 	listeners.mu.Lock()
  	if listeners.m == nil {
  		listeners.m = map[C.int]*listener{}
  	}
@@ -138,18 +252,33 @@ index 83eb247..1ecddb5 100644
  	cleanup := func() { listener.cleanup(fdC) }
  	go func() {
  		// fdC is never written to, so trying to read from sp blocks
-@@ -315,9 +409,7 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
- 			var addrRec [listenAddrLen]byte
- 			copy(addrRec[:], ip)
- 
+@@ -304,29 +475,22 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 				continue
+ 			}
+ 			ip := extractIP(netConn.RemoteAddr().String())
+-			if len(ip) >= listenAddrLen {
++			if len(ip) >= listenIPLen {
+ 				if s.s.Logf != nil {
+-					s.s.Logf("libtailscale.accept: remote address %q does not fit in a %d-byte record", ip, listenAddrLen)
++					s.s.Logf("libtailscale.accept: remote address %q does not fit in a %d-byte record", ip, listenIPLen)
+ 				}
+ 				netConn.Close()
+ 				syscall.Close(int(connFd))
+ 				continue
+ 			}
+-			var addrRec [listenAddrLen]byte
+-			copy(addrRec[:], ip)
+-
 -			rights := syscall.UnixRights(int(connFd))
 -			err = syscall.Sendmsg(sp, addrRec[:], rights, nil, 0)
 -			if err != nil {
-+			if err := listener.sendConn(int(connFd), addrRec[:]); err != nil {
- 				// a failed sendmsg delivered nothing (sp being closed is
- 				// handled by the read goroutine above)
+-				// a failed sendmsg delivered nothing (sp being closed is
+-				// handled by the read goroutine above)
++			if err := listener.sendConn(int(connFd), ip); err != nil {
++				// sendConn closed connFd, or keeps it for the drain
++				// (sp being closed is handled by the read goroutine above)
  				if s.s.Logf != nil {
-@@ -325,8 +417,6 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 					s.s.Logf("libtailscale.accept: sendmsg failed: %v", err)
  				}
  				netConn.Close()
  			}
@@ -158,11 +287,151 @@ index 83eb247..1ecddb5 100644
  		}
  	}()
  
-@@ -424,6 +514,7 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+@@ -348,16 +512,32 @@ type acceptRecvmsg func(fd int, p, oob []byte, flags int) (n, oobn, recvflags in
+ // SCM_RIGHTS fds are collected. On error every collected fd is closed;
+ // on success ownership of the one fd passes to the caller.
+ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd int, err error) {
++	r, err := readAcceptRecord(listenerFd, recv)
++	return r.addr, r.fd, err
++}
++
++// acceptRecord is one record read from the listener socketpair.
++type acceptRecord struct {
++	addr string
++	seq  uint64 // set once the whole record was read, even on error
++	fd   int
++	// consumed: bytes of the record were read, so after an error the
++	// stream is no longer framed.
++	consumed bool
++}
++
++func readAcceptRecord(listenerFd int, recv acceptRecvmsg) (r acceptRecord, err error) {
+ 	data := make([]byte, listenAddrLen)
+ 	cbuf := make([]byte, unix.CmsgLen(int(unsafe.Sizeof((C.int)(0)))))
+ 	var fds []int
++	var n int
+ 	defer func() {
+ 		for _, fd := range fds {
+ 			syscall.Close(fd)
+ 		}
++		r.consumed = n > 0
+ 	}()
+ 
+-	var n int
+ 	for n < len(data) {
+ 		nn, oobn, _, _, err := recv(listenerFd, data[n:], cbuf, recvFlags)
+ 		if err == syscall.EINTR {
+@@ -366,43 +546,50 @@ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd i
+ 			continue
+ 		}
+ 		if err != nil {
+-			return "", 0, err
++			return r, err
+ 		}
+ 		if oobn > 0 {
+ 			scms, err := syscall.ParseSocketControlMessage(cbuf[:oobn])
+ 			if err != nil {
+-				return "", 0, err
++				n += nn
++				return r, err
+ 			}
+ 			for i := range scms {
+ 				rights, err := syscall.ParseUnixRights(&scms[i])
+ 				if err != nil {
+-					return "", 0, err
++					n += nn
++					return r, err
+ 				}
+ 				fds = append(fds, rights...)
+ 			}
+ 		}
+ 		if nn == 0 {
+ 			// EOF mid-record: the listener was closed on the C side.
+-			return "", 0, fmt.Errorf("libtailscale: listener closed mid-record: got %d of %d bytes", n, len(data))
++			return r, fmt.Errorf("libtailscale: listener closed mid-record: got %d of %d bytes", n, len(data))
+ 		}
+ 		n += nn
+ 	}
++	r.seq = binary.BigEndian.Uint64(data[listenIPLen:])
+ 	if len(fds) != 1 {
+-		return "", 0, fmt.Errorf("libtailscale: got %d FDs, want 1", len(fds))
++		return r, fmt.Errorf("libtailscale: got %d FDs, want 1", len(fds))
+ 	}
+-	addrLen := bytes.IndexByte(data, 0)
++	addrLen := bytes.IndexByte(data[:listenIPLen], 0)
+ 	if addrLen < 0 {
+-		addrLen = listenAddrLen
++		addrLen = listenIPLen
+ 	}
+-	connFd = fds[0]
++	r.addr = string(data[:addrLen])
++	r.fd = fds[0]
+ 	fds = nil // ownership passes to the caller
+-	return string(data[:addrLen]), connFd, nil
++	return r, nil
+ }
+ 
+ //export TsnetAccept
+ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+ 	listeners.mu.Lock()
+ 	ln := listeners.m[listenerFd]
++	if ln != nil {
++		ln.beginReceive()
++	}
+ 	listeners.mu.Unlock()
+ 
+ 	if ln == nil {
+@@ -419,10 +606,20 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+ 	// MSG_WAITALL. The FIFO never serves a later record's bytes first,
+ 	// so each accept consumes exactly one record, even concurrently or
+ 	// after EINTR.
+-	addr, fd, err := recvAcceptRecord(int(listenerFd), syscall.Recvmsg)
++	rec, err := readAcceptRecord(int(listenerFd), syscall.Recvmsg)
++	ln.endReceive(rec.seq)
+ 	if err != nil {
++		// A record read in part, or one whose descriptor was discarded
++		// (Darwin: EMSGSIZE when C's table is full), leaves nothing on
++		// this listener that can be accepted reliably: shut it down, so its
++		// users finish and its drain closes what was still in flight. An
++		// error before any byte (EAGAIN on a non-blocking end) is not one.
++		if rec.consumed || err == syscall.EMSGSIZE {
++			ln.shutdown()
++		}
  		return ln.s.recErr(err)
  	}
++	addr, fd := rec.addr, rec.fd
  	closeOnExec(fd)
-+	ln.received(fd)
  
  	// the entry must exist before C can learn this fd number
- 	ln.mu.Lock()
+diff --git a/fd_other.go b/fd_other.go
+index 1834355..8774511 100644
+--- a/fd_other.go
++++ b/fd_other.go
+@@ -15,6 +15,12 @@ import "syscall"
+ // (which takes the write lock) until both ends are marked
+ // close-on-exec. This is the same dance package net does for
+ // accept(2).
++// noSigPipe makes a send on fd return EPIPE instead of raising SIGPIPE once
++// its peer is gone or it was shut down (the listener's teardown does both).
++func noSigPipe(fd int) {
++	syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_NOSIGPIPE, 1)
++}
++
+ func socketpair() ([2]int, error) {
+ 	syscall.ForkLock.RLock()
+ 	defer syscall.ForkLock.RUnlock()
+diff --git a/fd_linux.go b/fd_linux.go
+index 3a3408b..75198cb 100644
+--- a/fd_linux.go
++++ b/fd_linux.go
+@@ -10,6 +10,10 @@ import "syscall"
+ // socketpair returns a new AF_LOCAL SOCK_STREAM socketpair whose ends
+ // are both close-on-exec from birth, so spawned processes do not
+ // inherit them. Linux creates the pair atomically with SOCK_CLOEXEC.
++// noSigPipe: Linux has no SO_NOSIGPIPE; Go turns SIGPIPE on these
++// descriptors into EPIPE.
++func noSigPipe(fd int) {}
++
+ func socketpair() ([2]int, error) {
+ 	return syscall.Socketpair(syscall.AF_LOCAL, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+ }

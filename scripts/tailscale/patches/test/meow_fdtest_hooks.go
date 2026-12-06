@@ -87,9 +87,7 @@ func meowTestCleanup(l *listener, number int) { l.cleanup(C.int(number)) }
 
 // meowTestSendConn sends connFd with remote as the accept loop does (patch 0003).
 func meowTestSendConn(l *listener, connFd int, remote string) error {
-	var rec [listenAddrLen]byte
-	copy(rec[:], remote)
-	return l.sendConn(connFd, rec[:])
+	return l.sendConn(connFd, remote)
 }
 
 // meowTestInFlight returns how many sent connections the listener still holds.
@@ -97,4 +95,46 @@ func meowTestInFlight(l *listener) int {
 	l.flightMu.Lock()
 	defer l.flightMu.Unlock()
 	return len(l.inFlight)
+}
+
+// meowTestUsers returns how many of the listener's two users have not cleaned up.
+func meowTestUsers(l *listener) int {
+	l.fdMu.Lock()
+	defer l.fdMu.Unlock()
+	return l.users
+}
+
+// meowTestShut reports whether the listener's socket was shut down.
+func meowTestShut(l *listener) bool {
+	l.fdMu.Lock()
+	defer l.fdMu.Unlock()
+	return l.shut
+}
+
+func meowTestShutdown(l *listener) { l.shutdown() }
+
+// meowTestBeginReceive and meowTestEndReceive bracket a receive as TsnetAccept does.
+func meowTestBeginReceive(l *listener)            { l.beginReceive() }
+func meowTestEndReceive(l *listener, seq uint64) { l.endReceive(seq) }
+
+// meowTestHold records fd as the listener's copy of the connection sent as seq.
+func meowTestHold(l *listener, seq uint64, fd int) {
+	l.flightMu.Lock()
+	defer l.flightMu.Unlock()
+	if l.inFlight == nil {
+		l.inFlight = map[uint64]int{}
+	}
+	l.inFlight[seq] = fd
+}
+
+// meowTestCloseServer registers l's server and closes it with TsnetClose.
+func meowTestCloseServer(l *listener) int {
+	servers.mu.Lock()
+	if servers.m == nil {
+		servers.m = map[C.int]*server{}
+	}
+	sd := C.int(1 << 20)
+	servers.m[sd] = l.s
+	servers.mu.Unlock()
+	return int(TsnetClose(sd))
 }

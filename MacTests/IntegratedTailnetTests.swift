@@ -175,6 +175,21 @@ final class IntegratedTailnetTests: XCTestCase {
         XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port))
     }
 
+    func testAListenerWhoseAcceptFailsIsClosed() async throws {
+        let server = try LoopbackListener()
+        let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
+        let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port)])
+        await tailnet.setEnabled(true)
+        let listening = await eventually { node.listeners.count == 1 }
+        XCTAssertTrue(listening)
+        let listener = try XCTUnwrap(node.listeners.first)
+        XCTAssertFalse(listener.isClosed)
+        listener.fail()
+        let closed = await eventually { listener.isClosed }
+        XCTAssertTrue(closed, "a listener whose accept loop ended keeps its descriptor until the tailnet stops")
+        await tailnet.setEnabled(false)
+    }
+
     func testAConnectionForAServiceWhoseListenerIsDownNeverReachesThePort() async throws {
         // The display role is off (or Pair over Remote closed) and something else holds the port.
         let other = try LoopbackListener()
@@ -651,8 +666,16 @@ final class FakeListener: TailnetListening, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [TailnetConnection] = []
     private var closed = false
+    private var failed = false
 
     var isClosed: Bool { lock.lock(); defer { lock.unlock() }; return closed }
+
+    /// The next `accept` throws, as libtailscale's does after a record it could not read whole.
+    func fail() {
+        lock.lock()
+        failed = true
+        lock.unlock()
+    }
 
     /// A connection from `peer`; returns the peer's end.
     func deliver(from peer: String) throws -> Int32 {
@@ -674,7 +697,7 @@ final class FakeListener: TailnetListening, @unchecked Sendable {
     private func take() throws -> TailnetConnection? {
         lock.lock()
         defer { lock.unlock() }
-        if closed { throw TailnetRelayError.closed }
+        if closed || failed { throw TailnetRelayError.closed }
         return queue.isEmpty ? nil : queue.removeFirst()
     }
 

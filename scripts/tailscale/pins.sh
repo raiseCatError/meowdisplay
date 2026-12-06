@@ -11,18 +11,20 @@ LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # and #76 (descriptor lost or leaked on a split accept record, R-007 A7), both open upstream on
 # 2026-12-06; drop it when the pin includes both. 0002: listener teardown when C reused its
 # number (R-008). 0003 (R-009): the accept loop keeps each connection's descriptor until C has
-# received it (Darwin's unp_gc flushed connections held only by the message in transit: C read
-# EOF from a live connection), and the listener socket is closed only by its last user, never
-# used after its number could be reused. Not filed upstream yet.
+# received it, matched by a sequence number in the accept record (Darwin's unp_gc flushed
+# connections held only by the message in transit: C read EOF from a live connection); the
+# listener socket is closed only by its last user and no send holds a lock, so a shutdown
+# (TsnetClose's, or after a record that could not be read whole) wakes a blocked send; a receive
+# under way keeps the in-flight copies until it ends. Not filed upstream yet.
 PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
-  0003-accept-in-flight.patch=d057c769c719e32a4133625d00bf7aadb7d383b197b35b09090cc3c0520730ca
+  0003-accept-in-flight.patch=b0fc7ee00937b66a6b7344878082f4be321fba244540294382cf801288fc5672
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
 # so a build that recorded a patch it did not apply fails there.
 PATCH_SYMBOLS=(
-  0001-fd-ownership.patch=main.recvAcceptRecord
+  0001-fd-ownership.patch=main.newConn
   0002-listener-cleanup.patch='main.(*listener).cleanup'
   0003-accept-in-flight.patch='main.(*listener).sendConn'
 )
