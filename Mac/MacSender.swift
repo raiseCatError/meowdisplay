@@ -9390,6 +9390,11 @@ extension MacSender {
         }
     }
 
+    /// Whether the connection at `generation` is admitted to the session.
+    func isAdmittedForTesting(generation: UInt64) async throws -> Bool {
+        try await onQueue { $0.sessionAuthorization.isAdmitted(generation: generation) }
+    }
+
     /// The receiver accepts the session invitation on the live connection (`sessionInviteResponse`).
     func acceptInvitationForTesting() async throws {
         try await onQueue { sender in

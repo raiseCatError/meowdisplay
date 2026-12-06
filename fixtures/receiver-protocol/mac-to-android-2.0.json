@@ -74,25 +74,6 @@
           "type" : "sessionInvite"
         },
         {
-          "asleep" : false,
-          "type" : "macDisplaySleep"
-        },
-        {
-          "ips" : [
-            "100.64.0.1",
-            "fd7a:115c:a1e0::1"
-          ],
-          "names" : [
-            "test-mac.example.ts.net"
-          ],
-          "type" : "remoteEndpoints"
-        },
-        {
-          "allowed" : false,
-          "state" : "off",
-          "type" : "allowInputState"
-        },
-        {
           "profile" : "performance",
           "type" : "streamingProfileState"
         },
@@ -138,6 +119,25 @@
         }
       ],
       "step" : "hello"
+    },
+    {
+      "messages" : [
+        {
+          "asleep" : false,
+          "type" : "macDisplaySleep"
+        },
+        {
+          "ips" : [
+            "100.64.0.1",
+            "fd7a:115c:a1e0::1"
+          ],
+          "names" : [
+            "test-mac.example.ts.net"
+          ],
+          "type" : "remoteEndpoints"
+        }
+      ],
+      "step" : "invitation accepted"
     },
     {
       "messages" : [
@@ -229,7 +229,12 @@
     },
     {
       "messages" : [
-
+        {
+          "enabled" : false,
+          "height" : 0,
+          "type" : "videoState",
+          "width" : 0
+        }
       ],
       "step" : "video off"
     },

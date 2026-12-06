@@ -232,6 +232,11 @@ jobs:
           # Fetched into FETCH_HEAD only: this job never writes a local tag.
           git fetch --no-tags --depth=1 origin "$RELEASED_ANDROID"
           released_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          # The sender-message recording is the contract with the released receiver: it must exist,
+          # so deleting it cannot turn this check into a skip.
+          for required in fixtures/receiver-protocol/mac-to-android-2.0.json scripts/ci/released-android/MacToAndroid20Test.kt; do
+            [ -s "$required" ] || { echo "::error::$required is missing: the released-receiver check needs it"; exit 1; }
+          done
           if git diff --quiet "$released_commit" HEAD -- fixtures; then
             echo "fixtures/ is identical to $RELEASED_ANDROID: the released receiver's own tests cover it"
             exit 0

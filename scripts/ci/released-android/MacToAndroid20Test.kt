@@ -9,6 +9,7 @@ import com.raisecaterror.meowdisplay.core.session.ReceiverMessages
 import com.raisecaterror.meowdisplay.core.session.ReceiverSession
 import com.raisecaterror.meowdisplay.core.session.SenderMessage
 import com.raisecaterror.meowdisplay.core.session.SessionEvent
+import com.raisecaterror.meowdisplay.core.session.StreamSettingsWire
 import com.raisecaterror.meowdisplay.core.session.WireProtocol
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -60,15 +61,24 @@ class MacToAndroid20Test {
     @Test
     fun everyMessageTheMacSendsParses() {
         assertTrue("the recording is not empty", messages.size >= 10)
+        val unknown = mutableSetOf<String>()
         for (message in messages) {
             val text = message.toString()
             val parsed = SenderMessage.parse(text)
             assertNotNull("Android 2.0 drops ${message.type()}: $text", parsed)
+            // 2.0's session hands types it has no case for to StreamSettingsWire; what that does
+            // not take either goes to the app as a Control event, which 2.0 ignores.
+            if (parsed is SenderMessage.Other) {
+                if (StreamSettingsWire.parse(parsed.type, parsed.body) == null) unknown += message.type()
+            }
             if (parsed is SenderMessage.RemoteEndpoints) {
                 val report = RemoteEndpointsWire.decode(parsed.frame)
                 assertNotNull("remoteEndpoints frame: $text", report)
             }
         }
+        // Types 2.0 does not handle are ignored by design (additive protocol); any new one, or a
+        // settings message 2.0 can no longer read, must be looked at and listed here on purpose.
+        assertEquals(IGNORED_BY_20, unknown)
     }
 
     @Test
@@ -89,34 +99,41 @@ class MacToAndroid20Test {
         )
         val link = Link(MAC)
         assertTrue(session.adopt(link))
-        val inputStates = mutableListOf<Pair<InputWireState, Boolean>>()
-        val videoStates = mutableListOf<Boolean>()
-        for (message in messages) {
+        // What each recorded step made this receiver do.
+        val byStep = linkedMapOf<String, List<SessionEvent>>()
+        for (entry in fixture.getValue("steps").jsonArray.map { it.jsonObject }) {
+            val name = entry.getValue("step").jsonPrimitive.content
             val before = events.size
-            session.onFrame(link, message.toString().toByteArray())
-            for (event in events.drop(before)) {
-                when (event) {
-                    is SessionEvent.InputState -> inputStates += event.state to event.allowed
-                    is SessionEvent.VideoState -> videoStates += event.enabled
-                    is SessionEvent.Disconnected -> throw AssertionError("${message.type()} ended the session: ${event.reason}")
-                    else -> Unit
-                }
+            for (message in entry.getValue("messages").jsonArray.map { it.jsonObject }) {
+                session.onFrame(link, message.toString().toByteArray())
             }
+            val produced = events.drop(before)
+            produced.filterIsInstance<SessionEvent.Disconnected>().firstOrNull()?.let {
+                throw AssertionError("step $name ended the session: ${it.reason}")
+            }
+            byStep[name] = produced
         }
         assertFalse("the link stays open", link.closed)
         val welcome = step("hello").first { it.type() == "welcome" }
         assertEquals(welcome.getValue("pv").jsonPrimitive.content.toInt(), session.senderProtocolVersion)
         assertTrue("the Mac's invitation is taken", session.isAdmitted)
-        assertEquals(
-            listOf(InputWireState.Off to false, InputWireState.Requesting to false,
-                   InputWireState.Allowed to true, InputWireState.Off to false),
-            inputStates.distinctConsecutive(),
-        )
-        assertFalse(session.inputAllowed)
-        assertEquals(listOf(true, false, true), videoStates.distinctConsecutive())
-    }
 
-    private fun <T> List<T>.distinctConsecutive(): List<T> = filterIndexed { i, v -> i == 0 || this[i - 1] != v }
+        fun input(name: String) = byStep.getValue(name).filterIsInstance<SessionEvent.InputState>().map { it.state to it.allowed }
+        fun video(name: String) = byStep.getValue(name).filterIsInstance<SessionEvent.VideoState>().map { it.enabled }
+        fun resets(name: String) = byStep.getValue(name).count { it is SessionEvent.InputReset }
+
+        assertEquals(listOf(InputWireState.Requesting to false), input("input requested"))
+        assertEquals(listOf(InputWireState.Allowed to true), input("input granted"))
+        // Android 2.0 has no macLockState: the lock reaches it as input reset and video off.
+        assertEquals(1, resets("Mac locked"))
+        assertEquals(listOf(false), video("Mac locked"))
+        assertEquals(listOf(true), video("Mac unlocked"))
+        assertEquals(1, resets("input revoked"))
+        assertEquals(listOf(InputWireState.Off to false), input("input revoked"))
+        assertEquals(listOf(false), video("video off"))
+        assertEquals(listOf(true), video("video on"))
+        assertFalse(session.inputAllowed)
+    }
 
     private class Link(override val peerID: String) : MediaLink {
         var closed = false
@@ -129,5 +146,7 @@ class MacToAndroid20Test {
     private companion object {
         const val ANDROID_ID = "11111111-2222-3333-4444-555555555555"
         const val MAC = "mac-under-test"
+        /** Sender messages Android 2.0.0 neither parses nor reads as a stream setting, so ignores. */
+        val IGNORED_BY_20 = setOf("macDisplaySleep", "macLockState")
     }
 }

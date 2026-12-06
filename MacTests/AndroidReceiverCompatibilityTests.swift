@@ -1,9 +1,11 @@
 import XCTest
 
 /// What today's Mac sends a released Android 2.0 receiver, recorded from a real `MacSender`:
-/// the hello reply (`replyToHello`, the same function the live hello path calls), the
-/// admission, Allow Input asked for, granted and revoked, the Mac locking and unlocking, and
-/// Video Off and On. The receiver's hello is exactly what Android 2.0.0 sends
+/// the reply to a first connection's hello (`replyToHello`, as the live hello path calls it,
+/// before the session is admitted), the receiver accepting the invitation (the real
+/// `sessionInviteResponse` path), the admission, Allow Input asked for, granted and revoked, the
+/// Mac locking and unlocking, and Video Off and On (the app's handler stood in by
+/// `setVideoEnabled`, which it ends in). The receiver's hello is exactly what Android 2.0.0 sends
 /// (`ReceiverMessages.hello` in its core; the CI harness checks that against the tag).
 ///
 /// The checked-in file `fixtures/receiver-protocol/mac-to-android-2.0.json` is the contract: a
@@ -83,16 +85,30 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         let sender = try XCTUnwrap(sender)
         let hello = try JSONSerialization.data(withJSONObject: Self.androidHello)
         var steps: [[String: Any]] = []
-        func step(_ name: String) {
-            steps.append(["step": name, "messages": sent.take().map(Self.standIns)])
+        @discardableResult
+        func step(_ name: String) -> [[String: Any]] {
+            let raw = sent.take()
+            steps.append(["step": name, "messages": raw.map(Self.standIns)])
+            return raw
         }
 
-        let generation = try await sender.admitConnectionForTesting(
+        // A first connection: the hello is verified, the session not admitted yet.
+        let generation = try await sender.helloWithoutAdmissionForTesting(
             helloJSON: hello, pinnedSPKI: Data([0x30, 0x59]), eventSink: RecordingEventSink(), sent: sent.record)
         _ = sent.take()
-        try await sender.replyToHelloForTesting(helloJSON: hello)
+        try await sender.replyToHelloForTesting(helloJSON: hello, newConnection: false)
         try await sender.settleForTesting()
-        step("hello")
+        let helloReply = step("hello")
+
+        // Android 2.0 accepts the invitation it was sent.
+        let invitation = try XCTUnwrap(helloReply.first { $0["type"] as? String == WireMessage.sessionInvite }?["id"] as? String,
+                                       "the hello reply invites Android 2.0 to the session")
+        try await sender.receiveControlForTesting(try JSONSerialization.data(
+            withJSONObject: SessionInvitationResponse(id: invitation, result: .accepted).message))
+        try await sender.settleForTesting()
+        step("invitation accepted")
+        let admitted = try await sender.isAdmittedForTesting(generation: generation)
+        XCTAssertTrue(admitted, "the accepted invitation admits the session")
 
         try await sender.runAdmissionForTesting(generation: generation, first: true, displaysAsleep: false)
         try await sender.settleForTesting()
@@ -124,9 +140,21 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         try await sender.settleForTesting()
         step("input revoked")
 
+        // The app's handler for a receiver's Video Off/On ends in `setVideoEnabled` on its sender.
+        let handled = VideoRequests()
+        // The handler is a main-actor property; the sender itself is only ever used through its queue.
+        nonisolated(unsafe) let target = sender
+        await MainActor.run {
+            target.onVideoEnabledRequest = { [weak target] requested, _, _ in
+                target?.setVideoEnabled(requested)
+                handled.add()
+            }
+        }
         for enabled in [false, true] {
+            let before = handled.count
             try await sender.receiveControlForTesting(
                 try JSONSerialization.data(withJSONObject: ["type": "videoRequest", "enabled": enabled]))
+            for _ in 0..<200 where handled.count == before { try await Task.sleep(nanoseconds: 10_000_000) }
             try await sender.settleForTesting()
             step(enabled ? "video on" : "video off")
         }
@@ -159,7 +187,11 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
     /// The fixture must never be empty of what matters: the version handshake that keeps Android
     /// 2.0 working without an update, and the input grant and its revocation.
     func testTheSessionNeverAsksAndroid20ToUpdate() async throws {
-        let messages = try await recordSession().flatMap { $0["messages"] as? [[String: Any]] ?? [] }
+        let steps = try await recordSession()
+        let messages = steps.flatMap { $0["messages"] as? [[String: Any]] ?? [] }
+        let videoOff = steps.first { $0["step"] as? String == "video off" }?["messages"] as? [[String: Any]] ?? []
+        XCTAssertTrue(videoOff.contains { $0["type"] as? String == "videoState" && $0["enabled"] as? Bool == false },
+                      "Video Off is answered with videoState off")
         let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
         XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
         XCTAssertFalse(messages.contains { $0["type"] as? String == "updateRequired" })
@@ -177,7 +209,9 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
          "pong": ["mt": 2_000.5],
          "sessionInvite": ["id": "00000000-0000-0000-0000-000000000001"],
          "remoteEndpoints": ["ips": ["100.64.0.1", "fd7a:115c:a1e0::1"], "names": ["test-mac.example.ts.net"]],
-         "wakeInfo": ["mac": "02:00:00:00:00:01", "broadcast": "192.0.2.255", "interface": "en0"],
+         "wakeInfo": ["peer": "22222222-3333-4444-5555-666666666666", "mac": "02:00:00:00:00:01",
+                      "ipv4": "192.0.2.10", "subnet": "255.255.255.0", "broadcast": "192.0.2.255",
+                      "interface": "en0"],
          // The encoder's limits on this Mac decide the tiers and the reason.
          "maxFPSState": ["availableTiers": [1, 5, 10, 24, 30, 60], "reason": "stand-in"]]
     }
@@ -202,6 +236,13 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         }
         return out
     }
+}
+
+private final class VideoRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handled = 0
+    var count: Int { lock.withLock { handled } }
+    func add() { lock.withLock { handled += 1 } }
 }
 
 /// Every control frame the sender sent, as parsed JSON, in order.
