@@ -8,7 +8,9 @@ Two suites (.engineering/2.3/DUO-TEST-AUDIT.md on mission/2.3 has the audit):
     promotion gate (which requires the complete suite) can't take it for one.
   - the complete suite everywhere else: every test of the selected classes.
     A push to dev whose changes job failed or fell back to full CI runs it
-    too (never narrower when unsure).
+    too (never narrower when unsure), and so does every push to dev after a
+    complete-suite failure there, until the complete suite passes again
+    (DUO_COMPLETE_OWED, from dev_anchors.py).
 
 The complete suite runs about 28 minutes on one hosted Duo, so it is split over two
 `duo-tests` jobs, each with its own simulator. SHARD_TWO names the slowest
@@ -22,7 +24,8 @@ option), and each named method must have passed or skipped.
   duo_shards.py plan SHARD OUTPUT
       The classes (ui test selection, as ios-duo always chose them) and, for
       SHARD 1 or 2, its xcodebuild arguments and what must have passed.
-      SHARD 0 writes the classes only. Reads CHANGES, FULL, EVENT, REF, BASE, SELECTED.
+      SHARD 0 writes the classes only. Reads CHANGES, FULL, DUO_COMPLETE_OWED, EVENT, REF, BASE,
+      SELECTED.
 
   duo_shards.py verify OUTPUT
       For the `ios-duo` job: every shard of this run passed, and each shard
@@ -82,6 +85,21 @@ PLATFORM_SUITE = (
     "AdaptiveLayoutTests/testControlsKeepOffAVerticalFoldInEveryLayout",              # 26 reserved regions
     "AdaptiveLayoutTests/testOverviewSelectionZoomPanFitAllAndTapTargeting",          # 30 gestures
 )
+# The only tests that may skip on the hosted Duo, each with why. A skip is not evidence that
+# a behavior works: any other skip fails its shard, and no platform-suite test may skip.
+# Seen in run 47611626320 (2026-12-06): exactly these five skipped in the complete suite.
+LIVE_MAC = "needs a live paired Mac; CI has none (MEOW_NO_LIVE_MAC=1 skips at once)"
+ALLOWED_SKIPS = {
+    "DemoModeSmokeTests/testConnectsToThePairedMac": LIVE_MAC,
+    "DemoModeSmokeTests/testRotatesAPaneOnTheLiveMac": LIVE_MAC,
+    "DemoModeSmokeTests/testStagePeekOnALiveMac": LIVE_MAC,
+    "DemoModeSmokeTests/testTwistTurnsAPaneAndTheTrackpadCursorShowsOnTheLiveMac": LIVE_MAC,
+    # Coverage gap, recorded in DUO-TEST-AUDIT.md: phones start in Trackpad mode and the test never
+    # changes a device's Input Mode, so the Touch Style screen never runs in CI. The stored
+    # default is host-tested (InputDefaultsTests).
+    "DemoModeSmokeTests/testTouchStyleShowsSmartTouchForClassicAndIsRemembered":
+        "Input Mode is Trackpad on a phone; the test leaves it as it is",
+}
 PLATFORM_REF = "refs/heads/dev"
 PLATFORM_MARK = "platform-suite"
 
@@ -106,11 +124,13 @@ def classes(changes: str, event: str, base: str, selected: str, all_classes: tup
     return chosen
 
 
-def is_platform(changes: str, full: str, event: str, ref: str) -> bool:
+def is_platform(changes: str, full: str, event: str, ref: str, owed: str) -> bool:
     """The platform suite runs on a push to dev whose changes job succeeded and chose the jobs
     itself (full "false", never empty: an older changes job or a fallback to full CI is unsure),
-    nowhere else."""
-    return changes == "success" and full == "false" and event == "push" and ref == PLATFORM_REF
+    and only while no complete-suite failure on dev is outstanding (owed "false", never empty:
+    dev_anchors.py could not tell). A platform pass can't clear a complete failure."""
+    return (changes == "success" and full == "false" and owed == "false"
+            and event == "push" and ref == PLATFORM_REF)
 
 
 def test_methods(sources: dict[str, str]) -> list[str]:
@@ -138,7 +158,8 @@ def read_sources(directory: Path = TEST_DIR) -> dict[str, str]:
 
 def plan(shard: int, chosen: list[str], methods: list[str], platform: bool = False) -> dict[str, str]:
     """xcodebuild's -only-testing arguments for SHARD (one per test method) and what must pass:
-    expect_classes (each ran a passing test) and expect_tests (each passed or skipped)."""
+    expect_classes (each ran a passing test), expect_tests (each passed) and may_skip (the
+    tests of this shard that may skip instead, from ALLOWED_SKIPS; never a platform test)."""
     if shard not in SHARDS:
         raise ValueError(f"no shard {shard}")
     if platform:
@@ -155,9 +176,10 @@ def plan(shard: int, chosen: list[str], methods: list[str], platform: bool = Fal
         else:
             tests = [m for m in selected if m in SHARD_TWO]
     classes_run = [c for c in chosen if any(t.startswith(c + "/") for t in tests)]
+    may_skip = [] if platform else [t for t in tests if t in ALLOWED_SKIPS]
     return {"args": " ".join(f"-only-testing:{TARGET}/{t}" for t in tests),
             "expect_classes": " ".join(classes_run), "expect_tests": " ".join(tests),
-            "empty": "false" if tests else "true"}
+            "may_skip": " ".join(may_skip), "empty": "false" if tests else "true"}
 
 
 def verdict(jobs: list[dict], plans: dict[int, dict[str, str]]) -> tuple[bool, str, int | None]:
@@ -239,7 +261,8 @@ def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
         chosen = classes(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
                          os.environ.get("BASE", ""), os.environ.get("SELECTED", ""), ci_classes())
         platform = is_platform(os.environ.get("CHANGES", ""), os.environ.get("FULL", ""),
-                               os.environ.get("EVENT", ""), os.environ.get("REF", ""))
+                               os.environ.get("EVENT", ""), os.environ.get("REF", ""),
+                               os.environ.get("DUO_COMPLETE_OWED", ""))
         if len(argv) == 4 and argv[1] == "plan":
             shard = int(argv[2])
             lines = {"classes": PLATFORM_MARK if platform else " ".join(chosen)}
