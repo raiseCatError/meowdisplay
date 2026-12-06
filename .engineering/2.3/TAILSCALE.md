@@ -1,7 +1,59 @@
 # Integrated Tailscale: research notes (TS-01)
 
-Status: research and code reading done; design not started. No code or dependency has been added. Sources were read on 2026-12-05
-through the GitHub API.
+Status (session 2, 2026-12-06): the dependency build exists and is measured (below). Session 1's
+research notes follow it. Sources were read on 2026-12-05 through the GitHub API.
+
+## Session 2: dependency build and measurements (2026-12-06)
+
+Branch `feature/23-embedded-tailscale` (from origin/dev 83d3b467), commit 4c21a7c6:
+`scripts/tailscale/build-libtailscale.sh OUT macos ios ios-sim`.
+
+- Pins: Go 1.27.4, darwin-arm64 archive checked against its published SHA-256 before unpacking;
+  libtailscale da5e1020 (go.mod: tailscale.com 1.106.3). `GOFLAGS=-mod=readonly`, `go mod verify`,
+  `GOTOOLCHAIN=local`, `GOENV=off`, `-trimpath`. The script refuses a checkout at another commit or
+  with local changes. Output: `libtailscale.a` per platform, `tailscale.h`, and `BUILD-INFO.txt`
+  (the pins, the tags and `go list -m all`, 677 lines).
+- Build tags: `ts_omit_logtail` plus 60 other `ts_omit_*` for features MeowDisplay never uses
+  (SSH, Taildrop, Drive, web client, serve, exit node and route advertising, and so on).
+- Targets: macOS 14.0, iOS 16.4, iOS 16.4 Simulator; arm64 only (an x86_64 Mac slice is not
+  built yet: the Mac sender is universal, so this is open, see below).
+
+Measured on this Mac (Apple silicon, Xcode 27.1), with a 40-line C probe that starts a node against
+an unreachable control URL (`http://127.0.0.1:9`), waits 3 s and closes it:
+
+| | Default tags | Trimmed (the script) |
+| --- | ---: | ---: |
+| Probe linked and stripped, macOS arm64 | 20.76 MB | 18.44 MB |
+| Same, iOS arm64 / iOS Simulator arm64 | not built | 17.57 / 17.70 MB |
+| `libtailscale.a` (unstripped archive) macOS / iOS / Sim | | 24.5 / 23.4 / 23.4 MB |
+| First start (cold page cache) | 1,088 ms | 1,412 to 2,580 ms |
+| Start, warm | 5 to 9 ms | 6.5 to 7.3 ms |
+| RSS before start, 3 s after | 5.8, 29.3 to 30.2 MB | 6.0, 22.5 to 23.0 MB |
+| Close | 58 ms | 1.7 ms |
+| State directory after the run | `tailscaled.state`, `tailscaled.log.conf`, log buffers | `tailscaled.state` only |
+| Build, all three platforms, empty module cache | | 141 s |
+
+So the cost of the option is about 18 MB of app size per architecture and about 17 MB of memory
+while a node runs (none while it is off: nothing is started). Startup is dominated by the first page-in
+of the Go runtime; the node's own start is under 10 ms. CI impact: none until a job builds the
+archive; building it in CI would add about 2.5 min with an empty cache (cacheable by the pins).
+
+### Privacy finding: logtail (disclosed to the owner)
+
+A default tsnet build starts logtail, which uploads the node's logs to `log.tailscale.com`. The first
+five probe runs this session (2026-12-06 about 04:20 to 04:35Z) used the default build, so they most
+likely sent short startup logs there: a random log ID, the probe's hostname "meowdisplay-probe", OS
+and build details, and connection attempts to 127.0.0.1:9. No account, key, credential, address book
+or user data existed to send. Every build since uses `ts_omit_logtail`, and the trimmed probe's state
+directory confirms no log configuration was created. **Rule: every libtailscale build MeowDisplay
+makes or ships carries `ts_omit_logtail`;** the script hard-codes it first in its list.
+
+### Open from the dependency step
+
+- x86_64 macOS slice (the Mac sender ships universal): add `GOARCH=amd64` and `lipo`, or gate the
+  option to Apple silicon. Not decided.
+- PrivacyInfo.xcprivacy and an xcframework (upstream #20992) are needed only when the app links it.
+- Upstream issues #21005, #21167, #21220 and #21934 still apply to the adapter (table below).
 
 ## Upstream state (verified 2026-12-05)
 
