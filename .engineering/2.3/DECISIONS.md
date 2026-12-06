@@ -102,3 +102,41 @@ dismissal on slow hosted runners. The UI tests now touch up to three times (`wak
 Duo shard step turns each extra touch into a `::warning::`. Risk (R-004 A1, R-005 #2): a real first-touch
 regression after a rotation would pass with a warning. One-touch wake on an idle stream stays asserted by
 `testAppMenuBarCanCollapseAndFollowsControlInactivity`. Owner decision: keep warnings, or fail on any extra touch.
+
+## D-011 (2026-12-06, session 2): Duo tests in tiers; a received touch is never retried (replaces D-010)
+
+Audit: DUO-TEST-AUDIT.md. Almost all of the logic the 33 CI Duo tests exercise is host-tested in
+`OpenSidecarMacTests`; what the simulator adds is the wiring. Tiers:
+- every PR: the host tests (`mac`). PRs into dev that change a UI test file still run its classes.
+- push to dev (the batched integration gate): the platform suite, 7 tests (one per seam that needs
+  UIKit, SwiftUI or the scene), in one shard (`duo_shards.PLATFORM_SUITE`). Its `classes` output is
+  `platform-suite`, which the promotion gate rejects.
+- PRs into and pushes to main and release/*, manual runs, and a dev push whose changes job failed: the
+  complete suite in two shards, as before. The promotion gate still requires it.
+Fold geometry no longer starts the Duo on a PR (`ui_selection.FOLD_GEOMETRY` removed); the host fold
+tests run on every PR.
+
+First touch: the receiver counts the touches that reach its surface (DEBUG seam
+`MEOW_UITEST_TOUCH_PROBE`). `wakeUntilSettingsReachable` fails at once when the app received the touch
+and Settings did not become reachable. It touches again (at most twice, each logged) only when the
+count did not change: the simulator dropped the touch. An unreadable count counts as received. The
+one-activity reveal itself is host-tested (`ControlAutoHideCountdownTests`, 300 random sequences).
+
+Cost and coverage given up: a view-wiring regression in landscape composition, Settings rows, the
+horizontal fold, Stage Peek resize paths or What's New can land on dev and is caught at the promotion
+gate (the logic behind each is host-tested on every PR).
+
+## D-012 (2026-12-06): calculator names are indexed by their leading word run
+
+Changes PERFORMANCE Lead 1 from "owner decision" to done, because the brief asks for it. The index
+keeps canonical-equivalence matching (a candidate is protected only if `String.contains` finds it, as
+before) and is checked against the old whole scan on 2,000 random sheets with combining marks.
+`CalculatorContext ==` ignores the index (it derives from `variables`).
+
+## D-013 (2026-12-06): mac-tests keeps building the Mac app
+
+Measured in run 9: the test bundle finished compiling at 17:54:30 and waited for the app until 17:55:43
+(1.2 min). A test-only scheme would move the app's compile check to `apple-builds`, which is already the
+longer half of `mac` when the Simulator build runs (11.2 min against 9.9) and about 7.7 min without it;
+the app adds 3 to 4 min there. Net: the same or slower `mac`. Rejected; the lever for `mac-tests` is the
+test phase (#364) and compile time.

@@ -4,20 +4,26 @@ Status 2026-12-05. The Performance Lab (#123) protocol measures streaming on rea
 receivers, and a network. The mission may not connect devices, so no streaming number is recorded here.
 The host-side leads below come from code reading and from the CI test timings.
 
-## Lead 1: long calculator sheets grow quadratically (measured indirectly, not changed)
+## Lead 1: long calculator sheets grew quadratically (fixed in session 2, PR #371)
 
-- Seen in CI-05 (run 1's test timings): a full evaluation of a 2,500-line sheet where every line assigns a
-  variable took about 1.4 s, and the time grew faster than the line count.
-- Cause (code reading, `Shared/CalculatorExpression.swift` on dev 83d3b467):
-  `CalculatorLanguage.normalize` runs `variables.filter { s.contains($0) }` for every line (line 172),
-  and `CalculatorExpression.evaluate` and the lexer each build `Set(context.variables.keys)` (lines 54, 69).
-  With n assigned variables each line costs O(n) Unicode substring searches, so the sheet costs O(n²).
-- Reach: incremental re-evaluation starts from the nearest checkpoint (stride `max(16, n/16)`), so an
-  edit near the end of a long sheet costs at most one stride of lines, each still O(n).
-  Typical sheets (tens of lines) are unaffected.
-- Not changed: the filter's `String.contains` uses canonical equivalence, and the boundary regex that
-  follows uses `\p{L}\p{N}_`. A faster whole-word index would have to keep both exactly. The gain is
-  only for sheets with thousands of assignments. Recorded as an owner decision, not done.
+- Cause (dev 83d3b467): `CalculatorLanguage.normalize` ran `variables.filter { s.contains($0) }` for every
+  line, and `evaluate` and the lexer each built `Set(context.variables.keys)`: O(n) per line, O(n²) a sheet.
+- Fix (`fe2afb56`): `CalculatorNames` keeps the names keyed by their ICU `[\p{L}\p{N}_]+` leading run; a
+  line looks up only the runs it contains, then keeps the `String.contains` check, so canonical-equivalence
+  matching is unchanged. `CalculatorContext.define(_:as:)` maintains it.
+- Measured (local, Xcode 27.1, Debug, `CalculatorScalingTests`, lines `v{i} = v{i-1} + 1`):
+
+  | Lines | Before | After |
+  | ---: | ---: | ---: |
+  | 1,000 | 0.735 s | 0.274 s |
+  | 4,000 | 6.68 s | 1.238 s |
+  | 4,000 / 1,000 | 9.1 | 4.5 |
+
+  The regression test fails above a ratio of 8 (it failed before the fix). The remaining growth is the
+  evaluator's own per-line work and allocator noise, not name lookup.
+- Equivalence: `CalculatorNamesTests` compares the index with a whole scan on 2,000 random sheets
+  (combining marks, digits, underscores, names inside longer names). Mutation (keying by whole name) was
+  caught (322 failures). The full macOS suite passed (4,677 tests).
 
 ## Lead 2: CI test-time wins (done, CI-05)
 
