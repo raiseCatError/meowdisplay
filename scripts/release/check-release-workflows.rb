@@ -19,6 +19,8 @@
 #     check-environment.sh runs before the first secret is used (a missing
 #     environment silently becomes an unprotected one);
 #   - a GitHub App token is minted only in such a job, after the check.
+#   - no such job installs from a mutable source (brew, pip, npm, gem, go install), and every
+#     workflow takes XcodeGen from the pinned scripts/ci/install-xcodegen.sh.
 #  Release pipeline
 #   - release-candidate.yml: push to release/** only, first step rejects any
 #     other ref, records the candidate before building, never publishes;
@@ -621,6 +623,35 @@ RELEASE_WORKFLOWS.each do |name|
       next if s.dig("env", "RELEASE_STATE_TOKEN") == "${{ steps.state-token.outputs.token }}"
 
       err(name, "job #{id}: step #{s['name'].inspect} writes the release state without RELEASE_STATE_TOKEN")
+    end
+  end
+end
+
+# MARK: - Tools in credentialed jobs come pinned
+
+# A job bound to an environment holds signing, upload or publishing credentials: a tool it runs
+# must be the reviewed bytes, not whatever a package manager serves that day (review R-009 High 3).
+# XcodeGen comes from scripts/ci/install-xcodegen.sh (version and SHA-256 in xcodegen.env), in
+# every workflow, so no job generates the project with another one.
+MUTABLE_INSTALL = /\bbrew\s+(?:install|upgrade|reinstall|tap|bundle)\b|\b(?:pip3?|npm|gem|go)\s+install\b|\bnpx\s/
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  next unless (doc = load(name))
+
+  doc.fetch("jobs", {}).each do |id, job|
+    installed = false
+    steps(job).each do |s|
+      text = run_text(s)
+      if env_name(job) && (m = text[MUTABLE_INSTALL])
+        err(name, "job #{id} (environment #{env_name(job)}) installs from a mutable source (#{m.strip}); " \
+                  "use a pinned, digest-checked tool")
+      end
+      text.each_line do |line|
+        installed ||= line.include?("scripts/ci/install-xcodegen.sh")
+        next unless line.match?(/\bxcodegen\s/) && !installed
+
+        err(name, "job #{id} runs xcodegen without the pinned scripts/ci/install-xcodegen.sh")
+      end
     end
   end
 end
