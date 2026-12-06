@@ -88,6 +88,12 @@ codesign --verify --strict "$fw" 2>/dev/null || fail "the embedded framework's s
 # A signed bundle seals its resources (a linker-signed main executable alone is not a signed app).
 if [[ -f "$(dirname "$info")/_CodeSignature/CodeResources" || -f "$app/_CodeSignature/CodeResources" ]]; then
   codesign --verify --deep --strict "$app" || fail "$name does not verify"
+  # Library validation in the hardened runtime loads only code signed by the app's own team.
+  team() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
+  app_team=$(team "$app")
+  if [[ -n "$app_team" && "$app_team" != "not set" ]]; then
+    [[ "$(team "$fw")" == "$app_team" ]] || fail "the framework is signed by team '$(team "$fw")', the app by '$app_team'"
+  fi
   signed="signed ($(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p;s/^TeamIdentifier=/team /p' | paste -sd' ' -))"
 else
   signed=unsigned

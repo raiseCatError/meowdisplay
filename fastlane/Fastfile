@@ -1,3 +1,5 @@
+require "shellwords"
+
 IOS_BUNDLE_ID = "com.raisecaterror.meowdisplay.ios"
 
 def asc_api_key
@@ -18,7 +20,36 @@ def version_xcargs
   build   = ENV["APP_BUILD_NUMBER"].to_s
   args << "MARKETING_VERSION=#{version}" unless version.empty?
   args << "CURRENT_PROJECT_VERSION=#{build}" unless build.empty?
+  # Integrated Tailscale (ADR-003): the release workflows set it when the source ships the
+  # option, after staging the verified framework in build/tailscale. The embed phase then fails
+  # instead of building without it.
+  args << "MEOW_REQUIRE_TAILNET=YES" if tailnet_required?
   args.join(" ")
+end
+
+def tailnet_required?
+  ENV["MEOW_REQUIRE_TAILNET"].to_s == "YES"
+end
+
+# With MEOW_REQUIRE_TAILNET=YES, the built app (a .app, or an .ipa's) must carry exactly the
+# verified framework from build/tailscale, signed with the app (scripts/tailscale/verify-app-bundle.sh).
+# Runs before anything is notarized or uploaded.
+def check_tailnet(path)
+  return unless tailnet_required?
+
+  sh(<<~BASH)
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    target=#{path.shellescape}
+    if [[ "$target" == *.ipa ]]; then
+      unpacked=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ipa.XXXXXX")
+      ditto -x -k "$target" "$unpacked"
+      apps=("$unpacked"/Payload/*.app)
+      [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || { echo "error: expected one app in $target" >&2; exit 1; }
+      target=${apps[0]}
+    fi
+    scripts/tailscale/verify-app-bundle.sh present "$target" build/tailscale
+  BASH
 end
 
 # The two Mac apps the release stages operate on (`app:` option).
@@ -87,6 +118,7 @@ platform :mac do
       output_name:      app[:name],
       xcargs:           version_xcargs
     )
+    check_tailnet("build/export/#{app[:name]}.app")
   end
 
   desc "Stage 2: notarize and staple the signed app from sign_app"
@@ -210,7 +242,7 @@ platform :ios do
       profile_name:          "match AppStore #{IOS_BUNDLE_ID}",
       targets:               ["OpenSidecariOS"]
     )
-    build_app(
+    ipa = build_app(
       project:          "MeowDisplay.xcodeproj",
       scheme:           "OpenSidecariOS",
       configuration:    "Release",
@@ -219,5 +251,7 @@ platform :ios do
       output_name:      "OpenSidecariOS",
       xcargs:           version_xcargs
     )
+    check_tailnet(ipa)
+    ipa
   end
 end
