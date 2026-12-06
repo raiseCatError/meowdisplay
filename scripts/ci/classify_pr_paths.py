@@ -8,8 +8,9 @@ scripts/ci/test_classify_pr_paths.py, which also checks the rules below
 against project.yml, the Android Gradle build and the macOS tests' file reads.
 
 Outputs (key=true|false lines, appended to $GITHUB_OUTPUT), one per job:
-  mac              the `mac` job: macOS tests and the Mac receiver build
-  ios_build        the `mac` job's generic iOS receiver build and SDK gate
+  mac              the `mac` check: the mac-tests job and apple-builds'
+                   macOS receiver build
+  ios_build        apple-builds' iOS receiver build (simulator) and SDK gate
   ios_ui           the `ios-duo` job: the receiver's UI tests on a simulator
   android          the `android` job
   release_tooling  the `release-tooling` job
@@ -148,7 +149,9 @@ AREAS: tuple[tuple[str, frozenset], ...] = (
     ("MacReceiver/", frozenset({"mac"})),
     ("MacTests/", frozenset({"mac"})),
     ("iOS/", APPLE),
-    ("iOSUITests/", frozenset({"ios_ui"})),
+    # The UI tests: ios-duo runs them, and the device build (ios_build) compiles them, so its
+    # anchor on dev stays behind until a change to them has compiled there.
+    ("iOSUITests/", frozenset({"ios_build", "ios_ui"})),
     ("Shared/", APPS),
     ("fixtures/", frozenset({"mac", "android"})),
     ("AndroidReceiver/", frozenset({"android"})),
