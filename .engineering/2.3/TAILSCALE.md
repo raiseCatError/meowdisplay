@@ -229,4 +229,10 @@ Final evidence on #375 66d3f468:
 
 CI: CI-RESULTS.md session 5.
 
+**App relay fix (283608c8, a77e72ef; REVIEWS.md R-016).** CI on 66d3f468 failed one relay test: the app could see
+EOF while the peer record still named the tailnet peer. The cause is a session 3 ordering bug, not a flake. The
+record is now removed under the relay lock before either socket is shut down. A deterministic test holds that
+step open. Codex found no blocking issue. One pre-existing, fail-closed race stays open for the owner: an app that
+accepts before the bridge publishes the record refuses that connection.
+
 Not verified: a real tailnet, a physical iPhone or iPad, and macOS 12/13 hosts.

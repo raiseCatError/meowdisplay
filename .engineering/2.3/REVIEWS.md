@@ -267,3 +267,26 @@ logs before startup), so the apps cannot reach it. Recorded for an upstream subm
 
 Mutation evidence saved for independent checking: `scratch/23-mission/s5/r009/mutate-v5.log` (16 of 16, each by
 its own `--- FAIL` line).
+
+## R-016 (2026-12-07, session 5): Codex, relay peer-record ordering fix (`283608c8`)
+
+Context: CI run 47695763109 on #375 66d3f468 failed `TailnetRelayTests.testThePeerRecordEndsWithTheConnection`
+(CI-RESULTS.md session 5). The cause was an ordering bug from session 3 (2f05ab38). The first relay direction to
+end shut both sockets down, and the peer record went only when the second direction ended, so the app could see
+EOF while its source port still named the tailnet peer. 283608c8 adds `TailnetFDRelay.onEnding`. It runs once,
+under the relay lock, before either `shutdown`, and the bridge removes the record there.
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-relay-{brief,codex}.md`. **Verdict: no blocking issue.** Lock
+order is sound: nothing holds the bridge lock and then takes a relay lock, and there is no re-entry. Every
+path (peer close, app close, cancel, `closeAll`, unprotected start, `cancelNow`) reaches the callback before either
+shutdown. The token check, per-peer slot and relay bound are unchanged.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Low | The peer-record test can still pass with the old ordering when the second direction finishes before the lookup | **Fixed** (a77e72ef): `testNeitherSideSeesTheEndBeforeTheRelaysRecordsAreGone` blocks `onEnding` and requires that the app reads no end until it returns. Shutdown-first and the old drop-at-last-end ordering each fail it 20 of 20 runs; the fixed code passes 50 of 50 |
+| 2 | Info | Pre-existing, not from this change: the app can accept the loopback connection after `connect()` returns but before the bridge publishes the record, and then gets nil | **Not fixed; recorded for the owner.** It fails closed: the app refuses a connection it cannot name. A fix binds the loopback socket first, publishes the record by its port, then connects; that changes `connectLoopback` and needs its own test. Physical QA should watch for refused first connections |
+| 3 | Info | A peer that sends and closes before the app accepts: the app reads the queued bytes but gets nil once teardown begins | Accepted. The old code had the same window: the second direction ended almost at once. MeowDisplay's tailnet connections are long-lived sessions |
+
+Evidence: widening the old window by 100 ms in a scratch copy fails the CI test 20 of 20. The fixed code passes
+300 of 300 runs, and 20 of 20 with the same window widened. The 54 tailnet host tests pass (swiftc + xctest,
+stable Xcode 27.1). Scripts: T7 `scratch/23-mission/s5/relay/`.

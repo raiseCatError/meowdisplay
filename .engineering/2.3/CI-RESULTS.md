@@ -278,7 +278,12 @@ Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-
 | --- | --- | --- | --- |
 | 47682464003 | #378 60d844f1 (integration candidate: dev + #371 #363 #377 #364 #365 #368 #373 #372 #376) | **green**, 57 min wall | `mac-tests` 9, `apple-builds` 12, `android` 8 (includes #368's Kotlin replay), `duo-tests` 49 and 43 min. #368's Duo flake did not recur under #363's workflow. Ran alongside #377's run, so the Duo shards shared macOS runners |
 | 47682324144 | #377 29d9d9bd | **green**, 38.5 min wall | pinned XcodeGen; Duo shards 37 and 32 min |
-| 47688551951 | #377 53f54de4 | see below | the failing-version-command refusal |
-| 47689825047 | #379 da4d4c43 | `mac` green (runs the new QUIC test); `ios-duo` see below | QUIC assembly |
+| 47688551951 | #377 53f54de4 | **green**, 39 min wall | the failing-version-command refusal; Duo shards 35 and 39 min |
+| 47689825047 | #379 da4d4c43 | `mac` green (runs the new QUIC test); `ios-duo` **red** | QUIC assembly. #379 is based on dev, so it runs the old single-job Duo workflow. The failure is `AdaptiveLayoutTests.testControlsKeepOffAHorizontalFoldInEveryLayout:790`, "No matches found for Element at index 8": a control went away between the query snapshot and the element read (controls auto-hide). That is the same file and flake class as #368's red run. #379 changes no iOS or UI code (`ReceiverFramePipeline.swift`, a Mac test, a bench script). Not re-run, to save Duo minutes: it re-runs under #363's sharded workflow once #363 merges. Require green before merging |
 | 47682679599 | #375 a32eee06 | cancelled | superseded by a later push |
-| 47690285227 | #375 5212d203 | superseded by a373b373 | v2 rework |
+| 47690285227 | #375 5212d203 | cancelled | v2 rework, superseded |
+| 47692568604 | #375 a373b373 | cancelled | v3, superseded |
+| 47694334754 | #375 928a1361 | cancelled | v4, superseded |
+| 47695763109 | #375 66d3f468 | **red** (`mac-tests`, so `mac`); everything else green, including `tailnet-apps` (24 min: framework, patch tests with race step, three apps with the framework) and both Duo shards | `TailnetRelayTests.testThePeerRecordEndsWithTheConnection:155`: the app saw EOF while the peer record still named 100.64.0.9. A real ordering bug from session 3 (2f05ab38), not a flake: the first relay direction to end shut both sockets down, and the record went only when the second direction ended. Widening that window by 100 ms in a scratch copy fails the test 20 of 20 runs. Fixed in 283608c8 (record removed under the relay lock before either shutdown). Locally: 300 of 300 runs pass, 20 of 20 pass with the same window widened, the mutation (removal after shutdown) fails 20 of 20, and the 53 tailnet host tests pass |
+| 47700828609 | #375 283608c8 | running at checkpoint; superseded by a77e72ef | the relay ordering fix |
+| 47701552701 | #375 a77e72ef | **running at checkpoint** (queued 2026-12-07) | the deterministic relay-ordering test. Read this run before deciding on #375: `mac-tests` must now pass |

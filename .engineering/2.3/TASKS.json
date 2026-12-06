@@ -164,7 +164,7 @@
       "title": "R-009: TestGetRemoteAddr flake, more frequent with patch 0001",
       "status": "resolved_pending_physical_qa",
       "acceptance": "Explained and fixed, or 0001 changed, before the integrated option ships",
-      "evidence": "TAILSCALE.md session 5; REVIEWS.md R-010, R-012..R-015 (round 5: resolved, safe behind the off-by-default option pending physical and real-tailnet QA); #375 66d3f468: 29 tests, 16/16 mutations, 100/100 TestGetRemoteAddr per rework, race clean"
+      "evidence": "TAILSCALE.md session 5; REVIEWS.md R-010, R-012..R-015 (round 5: resolved, safe behind the off-by-default option pending physical and real-tailnet QA); #375 66d3f468: 29 tests, 16/16 mutations, 100/100 TestGetRemoteAddr per rework, race clean; app relay ordering fix 283608c8 + deterministic test a77e72ef (R-016)"
     },
     {
       "id": "TS-06",
@@ -173,6 +173,14 @@
       "status": "written_needs_owner",
       "acceptance": "Owner runs it on real devices",
       "evidence": "TAILNET-QA-CHECKLIST.md"
+    },
+    {
+      "id": "TS-07",
+      "priority": "P2",
+      "title": "Publish a relay's peer record before the loopback connect (pre-existing, fails closed)",
+      "status": "open_owner",
+      "acceptance": "The app cannot accept a bridged loopback connection before its tailnet peer is recorded; deterministic test",
+      "evidence": "REVIEWS.md R-016 finding 2"
     },
     {
       "id": "PERF-02",

@@ -7,7 +7,7 @@ then SESSION-4-REPORT.md, SESSION-3-REPORT.md, SESSION-2-REPORT.md and FINAL-REP
 
 | Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) |
 | --- | --- | --- | --- |
-| `feature/23-embedded-tailscale` | 66d3f468 | #375 (draft) | `23-tailscale` |
+| `feature/23-embedded-tailscale` | a77e72ef | #375 (draft) | `23-tailscale` |
 | `ci/23-pinned-xcodegen` (base `ci/23-validation-redesign`) | 53f54de4 | #377 (draft) | `23-xcodegen` |
 | `integration/23-session5` | 60d844f1 | #378 (DO NOT MERGE) | `23-integration5` |
 | `perf/23-quic-media-assembly` | da4d4c43 | #379 (draft) | `23-perf-quic` |
@@ -22,9 +22,9 @@ fd_linux.go), `mutate-v5.sh` (16 mutations, named `--- FAIL` only; output `mutat
 Codex: pass `< /dev/null`, and tell it to work from local files only (its provider stopped a run that searched
 kernel sources on the web).
 
-Small fix still to push with #375's next change (not pushed alone, to keep its CI run): the evidence comment in
-`scripts/tailscale/test-libtailscale-patches.sh` says "each of the three reworks"; there were four (v2 to v5), each
-100/100.
+#375 after the round-5 verdict: 283608c8 fixed the relay's peer-record ordering (CI failure on 66d3f468) and the
+test-script comment ("four reworks"). a77e72ef added a deterministic test for that ordering (REVIEWS.md R-016).
+The libtailscale patches and the framework did not change after 66d3f468. Relay scripts: T7 `scratch/23-mission/s5/relay/`.
 
 The verified framework build is `23-tailscale/build/tailscale` (rebuilt for 66d3f468 with
 `DEVELOPER_DIR=/Volumes/XcodeBuilds/Xcode/Xcode-27.1.app/Contents/Developer`: xcode-select points at the beta).

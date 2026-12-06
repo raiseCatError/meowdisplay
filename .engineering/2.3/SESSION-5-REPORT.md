@@ -35,7 +35,7 @@ pending physical-device and real-tailnet QA.** Accepted residuals:
 - Drained, never-accepted pumps wait for the peer, as upstream did.
 - A C-only deadlock with a blocking log fd that is never drained. The apps never set one.
 
-Evidence on #375 66d3f468:
+Evidence on #375 66d3f468 (the patches are unchanged at a77e72ef; section 9):
 - 29 patch tests pass, and each failure path has a deterministic test.
 - 16 of 16 mutations each fail their own test (log saved).
 - `TestGetRemoteAddr` passes 10/10 in the script and 100/100 in separate runs on each of the four reworks.
@@ -110,12 +110,32 @@ Remote Finder and clipboard come next, each in its own reviewed PR.
 
 ## 9. Results that came in at the end
 
-(filled below)
+- **#377 53f54de4** (run 47688551951): green, both Duo shards included.
+- **#379 da4d4c43** (run 47689825047): `mac` green, including the new QUIC assembly test. `ios-duo` was red under
+  the old single-job Duo workflow. The test is `AdaptiveLayoutTests.testControlsKeepOffAHorizontalFoldInEveryLayout`:
+  a control went away between the query and the read. That is the same file and flake class as #368's red run.
+  #379 changes no iOS or UI code. It was not re-run, to save Duo minutes; it re-runs under #363's workflow once #363
+  merges. Require green before merging.
+- **#375 66d3f468** (run 47695763109): everything green, including `tailnet-apps` and both Duo shards, except
+  `mac-tests`. `TailnetRelayTests.testThePeerRecordEndsWithTheConnection` caught a real bug from session 3, not a
+  flake. The first relay direction to end shut both sockets down, but the peer record went only when the second
+  direction ended. So the app could see EOF while its source port still named the tailnet peer. Widening that
+  window by 100 ms fails the test 20 of 20 runs.
+  - Fix 283608c8: the record is removed under the relay lock before either socket is shut down. The same commit
+    corrects the test-script comment (four reworks of 0003).
+  - Test a77e72ef: it holds that step open and requires that the app sees no end until it returns. Both wrong
+    orderings fail it 20 of 20; the fix passes 50 of 50. The 54 tailnet host tests pass.
+  - Codex (REVIEWS.md R-016): no blocking issue; lock order sound. One pre-existing race is recorded as TS-07:
+    an app that accepts before the bridge publishes the record refuses that connection. It fails closed.
+  - The libtailscale patches and the framework did not change, so section 1's evidence stands.
+- **#375 a77e72ef** (run 47701552701): **running at the checkpoint, not verified.** Read it before deciding on
+  #375.
 
 ## 10. Owner decisions
 
 1. Approve the merge stack in MERGE-MANIFEST.md, PR by PR.
-2. Tailscale (#375): whether R-009 is resolved enough to ship behind the off-by-default option, after a
-   physical device and real-tailnet check (TAILNET-QA-CHECKLIST.md).
+2. Tailscale (#375, head a77e72ef): whether R-009 is resolved enough to ship behind the off-by-default option,
+   after a physical device and real-tailnet check (TAILNET-QA-CHECKLIST.md). Run 47701552701 must be green
+   first. TS-07, the fail-closed record-publication race, can follow in its own PR.
 3. The open packaging items in section 3, which change credentialed release jobs.
 4. The Android seams in section 7.
