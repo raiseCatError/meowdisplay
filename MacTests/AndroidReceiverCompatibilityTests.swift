@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 /// What today's Mac sends a released Android 2.0 receiver, recorded from a real `MacSender`:
@@ -6,7 +7,10 @@ import XCTest
 /// `sessionInviteResponse` path), the admission, Allow Input asked for, granted and revoked, the
 /// Mac locking and unlocking, Video Off and On (the app's handler stood in by
 /// `setVideoEnabled`, which it ends in), Audio Off and On, and a Max Frame Rate request: the
-/// requests 2.0 sends that the sender answers itself. The receiver's hello is exactly what Android 2.0.0 sends
+/// requests 2.0 sends that the sender answers itself. Then what 2.0 asks of Remote Finder (Files
+/// switch off, the owner asked, the owner declining, a listing after that) and its clipboard join
+/// (answered by a `ClipboardHub` of the test's own, with this Mac's clipboard sharing at its
+/// default, off). The receiver's hello is exactly what Android 2.0.0 sends
 /// (`ReceiverMessages.hello` in its core; the CI harness checks that against the tag).
 ///
 /// The checked-in file `fixtures/receiver-protocol/mac-to-android-2.0.json` is the contract: a
@@ -40,7 +44,9 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
 
     /// Settings that shape what the Mac sends, at their defaults for the recording (and put back after).
     private static let settingKeys = [WindowStreamingPolicy.defaultsKey, PrivacyShieldPolicy.localKey,
-                                      PrivacyShieldPolicy.remoteKey]
+                                      PrivacyShieldPolicy.remoteKey, RemoteFilesPolicy.enabledKey]
+    /// The clipboard hub's own settings and pasteboard, never this Mac's.
+    private let clipboardSuite = "meowdisplay-android-compat-\(UUID().uuidString)"
     private var savedSettings: [String: Any] = [:]
 
     private var keychain: TemporaryTestKeychain?
@@ -69,6 +75,10 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
 
     override func tearDown() {
         sender = nil
+        UserDefaults(suiteName: clipboardSuite)?.removePersistentDomain(forName: clipboardSuite)
+        NSPasteboard(name: NSPasteboard.Name(clipboardSuite)).releaseGlobally()
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory
+            .appendingPathComponent(clipboardSuite, isDirectory: true))
         keychain?.delete()
         keychain = nil
         for key in Self.settingKeys {
@@ -86,12 +96,22 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         let sender = try XCTUnwrap(sender)
         let hello = try JSONSerialization.data(withJSONObject: Self.androidHello)
         var steps: [[String: Any]] = []
+        // The Mac's display list is built asynchronously (`sendMirrorDisplayState` asks
+        // ScreenCaptureKit), so it lands in whichever step is current: kept apart, recorded last.
+        var displayLists: [[String: Any]] = []
+        func isDisplayList(_ m: [String: Any]) -> Bool { m["type"] as? String == WireMessage.mirrorDisplayState }
         @discardableResult
         func step(_ name: String) -> [[String: Any]] {
             let raw = sent.take()
-            steps.append(["step": name, "messages": raw.map(Self.standIns)])
-            return raw
+            displayLists += raw.filter(isDisplayList)
+            let kept = raw.filter { !isDisplayList($0) }
+            steps.append(["step": name, "messages": kept.map(Self.standIns)])
+            return kept
         }
+
+        // As on CI's runners, which may not record the screen: what the sender sends must not
+        // depend on whether capture comes up, or when.
+        try await sender.refuseCaptureForTesting()
 
         // A first connection: the hello is verified, the session not admitted yet.
         let generation = try await sender.helloWithoutAdmissionForTesting(
@@ -141,10 +161,57 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         try await sender.settleForTesting()
         step("input revoked")
 
+        // Handlers below are main-actor properties; the sender itself is only ever used through its queue.
+        nonisolated(unsafe) let target = sender
+
+        // Before Video On: that restarts capture, whose state messages arrive whenever it is up
+        // (on a Mac that allows screen recording).
+        // Remote Finder, as 2.0 asks (`RemoteFilesWire.request`). Never granted here: a granted
+        // state lists this Mac's folders.
+        func files(_ op: String, req: Int) async throws {
+            try await sender.receiveControlForTesting(try JSONSerialization.data(
+                withJSONObject: ["type": WireMessage.filesRequest, "op": op, "req": req]))
+            await sent.waitFor(WireMessage.files)
+            try await sender.settleForTesting()
+        }
+        UserDefaults.standard.set(false, forKey: RemoteFilesPolicy.enabledKey)
+        try await files("state", req: 1)
+        step("files off")
+        UserDefaults.standard.set(true, forKey: RemoteFilesPolicy.enabledKey)
+        let consent = ConsentRequests()
+        await MainActor.run { target.onFilesConsentRequest = { generation, _ in consent.add(generation) } }
+        try await files("state", req: 2)
+        step("files asking")
+        let firstAsk = await consent.first()
+        let asked = try XCTUnwrap(firstAsk, "a state request with Files on asks the owner")
+        sender.resolveFilesConsent(nil, generation: asked)
+        await sent.waitFor(WireMessage.files)
+        try await sender.settleForTesting()
+        step("files declined")
+        try await files("list", req: 3)
+        step("files list declined")
+
+        // The clipboard, as 2.0 joins it (`ClipboardModel`): the app's wiring, to a hub of its own.
+        let suite = clipboardSuite
+        await MainActor.run {
+            let hub = ClipboardHub(defaults: UserDefaults(suiteName: suite) ?? .standard,
+                                   pasteboard: NSPasteboard(name: NSPasteboard.Name(suite)), origin: "mac",
+                                   staging: FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true))
+            target.onClipboardMessage = { generation, message in
+                hub.handle(ClipboardPeerRef(
+                    sessionID: "android-2.0", peerID: Self.androidID, name: "Android 2.0 Receiver", generation: generation,
+                    send: { [weak target] m in target?.sendClipboard(m, generation: generation) }), message)
+            }
+        }
+        try await sender.receiveControlForTesting(try JSONSerialization.data(withJSONObject: [
+            "type": ClipboardWire.type, "op": "join", "on": true, "dir": "both", "types": "all",
+            "files": true, "max": ClipboardWire.defaultMaxBytes]))
+        await sent.waitFor(ClipboardWire.type)
+        try await sender.settleForTesting()
+        step("clipboard join")
+
         // The app's handler for a receiver's Video Off/On ends in `setVideoEnabled` on its sender.
         let handled = VideoRequests()
-        // The handler is a main-actor property; the sender itself is only ever used through its queue.
-        nonisolated(unsafe) let target = sender
         await MainActor.run {
             target.onVideoEnabledRequest = { [weak target] requested, _, _ in
                 target?.setVideoEnabled(requested)
@@ -173,6 +240,15 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
             withJSONObject: ["type": "maxFPSRequest", "enabled": true, "maxFPS": 60]))
         try await sender.settleForTesting()
         step("max FPS 60")
+
+        // Sent on the hello and on admission. Anything else still arriving is recorded here too.
+        for _ in 0..<500 where displayLists.count + sent.count(of: WireMessage.mirrorDisplayState) < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await sender.settleForTesting()
+        let late = sent.take()
+        steps.append(["step": "display list (asynchronous)",
+                      "messages": (displayLists + late.filter(isDisplayList) + late.filter { !isDisplayList($0) }).map(Self.standIns)])
         return steps
     }
 
@@ -214,6 +290,11 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         XCTAssertEqual(answered("audio off", "audioState").compactMap { $0["enabled"] as? Bool }, [false])
         XCTAssertEqual(answered("audio on", "audioState").compactMap { $0["enabled"] as? Bool }, [true])
         XCTAssertFalse(answered("max FPS 60", "maxFPSState").isEmpty, "a Max Frame Rate request is answered")
+        XCTAssertEqual(answered("files off", WireMessage.files).compactMap { $0["error"] as? String }, ["off"])
+        XCTAssertEqual(answered("files asking", WireMessage.files).compactMap { $0["state"] as? String }, ["asking"])
+        XCTAssertEqual(answered("files declined", WireMessage.files).compactMap { $0["state"] as? String }, ["denied"])
+        XCTAssertEqual(answered("files list declined", WireMessage.files).compactMap { $0["error"] as? String }, ["denied"])
+        XCTAssertEqual(answered("clipboard join", ClipboardWire.type).compactMap { $0["state"] as? String }, ["off"])
         let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
         XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
         XCTAssertFalse(messages.contains { $0["type"] as? String == "updateRequired" })
@@ -260,6 +341,20 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
     }
 }
 
+/// The generations Remote Finder asked the owner about.
+private final class ConsentRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generations: [UInt64] = []
+    func add(_ generation: UInt64) { lock.withLock { generations.append(generation) } }
+    func first() async -> UInt64? {
+        for _ in 0..<200 {
+            if let first = lock.withLock({ generations.first }) { return first }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return nil
+    }
+}
+
 private final class VideoRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var handled = 0
@@ -278,6 +373,18 @@ private final class RecordedFrames: @unchecked Sendable {
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             self.lock.withLock { self.frames.append(object) }
         }
+    }
+
+    /// Waits (2 s at most) until a frame of `type` was sent: some answers come from another queue.
+    func waitFor(_ type: String) async {
+        for _ in 0..<200 {
+            if lock.withLock({ frames.contains { $0["type"] as? String == type } }) { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func count(of type: String) -> Int {
+        lock.withLock { frames.filter { $0["type"] as? String == type }.count }
     }
 
     func take() -> [[String: Any]] {

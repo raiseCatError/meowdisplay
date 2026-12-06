@@ -1,5 +1,7 @@
 package com.raisecaterror.meowdisplay.core
 
+import com.raisecaterror.meowdisplay.core.clipboard.ClipboardWire
+import com.raisecaterror.meowdisplay.core.clipboard.MacClipState
 import com.raisecaterror.meowdisplay.core.remote.RemoteEndpointsWire
 import com.raisecaterror.meowdisplay.core.session.HelloFields
 import com.raisecaterror.meowdisplay.core.session.InMemorySessionPolicyStore
@@ -13,6 +15,8 @@ import com.raisecaterror.meowdisplay.core.session.SessionEvent
 import com.raisecaterror.meowdisplay.core.session.StreamSettings
 import com.raisecaterror.meowdisplay.core.session.StreamSettingsWire
 import com.raisecaterror.meowdisplay.core.session.WireProtocol
+import com.raisecaterror.meowdisplay.core.workspace.RemoteFilesReply
+import com.raisecaterror.meowdisplay.core.workspace.RemoteFilesWire
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -70,7 +74,7 @@ class MacToAndroid20Test {
             assertNotNull("Android 2.0 drops ${message.type()}: $text", parsed)
             // 2.0's session hands types it has no case for to StreamSettingsWire; what that does
             // not take either goes to the app as a Control event, which 2.0 ignores.
-            if (parsed is SenderMessage.Other) {
+            if (parsed is SenderMessage.Other && parsed.type !in APP_ROUTED) {
                 if (StreamSettingsWire.parse(parsed.type, parsed.body) == null) unknown += message.type()
             }
             if (parsed is SenderMessage.RemoteEndpoints) {
@@ -144,6 +148,25 @@ class MacToAndroid20Test {
         assertFalse(session.inputAllowed)
     }
 
+    /** Remote Finder and the clipboard: what 2.0's app reads them with, as the Mac meant them. */
+    @Test
+    fun filesAndClipboardAnswersReadTheWayTheMacMeantThem() {
+        fun files(name: String) = step(name).filter { it.type() == RemoteFilesWire.REPLY }
+            .map { requireNotNull(RemoteFilesReply.parse(it)) { "Android 2.0 drops a files answer: $it" } }
+        assertEquals(listOf(Triple("state", false, "off")), files("files off").map { Triple(it.op, it.ok, it.error) })
+        assertEquals(listOf("state" to "asking"), files("files asking").map { it.op to it.state })
+        assertEquals(listOf("state" to "denied"), files("files declined").map { it.op to it.state })
+        assertEquals(listOf(Triple("list", false, "denied")), files("files list declined").map { Triple(it.op, it.ok, it.error) })
+        val clip = step("clipboard join").filter { it.type() == ClipboardWire.TYPE }
+        assertEquals(listOf("state"), clip.map { it.getValue("op").jsonPrimitive.content })
+        assertEquals(listOf("off"), clip.map { it.getValue("state").jsonPrimitive.content })
+        // 2.0 reads a state it doesn't know as Off: every state the Mac sends must be one it knows.
+        for (m in messages.filter { it.type() == ClipboardWire.TYPE && it["op"]?.jsonPrimitive?.content == "state" }) {
+            val state = m.getValue("state").jsonPrimitive.content
+            assertTrue("Android 2.0 doesn't know clipboard state $state", MacClipState.entries.any { it.wire == state })
+        }
+    }
+
     private class Link(override val peerID: String) : MediaLink {
         var closed = false
         override fun send(payload: ByteArray): Boolean = !closed
@@ -157,5 +180,8 @@ class MacToAndroid20Test {
         const val MAC = "mac-under-test"
         /** Sender messages Android 2.0.0 neither parses nor reads as a stream setting, so ignores. */
         val IGNORED_BY_20 = setOf("macDisplaySleep", "macLockState")
+
+        /** Not for the session: 2.0's app (WorkspaceController) hands these to Remote Finder and the clipboard. */
+        val APP_ROUTED = setOf(RemoteFilesWire.REPLY, ClipboardWire.TYPE)
     }
 }

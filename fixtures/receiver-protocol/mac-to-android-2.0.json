@@ -230,6 +230,61 @@
     {
       "messages" : [
         {
+          "error" : "off",
+          "ok" : false,
+          "op" : "state",
+          "req" : 1,
+          "type" : "files"
+        }
+      ],
+      "step" : "files off"
+    },
+    {
+      "messages" : [
+        {
+          "op" : "state",
+          "req" : 2,
+          "state" : "asking",
+          "type" : "files"
+        }
+      ],
+      "step" : "files asking"
+    },
+    {
+      "messages" : [
+        {
+          "op" : "state",
+          "state" : "denied",
+          "type" : "files"
+        }
+      ],
+      "step" : "files declined"
+    },
+    {
+      "messages" : [
+        {
+          "error" : "denied",
+          "ok" : false,
+          "op" : "list",
+          "req" : 3,
+          "type" : "files"
+        }
+      ],
+      "step" : "files list declined"
+    },
+    {
+      "messages" : [
+        {
+          "op" : "state",
+          "state" : "off",
+          "type" : "clip"
+        }
+      ],
+      "step" : "clipboard join"
+    },
+    {
+      "messages" : [
+        {
           "enabled" : false,
           "height" : 0,
           "type" : "videoState",
@@ -288,6 +343,23 @@
         }
       ],
       "step" : "max FPS 60"
+    },
+    {
+      "messages" : [
+        {
+          "displays" : [
+
+          ],
+          "type" : "mirrorDisplayState"
+        },
+        {
+          "displays" : [
+
+          ],
+          "type" : "mirrorDisplayState"
+        }
+      ],
+      "step" : "display list (asynchronous)"
     }
   ]
 }

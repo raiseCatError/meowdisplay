@@ -1018,6 +1018,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var captureRecoveryScheduled = false
     #if DEBUG
     private var suppressCaptureRecoveryTimerForTesting = false
+    /// Every capture start fails, as on a Mac without Screen Recording permission (CI's runners).
+    private var refuseCaptureForTesting = false
     #endif
     // Display sleep and screen lock make every recovery attempt fail until
     // the user is back, so rounds are deferred instead of spent on them —
@@ -3367,6 +3369,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// then discards its stream instead of installing or keeping it.
     private func startCapture(display: SCDisplay, pixelsWide: Int, pixelsHigh: Int,
                               sessionGeneration requestedGeneration: UInt64? = nil) async throws {
+        #if DEBUG
+        if try await onQueue({ $0.refuseCaptureForTesting }) { throw CaptureRefusedForTesting() }
+        #endif
         let displayID = display.displayID
         let displayWidth = display.width
         let displayHeight = display.height
@@ -9407,6 +9412,17 @@ extension MacSender {
     func loseConnectionForTesting() async throws {
         try await onQueue { $0.invalidateApplicationSession(reason: "controlEOF") }
     }
+
+    /// Capture never starts, and a failed start schedules no recovery, so what this sender sends
+    /// doesn't depend on whether the test runner may record the screen.
+    func refuseCaptureForTesting() async throws {
+        try await onQueue { sender in
+            sender.refuseCaptureForTesting = true
+            sender.suppressCaptureRecoveryTimerForTesting = true
+        }
+    }
+
+    struct CaptureRefusedForTesting: Error {}
 
     /// Waits for everything already queued on the sender queue.
     func settleForTesting() async throws {
