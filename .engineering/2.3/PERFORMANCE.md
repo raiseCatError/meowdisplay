@@ -60,3 +60,29 @@ real reconnect, checkpoint and goodbye timers (about 75 to 80 s of the 274 s tes
 
 #123 protocol v0 on a physical Mac + iPad/iPhone + Android pair: per-stage latency (capture, encode,
 send, decode, present), frame pacing (stutter), and drops, with the build and network recorded.
+
+## Session 4: sender packaging (#373, 2c2df386)
+
+`MacSender`'s encoder output built each frame by converting AVCC to Annex B into a growing `Data` (a
+temporary `Data` per NAL unit), appending it to the telemetry prefix, then copying it behind the 4-byte length
+prefix: about four copies of every encoded byte, with reallocation. `Mac/EncodedVideoFramePackager.swift`
+measures the sample first and writes everything into one exact-size buffer.
+
+`scripts/perf/sender-packaging-bench.swift` (`swiftc -O`, Apple silicon, best of 5, outputs checked equal):
+
+| Sample | Before | After | Speed-up |
+| --- | ---: | ---: | ---: |
+| P-frame 40 KB, 1 slice | 4.0 µs | 1.1 µs | 3.6× |
+| P-frame 40 KB, 4 slices | 5.1 µs | 1.2 µs | 4.2× |
+| keyframe 1.5 MB, 1 slice | 130 µs | 23 µs | 5.6× |
+| keyframe 1.5 MB, 8 slices | 131 µs | 24 µs | 5.5× |
+| keyframe 6 MB, 1 slice | 570 µs | 100 µs | 5.5× |
+
+Small next to encode time (milliseconds per frame), so this is CPU and allocation churn on the encoder
+callback thread, not a latency claim. Also fixed: a non-contiguous `CMBlockBuffer` was read past its first
+segment (now copied out first). Tests: `EncodedVideoFramePackagerTests` (old path kept as the reference, edge
+cases, 2,000 random samples, contiguous and segmented `CMSampleBuffer`s, read back by `QUICFrameAssembler` +
+`AnnexBSplitter`), 4/4 locally; two mutations caught. Not measured on a device.
+
+Adaptive streaming: not started this session (no measured bottleneck to act on without the #123 hardware
+protocol). The packaging and Annex-B work are the host-measurable per-frame costs found so far.

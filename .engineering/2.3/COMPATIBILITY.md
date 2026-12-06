@@ -58,3 +58,26 @@ core. That needs a design first and touches the frozen Android code only as test
   the recorder only drives the sender's own steps. Recording them needs 2.0's request messages fed into the
   sender. Their payload vectors are the unchanged `fixtures/workspace` and `fixtures/remote` files.
 - Not verified: a physical Android device.
+
+## Session 4 (#368, 78b9f330)
+
+Recorded and replayed in the released 2.0 core (tag v2.0.0):
+
+- Remote Finder: Files switch off (`error: off`), the owner asked (`state: asking`), the owner declining
+  (`state: denied`), a listing after that (`list`, `error: denied`). Read with 2.0's `RemoteFilesReply.parse`.
+- Clipboard join with the Mac's clipboard sharing at its default (`state: off`). Every recorded clipboard
+  state must be one of 2.0's `MacClipState` values (an unknown one reads as Off).
+- The Mac's display list (`mirrorDisplayState`, sent on hello and admission, built asynchronously) in a final
+  step of its own; 2.0's `StreamSettingsWire` reads it.
+
+The recording no longer depends on Screen Recording permission (DEBUG-only `refuseCaptureForTesting()`).
+
+Gaps (deliberately not recorded):
+
+- A granted Remote Finder session: its state lists this Mac's folders. Needs a fake root set.
+- Clipboard transfer (`event`, `read`, `data`, `readEnd`) and a granted clipboard: the hub asks the owner
+  through a UI presenter. Needs a presenter seam.
+- Window-mode workspace (catalog, thumbnails, icons, backdrop, window close): needs a running Window-mode
+  engine with ScreenCaptureKit. Not host-testable as is.
+- Transport negotiation beyond TCP: 2.0's hello offers `transports: ["tcp"]`, recorded; QUIC is not offered by
+  2.0, so there is nothing to replay.

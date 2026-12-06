@@ -1,7 +1,24 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-06, end of session 3. **Read SESSION-3-REPORT.md next**, then SESSION-2-REPORT.md and
-FINAL-REPORT.md.
+Last updated: 2026-12-06, session 4 checkpoint. **Read SESSION-4-REPORT.md next** (then SESSION-4-LOG.md,
+SESSION-3-REPORT.md, SESSION-2-REPORT.md and FINAL-REPORT.md).
+
+## Session 4 heads
+
+| Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) |
+| --- | --- | --- | --- |
+| `feature/23-embedded-tailscale` | e7323b5c | #375 (draft) | `23-tailscale` |
+| `perf/23-streaming-bench` | 2c2df386 | #373 (draft) | `23-perf` |
+| `ci/23-android-20-fixture-guard` (local name `android/23-sender-messages`: push with `HEAD:ci/23-android-20-fixture-guard`) | 78b9f330 | #368 | `23-android` |
+| `fix/23-display-scaling-hint` | 89adec89 | #376 (draft) | `23-scaling` |
+| `integration/23-session3` | 27614bec on origin; local merges not pushed | #374 (DO NOT MERGE) | `23-integration` |
+
+Unchanged this session: #371, #363, #364, #365, #372.
+
+Tailscale build: the verified in-repo build is `23-tailscale/build/tailscale` (Go toolchain and module cache
+in its `.work`). The session 3 output `scratch/23-mission/s3/ts-out` keeps only its xcframework (its `.work`
+was removed for space). Local host tests: `scratch/23-mission/s3/xct.sh` / `run-full.sh` (swiftc + xctest,
+no Xcode project). Internal disk is at the 8 GiB floor: no local Xcode builds.
 
 ## Session 3 heads
 

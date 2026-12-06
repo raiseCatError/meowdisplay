@@ -257,3 +257,17 @@ recognizer does not disturb touch delivery on the hosted Duo. mac-tests took 10.
 | 11 (session 2) | 23e34f9a | 12.7 | **34.3** | green, 0 wake retries (surface + window probe) |
 
 Baseline medians: `mac` 16.0, `ios-duo` 47.0. Since the settle: 0 accessibility-query timeouts in 8 shard runs.
+
+## Session 4 (2026-12-06)
+
+| Run | PR / head | Result | Notes |
+| --- | --- | --- | --- |
+| 47634011645 | #368 9c0cfc4a | `ios-duo` failed | Read from logs: the old workflow's Duo flake class (#368 changes no iOS source). Resolution is #363 first, not a rerun |
+| 47646025983 | #375 ddb3f5d0 | cancelled | superseded by the next push (PR runs cancel superseded runs) |
+| 47646322405 | #375 3e202ed2 | `tailnet-apps` failed | patch tests: patches were never applied in-repo (`git apply` inside our checkout; fixed bece10d6) |
+| 47658305643 | #375 bece10d6 | `tailnet-apps` failed; every other job green | build with patches applied (sizes equal local); `TestGetRemoteAddr` failed (upstream flake, see SESSION-4-LOG.md) |
+| 47658334944 | #376 89adec89 | green | display-scaling hint |
+| 47658069971 | #373 2c2df386 | **green** (ios-duo 61 min) | sender packaging |
+| 47661559601 | #368 78b9f330 | `ios-duo` failed; `mac`, `android` (new Kotlin replay), `release-tooling` green | Duo: `AdaptiveLayoutTests.testDemoStreamControlsStayInsideTheWindowInBothOrientations`, "Settings is reachable after a touch": the old workflow's touch/wake flake class again (#368 changes no iOS source). Same resolution: #363 first |
+| 47663377401 | #375 6119fc52 | `tailnet-apps` failed; every other job green, including both #363-style Duo shards (29 and 35 min) | the patch-test step exited 1 with no output: with `-v`, go test prints the failure reason before `--- FAIL`, the reason grep found nothing and `set -e` + pipefail ended the script silently. Fixed e7323b5c (whole-log search, `|| true`), checked with a stand-in go for all four outcomes |
+| 47668306112 | #375 e7323b5c | `tailnet-apps` **green** (33.6 min, cache miss) | first framework-enabled app build: sizes, load and launch in SESSION-4-REPORT.md 3. Flake hit on attempt 1, passed on 2 |

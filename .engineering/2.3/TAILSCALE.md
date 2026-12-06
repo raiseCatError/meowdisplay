@@ -134,3 +134,21 @@ makes or ships carries `ts_omit_logtail`;** the script hard-codes it first in it
 - Off by default, with no Tailscale activity, prompts or connections unless enabled. Existing manual
   Tailscale/VPN paths stay. Being on the same tailnet never grants trust or input. No real enrollment
   without the owner's consent. Pin by commit with checksums, and never download binaries at build time.
+
+## Session 4: packaging, release path and findings (2026-12-06)
+
+Detail in SESSION-4-LOG.md (Tailscale 1-10) and REVIEWS.md R-009. Owner QA: TAILNET-QA-CHECKLIST.md.
+
+- CI: job `tailnet-apps` (required by the promotion gate) builds or restores the xcframework, runs the patch
+  tests on a build, verifies the framework, runs the packaging mutation tests and builds the Mac sender, Mac
+  receiver and iOS app with `MEOW_REQUIRE_TAILNET=YES`, then checks each bundle, loads the framework and
+  launches with the option off.
+- Release: `tailnet-framework` job (no secrets) per platform; signing jobs fail closed on a missing or changed
+  archive, keep a verified reference copy and fastlane `check_tailnet` compares the signed export with it.
+  No release was run.
+- Found and fixed: `git apply` inside a checkout skipped every path and exited 0, so in-repo builds had
+  neither patch while BUILD-INFO recorded both; the logtail check could never fail (`grep -q` + pipefail).
+  The verifier now requires a function each patch adds (`PATCH_SYMBOLS`) in every architecture.
+- Load cost on a host process (Apple silicon): +5.1 MiB, +7 threads, dlopen 1.2 s.
+- **Open (shipping gates)**: the `TestGetRemoteAddr` flake and its link to patch 0001; Codex High 3
+  (XcodeGen in credentialed jobs) and the rest of High 2; notices completeness; real-tailnet QA by the owner.

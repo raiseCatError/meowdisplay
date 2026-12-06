@@ -130,3 +130,27 @@ real bug fixed in 2f05ab38: on macOS dyld names the framework under `Versions/A`
 | 7 | Medium, upstream | Listener teardown keyed by the C-side number: if C's number was reused before cleanup, the old listener's Go socket leaked | **Fixed** downstream: `patches/0002-listener-cleanup.patch` (cleanup closes its own socket once, removes only its own entry) + regression test |
 | 8 | Medium | tsnet reads `TS_AUTHKEY`, `TS_AUTH_KEY`, `TS_CONTROL_URL` from the environment; raw library errors reached the UI (status) and logs (pairing dial) | **Fixed**: every `TS_*` variable is removed before `dlopen` (the Go runtime copies the environment at load); `Failure.description` omits libtailscale's message; a failed status shows "not running". Tests |
 | 9 | Low | Release jobs don't stage the xcframework, so releases leave the feature out | **By design** until the owner decides to ship (ADR-001) |
+
+## R-009 (2026-12-06, session 4): Codex, Tailscale packaging and supply chain `ddb3f5d0..bece10d6` + the patch-test retry
+
+Brief and output: T7 `scratch/23-mission/reviews/s4-packaging-{brief,codex}.md`. Read-only; Codex could not
+create scratch space, so the scratch-dependent verifiers were reviewed statically. Fixes in 6119fc52 (#375).
+Verified after the fixes: packaging mutation tests 15/15 caught (two new: unsigned app in a signed check, app
+for another platform), release workflow checker, Ruby release tests 202/0 failures, Python CI tests 197 OK.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | Mac and iOS release workflows upload the framework under the same artifact name in one release-candidate run: the second upload fails | **Fixed**: `meowtailnet-mac-<attempt>` / `meowtailnet-ios-<attempt>`; SHA-256 check kept |
+| 2 | High | The post-build check compares the exported framework with the staged copy the build could change | **Partly fixed**: release jobs verify a separate reference copy (`$RUNNER_TEMP/meowtailnet-reference`, `MEOW_TAILNET_REFERENCE`) and fastlane compares against it. **Open**: the final Mac DMG has no MeowTailnet identity check; CI's `tailnet-apps` still compares with the build directory |
+| 3 | High | XcodeGen comes from a mutable Homebrew formula in the jobs that hold signing and upload credentials | **Open, owner decision**: pre-existing release design, not introduced by #375. Fix: pin and verify XcodeGen, generate before the credentialed job, give the upload key to an upload-only step |
+| 4 | Medium | A platform-only rebuild rewrites BUILD-INFO.txt beside an older XCFramework | **Open**: CI and release always build all platforms then the XCFramework; matters only for local partial rebuilds and cache provenance |
+| 5 | Medium | The cache key omitted the patch-test script, so a retry-only change could skip it | **Fixed** |
+| 6 | Medium | The bundle verifier skipped signature checks for unsigned apps and took the platform from the app | **Fixed**: `MEOW_TAILNET_REQUIRE_SIGNED=YES` and `MEOW_TAILNET_PLATFORM` from fastlane |
+| 7 | Medium | macOS framework signed without hardened runtime; the DMG gate requires it | **Fixed**: `--options runtime` on macOS. Xcode's export behavior not verified (no release run) |
+| 8 | Medium | Notices check accepts empty license bodies and lists arm64 dependencies only | **Open** |
+| 9 | Medium | The `TestGetRemoteAddr` retry retried any failure and overwrote logs | **Fixed**: retries only `conn N: short read: 0`, keeps each attempt's log, fails at once otherwise |
+| 10 | Low | Tool failures (otool, lipo) could read as "absent"; negative fixtures accept any error | **Fixed** for tool exit status and thinning; fixtures asserting the specific rejection: partly |
+
+**Open shipping gate tracked here: the `TestGetRemoteAddr` flake.** Upstream's test fails without our patches
+(8/100) and more often with them (22/100; builds with 0001: 14/100 vs 4/100 without). Patch 0001 (fd
+ownership) probably widens an upstream race. Not explained. Details: SESSION-4-LOG.md, Tailscale 9.

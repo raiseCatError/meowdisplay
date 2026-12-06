@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-05",
+  "updated": "2026-12-06",
   "tasks": [
     {
       "id": "CI-01",
@@ -94,8 +94,8 @@
       "id": "TS-01",
       "priority": "P2",
       "title": "Research the integrated Tailscale options (tsnet, libtailscale, TailscaleKit) on Apple platforms",
-      "status": "design_proposed",
-      "evidence": "TAILSCALE.md, ADR-001-integrated-tailscale.md; build awaits owner decisions listed in the ADR"
+      "status": "implemented_draft",
+      "evidence": "TAILSCALE.md, ADR-001-integrated-tailscale.md; build awaits owner decisions listed in the ADR Session 4: #375 6119fc52 (framework CI path, release path, packaging fixes); SESSION-4-REPORT.md 3, 4, 8."
     },
     {
       "id": "AND-01",
@@ -131,6 +131,75 @@
       "status": "verified",
       "acceptance": "Code state established",
       "evidence": "RELIABILITY.md: no code change needed; physical check remains (PR #320 acceptance)"
+    },
+    {
+      "id": "TS-02",
+      "priority": "P0",
+      "title": "Framework-enabled CI path (tailnet-apps)",
+      "status": "implemented",
+      "branch": "feature/23-embedded-tailscale",
+      "acceptance": "CI builds or restores a verified xcframework, runs patch and packaging tests, builds the three apps with MEOW_REQUIRE_TAILNET=YES and checks each bundle, load and launch",
+      "evidence": "SESSION-4-LOG.md Tailscale 1, 3-8; CI-RESULTS.md session 4"
+    },
+    {
+      "id": "TS-03",
+      "priority": "P0",
+      "title": "Release build prep with fail-closed framework checks",
+      "status": "implemented_dry_checked",
+      "branch": "feature/23-embedded-tailscale",
+      "acceptance": "Release jobs fail closed without a verified framework; signed export and IPA compared with a verified reference. No release run.",
+      "evidence": "SESSION-4-LOG.md Tailscale 2, 10; REVIEWS.md R-009"
+    },
+    {
+      "id": "TS-04",
+      "priority": "P0",
+      "title": "Packaging and supply-chain review (Codex)",
+      "status": "reviewed_open_findings",
+      "acceptance": "Every finding fixed or recorded for the owner",
+      "evidence": "REVIEWS.md R-009: High 3, rest of High 2, Medium 4 and 8 open"
+    },
+    {
+      "id": "TS-05",
+      "priority": "P0",
+      "title": "R-009: TestGetRemoteAddr flake, more frequent with patch 0001",
+      "status": "open_shipping_gate",
+      "acceptance": "Explained and fixed, or 0001 changed, before the integrated option ships",
+      "evidence": "SESSION-4-LOG.md Tailscale 9"
+    },
+    {
+      "id": "TS-06",
+      "priority": "P1",
+      "title": "Real-tailnet QA checklist",
+      "status": "written_needs_owner",
+      "acceptance": "Owner runs it on real devices",
+      "evidence": "TAILNET-QA-CHECKLIST.md"
+    },
+    {
+      "id": "PERF-02",
+      "priority": "P1",
+      "title": "Sender packaging with one copy",
+      "status": "verified_host",
+      "branch": "perf/23-streaming-bench",
+      "acceptance": "Byte-identical output, measured speed-up, tests with mutations",
+      "evidence": "PERFORMANCE.md session 4; #373 2c2df386"
+    },
+    {
+      "id": "AND-03",
+      "priority": "P1",
+      "title": "Android 2.0 recorder: Remote Finder and clipboard answers",
+      "status": "verified",
+      "branch": "ci/23-android-20-fixture-guard",
+      "acceptance": "Recorded on the Mac, replayed in the released 2.0 core; gaps listed",
+      "evidence": "COMPATIBILITY.md session 4; #368 78b9f330"
+    },
+    {
+      "id": "REL-04",
+      "priority": "P2",
+      "title": "#281: Displays tab explains Display Scaling vs System Settings",
+      "status": "verified",
+      "branch": "fix/23-display-scaling-hint",
+      "acceptance": "One sentence in the Displays tab footer, localized key; CI green",
+      "evidence": "#376 89adec89, run 47658334944"
     }
   ]
 }
