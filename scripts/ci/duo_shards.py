@@ -7,8 +7,8 @@ Two suites (.engineering/2.3/DUO-TEST-AUDIT.md on mission/2.3 has the audit):
     Its `classes` output is PLATFORM_MARK, never the class list, so the
     promotion gate (which requires the complete suite) can't take it for one.
   - the complete suite everywhere else: every test of the selected classes.
-    A push to dev whose changes job failed runs it too (never narrower when
-    unsure).
+    A push to dev whose changes job failed or fell back to full CI runs it
+    too (never narrower when unsure).
 
 The complete suite runs about 28 minutes on one hosted Duo, so it is split over two
 `duo-tests` jobs, each with its own simulator. SHARD_TWO names the slowest
@@ -22,7 +22,7 @@ option), and each named method must have passed or skipped.
   duo_shards.py plan SHARD OUTPUT
       The classes (ui test selection, as ios-duo always chose them) and, for
       SHARD 1 or 2, its xcodebuild arguments and what must have passed.
-      SHARD 0 writes the classes only. Reads CHANGES, EVENT, REF, BASE, SELECTED.
+      SHARD 0 writes the classes only. Reads CHANGES, FULL, EVENT, REF, BASE, SELECTED.
 
   duo_shards.py verify OUTPUT
       For the `ios-duo` job: every shard of this run passed, and each shard
@@ -30,7 +30,7 @@ option), and each named method must have passed or skipped.
       products of apple-builds' latest attempt: the step's name carries the
       attempt it downloaded. A re-run that rebuilt the products can't keep a
       pass for older ones. Writes products_attempt (apple-builds' attempt) to
-      OUTPUT. Reads CHANGES, EVENT, REF, BASE, SELECTED (for each shard's plan),
+      OUTPUT. Reads CHANGES, FULL, EVENT, REF, BASE, SELECTED (for each shard's plan),
       GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL.
 
 Both fail closed (exit 1, OUTPUT untouched) on anything they can't establish.
@@ -56,7 +56,9 @@ TEST_STEP = "UI tests on iPhone Duo"
 TEST_STEP_NAME = re.compile(re.escape(TEST_STEP) + r" \(products of attempt (\d*)\)")
 TEST_DIR = Path(__file__).resolve().parents[2] / "iOSUITests"
 TOP_LEVEL = re.compile(r"^(?:(?:final|public|internal)\s+)*(?:class|extension|struct|enum)\s+(\w+)")
-TEST_METHOD = re.compile(r"^\s+(?:@\w+\s+)*(?:(?:override|public|internal|open|final|@objc)\s+)*"
+# Attributes may take arguments (`@available(iOS 16.4, *) func testX()`): a method the parser
+# missed would be in neither shard's arguments nor its expected tests.
+TEST_METHOD = re.compile(r"^\s+(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:override|public|internal|open|final)\s+)*"
                          r"func (test\w*)\(\)")
 # The second shard: Class/test, with its seconds on the hosted Duo (run 47511597459). Run 1
 # measured these at 921 s and the rest at 926 s; the first shard runs the rest.
@@ -104,9 +106,11 @@ def classes(changes: str, event: str, base: str, selected: str, all_classes: tup
     return chosen
 
 
-def is_platform(changes: str, event: str, ref: str) -> bool:
-    """The platform suite runs on a push to dev whose changes job succeeded, nowhere else."""
-    return changes == "success" and event == "push" and ref == PLATFORM_REF
+def is_platform(changes: str, full: str, event: str, ref: str) -> bool:
+    """The platform suite runs on a push to dev whose changes job succeeded and chose the jobs
+    itself (full "false", never empty: an older changes job or a fallback to full CI is unsure),
+    nowhere else."""
+    return changes == "success" and full == "false" and event == "push" and ref == PLATFORM_REF
 
 
 def test_methods(sources: dict[str, str]) -> list[str]:
@@ -234,8 +238,8 @@ def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
     try:
         chosen = classes(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
                          os.environ.get("BASE", ""), os.environ.get("SELECTED", ""), ci_classes())
-        platform = is_platform(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
-                               os.environ.get("REF", ""))
+        platform = is_platform(os.environ.get("CHANGES", ""), os.environ.get("FULL", ""),
+                               os.environ.get("EVENT", ""), os.environ.get("REF", ""))
         if len(argv) == 4 and argv[1] == "plan":
             shard = int(argv[2])
             lines = {"classes": PLATFORM_MARK if platform else " ".join(chosen)}

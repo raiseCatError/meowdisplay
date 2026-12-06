@@ -66,6 +66,9 @@ jobs:
       release_tooling: ${{ steps.classify.outputs.release_tooling }}
       press_kit: ${{ steps.classify.outputs.press_kit }}
       ios_ui_tests: ${{ steps.classify.outputs.ios_ui_tests }}
+      # "false" only when the classifier chose the jobs; "true" when it fell back to full CI
+      # (the Duo then runs its complete suite even on dev: duo_shards.is_platform).
+      full: ${{ steps.classify.outputs.full }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -84,6 +87,7 @@ jobs:
             {
               for job in mac ios_build ios_ui android release_tooling press_kit; do echo "$job=true"; done
               echo "reason=$1"
+              echo "full=true"
             } >> "$GITHUB_OUTPUT"
             echo "Full CI: $1"
           }
@@ -132,6 +136,7 @@ jobs:
           fi
           if python3 -I "$classifier" "${args[@]}"; then
             cat "$selection" >> "$GITHUB_OUTPUT"
+            echo "full=false" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::the base branch's classifier failed: running full CI"
             full_ci "the classifier failed"
@@ -533,6 +538,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"
@@ -691,6 +697,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"
@@ -700,6 +707,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
           GH_TOKEN: ${{ github.token }}

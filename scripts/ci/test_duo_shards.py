@@ -67,9 +67,12 @@ class Plan(unittest.TestCase):
         sources = {"A.swift": "final class ATests: XCTestCase {\n    func testOne() {}\n"
                               "    @MainActor\n    func testTwo() throws {}\n    private func testHidden() {}\n"
                               "    func testWithArgument(_ x: Int) {}\n    static func testStatic() {}\n}\n"
-                              "extension ATests {\n    @MainActor func testThree() {}\n}\n"
+                              "extension ATests {\n    @MainActor func testThree() {}\n"
+                              "    @available(iOS 16.4, *) func testFour() {}\n"
+                              "    @MainActor @objc(five) override func testFive() async throws {}\n}\n"
                               "extension XCUIApplication {\n    func helper() {}\n}\n"}
-        self.assertEqual(duo_shards.test_methods(sources), ["ATests/testOne", "ATests/testTwo", "ATests/testThree"])
+        self.assertEqual(duo_shards.test_methods(sources), ["ATests/testOne", "ATests/testTwo", "ATests/testThree",
+                                                            "ATests/testFour", "ATests/testFive"])
 
     def test_the_shards_split_the_selection_without_overlap_or_gaps(self):
         one, two = PLANS[1], PLANS[2]
@@ -113,7 +116,8 @@ class Plan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             import os
-            env = {"CHANGES": "success", "EVENT": "push", "REF": "refs/heads/main", "BASE": "", "SELECTED": ""}
+            env = {"CHANGES": "success", "FULL": "false", "EVENT": "push", "REF": "refs/heads/main", "BASE": "",
+                   "SELECTED": ""}
             saved = {k: os.environ.get(k) for k in env}
             os.environ.update(env)
             try:
@@ -134,18 +138,20 @@ class Plan(unittest.TestCase):
 
 class Platform(unittest.TestCase):
     def test_only_a_push_to_dev_whose_changes_job_succeeded_runs_the_platform_suite(self):
-        self.assertTrue(duo_shards.is_platform("success", "push", "refs/heads/dev"))
-        for changes, event, ref in [
-            ("failure", "push", "refs/heads/dev"),           # unsure: the complete suite
-            ("", "push", "refs/heads/dev"),
-            ("success", "push", "refs/heads/main"),
-            ("success", "push", "refs/heads/release/2.3.0"),
-            ("success", "pull_request", "refs/pull/1/merge"),
-            ("success", "workflow_dispatch", "refs/heads/dev"),
-            ("success", "push", "refs/heads/dev-x"),
+        self.assertTrue(duo_shards.is_platform("success", "false", "push", "refs/heads/dev"))
+        for changes, full, event, ref in [
+            ("failure", "false", "push", "refs/heads/dev"),   # unsure: the complete suite
+            ("", "false", "push", "refs/heads/dev"),
+            ("success", "true", "push", "refs/heads/dev"),    # the classifier fell back to full CI
+            ("success", "", "push", "refs/heads/dev"),        # no answer (an older changes job)
+            ("success", "false", "push", "refs/heads/main"),
+            ("success", "false", "push", "refs/heads/release/2.3.0"),
+            ("success", "false", "pull_request", "refs/pull/1/merge"),
+            ("success", "false", "workflow_dispatch", "refs/heads/dev"),
+            ("success", "false", "push", "refs/heads/dev-x"),
         ]:
-            with self.subTest(changes=changes, event=event, ref=ref):
-                self.assertFalse(duo_shards.is_platform(changes, event, ref))
+            with self.subTest(changes=changes, full=full, event=event, ref=ref):
+                self.assertFalse(duo_shards.is_platform(changes, full, event, ref))
 
     def test_the_platform_suite_runs_in_the_first_shard_and_the_second_runs_nothing(self):
         one = duo_shards.plan(1, FULL, METHODS, platform=True)
@@ -174,7 +180,8 @@ class Platform(unittest.TestCase):
         import promotion_gate
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
-            env = {"CHANGES": "success", "EVENT": "push", "REF": "refs/heads/dev", "BASE": "", "SELECTED": ""}
+            env = {"CHANGES": "success", "FULL": "false", "EVENT": "push", "REF": "refs/heads/dev", "BASE": "",
+                   "SELECTED": ""}
             saved = {k: os.environ.get(k) for k in env}
             os.environ.update(env)
             try:

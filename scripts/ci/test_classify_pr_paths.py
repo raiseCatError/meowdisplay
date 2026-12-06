@@ -247,11 +247,16 @@ class Workflows(Base):
         text = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
         outputs = re.findall(r"^      (\w+): \$\{\{ steps\.classify\.outputs\.(\w+) \}\}$", text, re.M)
         self.assertEqual([a for a, b in outputs if a == b], [a for a, _ in outputs])
-        # Every job key, and the UI test classes (not a job: the ios-duo job reads it, and
-        # runs every class when it is empty, unknown or the changes job failed).
-        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests"})
-        full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"", text)
+        # Every job key, the UI test classes (not a job: the ios-duo job reads it, and runs every
+        # class when it is empty, unknown or the changes job failed) and `full` (whether the
+        # classifier fell back to full CI: the Duo's platform suite needs an explicit "false").
+        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests", "full"})
+        full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"; done\n"
+                            r"\s+echo \"reason=\$1\"\n\s+echo \"full=true\"", text)
         self.assertEqual(full_ci.group(1).split(), list(JOBS))
+        # "false" only right after the classifier's own selection.
+        self.assertIn('cat "$selection" >> "$GITHUB_OUTPUT"\n            echo "full=false" >> "$GITHUB_OUTPUT"', text)
+        self.assertEqual(text.count("full=false"), 1)
         # Each job (or step) is skipped only on an explicit 'false', and runs if classification failed.
         uses = re.findall(r"if: \$\{\{ (.*?) \}\}", text)
         expected = {"release-tooling": ["release_tooling"], "press-kit": ["press_kit"], "android": ["android"],
