@@ -12,7 +12,9 @@
 #     checks the module cache against it (GOFLAGS=-mod=readonly: nothing is upgraded).
 #
 # Built without features MeowDisplay never uses (OMIT below). `ts_omit_logtail` matters for
-# privacy, not size: without it a tsnet node uploads its logs to log.tailscale.com.
+# privacy, not size: without it a tsnet node uploads its logs to log.tailscale.com. One file is
+# added through a build overlay (overlay/, the checkout stays clean): it silences Go's standard
+# logger, which tsnet uses to print the login URL.
 #
 # Measured on 2026-12-06 (Apple silicon, Xcode 27.1), .engineering/2.3/TAILSCALE.md:
 # a stripped arm64 binary that links it is about 18.4 MB on macOS and 17.6 MB on iOS (20.8 MB on
@@ -73,6 +75,11 @@ git -C "$src" -c advice.detachedHead=false checkout --quiet "$LIBTAILSCALE_COMMI
 [[ -z "$(git -C "$src" status --porcelain)" ]] || { echo "$src has local changes" >&2; exit 1; }
 (cd "$src" && go mod download && go mod verify)
 
+# The overlay adds our files to libtailscale's package main without touching the checkout.
+here=$(cd "$(dirname "$0")" && pwd)
+overlay="$work/overlay.json"
+printf '{"Replace":{"%s":"%s"}}\n' "$src/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" > "$overlay"
+
 build() {   # PLATFORM GOOS SDK CLANG_TARGET
   local platform=$1 goos=$2 sdk=$3 target=$4 sdk_path clang
   sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
@@ -80,7 +87,7 @@ build() {   # PLATFORM GOOS SDK CLANG_TARGET
   mkdir -p "$out/$platform"
   (cd "$src" && CGO_ENABLED=1 GOOS=$goos GOARCH=arm64 CC="$clang" \
       CGO_CFLAGS="-isysroot $sdk_path -target $target" CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
-      go build -ldflags=-w -buildmode=c-archive -o "$out/$platform/libtailscale.a")
+      go build -overlay "$overlay" -ldflags=-w -buildmode=c-archive -o "$out/$platform/libtailscale.a")
   echo "$platform: $(stat -f %z "$out/$platform/libtailscale.a") bytes"
 }
 
@@ -98,6 +105,7 @@ cp "$src/tailscale.h" "$out/tailscale.h"
   echo "go $GO_VERSION ($GO_SHA256)"
   echo "libtailscale $LIBTAILSCALE_COMMIT"
   echo "tags $tags"
+  echo "overlay meow_quiet_logs.go $(shasum -a 256 "$here/overlay/meow_quiet_logs.go" | cut -d' ' -f1)"
   (cd "$src" && go list -m all)
 } > "$out/BUILD-INFO.txt"
 echo "built into $out"
