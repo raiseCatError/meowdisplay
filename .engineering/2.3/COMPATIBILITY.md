@@ -25,7 +25,7 @@ that the released receiver can't accept would then fail. A larger step would rec
 `welcome` and admitted-session control messages as fixtures and parse them with the v2.0.0 Kotlin
 core. That needs a design first and touches the frozen Android code only as test input.
 
-## Session 2: sender messages (2026-12-06, PR #368 head 06e42b4d)
+## Session 2: sender messages (2026-12-06, PR #368 head 208c1275 after review R-007)
 
 - How it runs: a sender change that alters any recorded message fails `AndroidReceiverCompatibilityTests` on the
   `mac` job until the fixture is regenerated; a regenerated fixture differs from v2.0.0, so the `android` job
@@ -34,5 +34,12 @@ core. That needs a design first and touches the frozen Android code only as test
   most 2.0's protocol version (22) and that no `updateRequired` is sent.
 - Verified: against the extracted v2.0.0 core (3a9bc815) on this Mac, 4 tests passed; mutations `allowed` as a
   string, `min` 23, and no `sessionInvite` each failed it. Full macOS suite on the branch: 4,669 tests, 0 failures.
-- Not verified: the CI path with a changed fixture end to end (it runs only when the fixture differs from
-  v2.0.0, which it does on #368 itself: that PR's run is the first real execution); a physical Android device.
+- After R-007 (208c1275): the recording follows a first connection (hello before admission, the real
+  invitation response), records Video Off, and the replay asserts each step's events; the types 2.0 ignores
+  are an explicit list (`macDisplaySleep`, `macLockState`; the stream-settings messages it reads through
+  `StreamSettingsWire` must parse there). Three more fixture mutations caught (Video Off removed, lock without
+  input reset, unreadable profile).
+- Verified in CI: run 47613744422, `android` job 145969427195: "Released Android receiver against these
+  fixtures" saw the new fixture, ran the v2.0.0 core with `MacToAndroid20Test` (BUILD SUCCESSFUL in 1m 30s) and
+  passed its fail-closed result check.
+- Not verified: a physical Android device; window workspace, audio, clipboard and file messages.
