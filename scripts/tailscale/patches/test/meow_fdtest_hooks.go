@@ -58,3 +58,29 @@ func meowTestAccept(listenerFd int) (rc int, conn int, remote string) {
 	ln.mu.Unlock()
 	return 0, int(out), remote
 }
+
+func meowTestNewListener(goSide int, ln net.Listener) *listener {
+	return &listener{s: &server{}, ln: ln, fd: goSide, m: map[C.int]string{}}
+}
+
+// meowTestSetListener puts l under number in the listener map (nil removes the entry).
+func meowTestSetListener(number int, l *listener) {
+	listeners.mu.Lock()
+	defer listeners.mu.Unlock()
+	if listeners.m == nil {
+		listeners.m = map[C.int]*listener{}
+	}
+	if l == nil {
+		delete(listeners.m, C.int(number))
+	} else {
+		listeners.m[C.int(number)] = l
+	}
+}
+
+func meowTestListenerAt(number int) *listener {
+	listeners.mu.Lock()
+	defer listeners.mu.Unlock()
+	return listeners.m[C.int(number)]
+}
+
+func meowTestCleanup(l *listener, number int) { l.cleanup(C.int(number)) }

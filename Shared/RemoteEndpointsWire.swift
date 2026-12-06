@@ -85,11 +85,13 @@ extension RemoteEndpointsWire {
         return Report(ips: ownAddresses(system: TailnetInterfaces.current(), integrated: integrated))
     }
 
-    /// The system's tunnel addresses, then the integrated node's, IPv4 first, without repeats and
-    /// capped as a report is.
+    /// The integrated node's addresses, then the system's tunnel addresses, IPv4 first, without
+    /// repeats and capped as a report is. The node's come first: a peer that tries only the first
+    /// IPv4 address (Android 2.0) reaches the node from its tailnet whether that peer runs the
+    /// node or a Tailscale app, while a system tunnel address may be in another network.
     static func ownAddresses(system: [String], integrated: [String]) -> [String] {
         var seen = Set<String>()
-        let all = (system + integrated).filter { seen.insert($0.lowercased()).inserted }
+        let all = (integrated + system).filter { seen.insert($0.lowercased()).inserted }
         let ordered = all.filter { !$0.contains(":") } + all.filter { $0.contains(":") }
         return TailnetEndpointFilter.filter(names: [], addresses: ordered).addresses
     }

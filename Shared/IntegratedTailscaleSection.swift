@@ -30,7 +30,11 @@ struct IntegratedTailscaleSection: View {
     @ViewBuilder private var status: some View {
         switch tailnet.phase {
         case .off:
-            EmptyView()
+            if let problem = tailnet.signOutProblem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         case .unavailable(let reason):
             Text(Self.text(for: reason))
                 .font(.caption)

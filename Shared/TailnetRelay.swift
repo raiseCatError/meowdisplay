@@ -24,6 +24,9 @@ enum TailnetRelayError: Error, Equatable {
     case socket(String, Int32)
     case noConnection
     case closed
+    /// MeowDisplay's own listener for that port isn't up: the connection is not handed to whatever
+    /// else might hold the port.
+    case notListening
 }
 
 /// Relays bytes between two file descriptors until either side ends, then closes both. Each
@@ -123,45 +126,64 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var relays: [ObjectIdentifier: TailnetFDRelay] = [:]
     private var reserved = 0
-    /// Loopback source port of each inbound relay's connection to the app → the tailnet peer, with
-    /// a token so a relay that ends removes only its own entry (the port may be reused at once).
-    private var peers: [UInt16: (address: String, token: UUID)] = [:]
-    /// Inbound relays (and reservations) per tailnet address.
+    /// Each inbound relay's connection to the app (its 127.0.0.1 source port and the app's port) →
+    /// the tailnet peer, with a token so a relay that ends removes only its own entry (the port may
+    /// be reused at once). Both ports: another local connection may use the same source port to a
+    /// different app port at the same time.
+    private var peers: [LoopbackPair: (address: String, token: UUID)] = [:]
+    /// Inbound relays (and reservations) per tailnet peer (see `deliverInbound`'s `peerKey`).
     private var inboundPerPeer: [String: Int] = [:]
     private var closed = false
+    private let accepting: @Sendable (UInt16) -> Bool
 
-    init(maxRelays: Int = 16, maxInboundPerPeer: Int = 4) {
+    private struct LoopbackPair: Hashable {
+        let source: UInt16
+        let app: UInt16
+    }
+
+    /// `accepting(port)` says whether the app's own listener holds 127.0.0.1:`port` now; a
+    /// connection for a port it doesn't is refused (ADR-003).
+    init(maxRelays: Int = 16, maxInboundPerPeer: Int = 4,
+         accepting: @escaping @Sendable (UInt16) -> Bool = { _ in true }) {
         self.maxRelays = maxRelays
         self.maxInboundPerPeer = maxInboundPerPeer
+        self.accepting = accepting
     }
 
     var relayCount: Int { synced { relays.count } }
 
     /// Hands a connection that arrived through the node to the app's listener on 127.0.0.1:`port`.
-    /// The bridge owns `connection` from here on, also when this throws.
-    func deliverInbound(_ connection: TailnetConnection, toLoopbackPort port: UInt16) throws {
+    /// The bridge owns `connection` from here on, also when this throws. `peerKey` names the tailnet
+    /// device for the per-peer bound (one key for all its addresses); the address itself by default.
+    func deliverInbound(_ connection: TailnetConnection, toLoopbackPort port: UInt16, peerKey: String? = nil) throws {
         // A loopback "peer" would make the app dial itself back: never accepted as a tailnet source.
         guard let remote = connection.remoteAddress, !remote.isEmpty, !Self.isLoopback(remote) else {
             Darwin.close(connection.fileDescriptor)
             throw TailnetRelayError.noConnection
         }
-        try reserve(closingOnFailure: connection.fileDescriptor, inboundFrom: remote)
+        guard accepting(port) else {
+            Darwin.close(connection.fileDescriptor)
+            throw TailnetRelayError.notListening
+        }
+        let limitKey = peerKey ?? remote
+        try reserve(closingOnFailure: connection.fileDescriptor, inboundFrom: limitKey)
         let local: Int32
         let sourcePort: UInt16
         do {
             (local, sourcePort) = try Self.connectLoopback(port: port)
         } catch {
-            unreserve(inboundFrom: remote)
+            unreserve(inboundFrom: limitKey)
             Darwin.close(connection.fileDescriptor)
             throw error
         }
         // Recorded before the relay starts, so no byte reaches the app before its source is known.
         let token = UUID()
-        synced { peers[sourcePort] = (remote, token) }
+        let pair = LoopbackPair(source: sourcePort, app: port)
+        synced { peers[pair] = (remote, token) }
         startRelay(connection.fileDescriptor, local) { [weak self] in
             self?.synced {
-                if self?.peers[sourcePort]?.token == token { self?.peers[sourcePort] = nil }
-                self?.releasePeerSlot(remote)
+                if self?.peers[pair]?.token == token { self?.peers[pair] = nil }
+                self?.releasePeerSlot(limitKey)
             }
         }
     }
@@ -203,12 +225,12 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         return port
     }
 
-    /// The tailnet peer behind a connection the app accepted from 127.0.0.1:`port`, or nil when
-    /// the bridge did not make that connection. Never a loopback address: callers must not dial back
-    /// a loopback source. Look it up while that connection is open (when it is accepted): the record
-    /// ends with the relay, before its port can be reused.
-    func tailnetPeer(forLoopbackSourcePort port: UInt16) -> String? {
-        synced { peers[port]?.address }
+    /// The tailnet peer behind a connection the app accepted on `appPort` from 127.0.0.1:`port`, or
+    /// nil when the bridge did not make that connection. Never a loopback address: callers must not
+    /// dial back a loopback source. Look it up while that connection is open (when it is accepted):
+    /// the record ends with the relay, before its port can be reused.
+    func tailnetPeer(forLoopbackSourcePort port: UInt16, appPort: UInt16) -> String? {
+        synced { peers[LoopbackPair(source: port, app: appPort)]?.address }
     }
 
     /// Ends every relay; later deliveries are refused.
@@ -259,7 +281,7 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         inboundPerPeer[peer] = count > 0 ? count : nil
     }
 
-    /// Inbound relays now open from `peer` (tests and diagnostics).
+    /// Inbound relays now open from `peer` (its key; tests and diagnostics).
     func inboundCount(from peer: String) -> Int { synced { inboundPerPeer[peer, default: 0] } }
 
     private func startRelay(_ a: Int32, _ b: Int32, onClosed: @escaping @Sendable () -> Void) {

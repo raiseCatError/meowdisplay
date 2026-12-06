@@ -32,7 +32,7 @@ trap 'touch "$control_dir/stop"; wait $control_pid 2>/dev/null || true' EXIT
 
 # Built exactly as the apps use it: the interop binary does not link the framework, it loads it
 # with TailnetLibrary (dlopen) once, as the apps do when the option is turned on.
-xcrun swiftc -O -swift-version 6 -parse-as-library \
+xcrun swiftc -O -swift-version 6 -parse-as-library -module-cache-path "$work/module-cache" \
   "$repo/Shared/TailnetNode.swift" "$repo/Shared/TailnetRelay.swift" "$repo/Shared/TailnetLibrary.swift" \
   "$repo/Shared/LibTailscaleNode.swift" "$repo/scripts/tailscale/interop/main.swift" -o "$work/interop"
 if otool -L "$work/interop" | grep -q MeowTailnet; then

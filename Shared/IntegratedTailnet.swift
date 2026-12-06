@@ -49,6 +49,8 @@ final class IntegratedTailnet: ObservableObject {
 
     @Published private(set) var phase: Phase = .off
     @Published private(set) var peers: [TailnetPeer] = []
+    /// What the last sign-out could not finish, for the person; nil when it finished.
+    @Published private(set) var signOutProblem: String?
 
     var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
 
@@ -58,13 +60,20 @@ final class IntegratedTailnet: ObservableObject {
     private let makeNode: NodeFactory
     private let pollInterval: TimeInterval
     private let retryInterval: TimeInterval
+    private let isServing: @Sendable (UInt16) -> Bool
     private let routing = Routing()
     private var supervisor: Task<Void, Never>?
     private var node: (any TailnetNode)?
     private var listeners: [any TailnetListening] = []
+    /// The last node's close or sign-out. A new node waits for it: two nodes never share the state
+    /// directory, and an old sign-out never erases a new node's state.
+    private var teardown: Task<Void, Never>?
 
+    /// `isServing(port)` says whether the app's own listener holds 127.0.0.1:`port` now; a
+    /// connection through the node for a port it doesn't is refused (`TailnetServing`).
     init(hostname: String, services: [TailnetService], defaults: UserDefaults = .standard,
          pollInterval: TimeInterval = 2, retryInterval: TimeInterval = 15,
+         isServing: @escaping @Sendable (UInt16) -> Bool = TailnetServing.isServing,
          makeNode: @escaping NodeFactory = IntegratedTailnet.libraryNode) {
         self.defaults = defaults
         self.hostname = Self.tailnetHostname(hostname)
@@ -72,6 +81,7 @@ final class IntegratedTailnet: ObservableObject {
         self.makeNode = makeNode
         self.pollInterval = pollInterval
         self.retryInterval = retryInterval
+        self.isServing = isServing
     }
 
     /// At launch: starts the node again if the person left the option on. Nothing otherwise.
@@ -82,10 +92,12 @@ final class IntegratedTailnet: ObservableObject {
     func setEnabled(_ enabled: Bool) async {
         defaults.set(enabled, forKey: Self.enabledKey)
         if enabled {
+            signOutProblem = nil
             if supervisor == nil { startSupervisor() }
         } else {
             await stop()
-            phase = .off
+            // Unless it was turned on again while the node closed.
+            if supervisor == nil { phase = .off }
         }
     }
 
@@ -93,17 +105,28 @@ final class IntegratedTailnet: ObservableObject {
     /// The next time it is turned on, it needs a new login.
     func signOut() async {
         defaults.set(false, forKey: Self.enabledKey)
+        signOutProblem = nil
         let node = self.node
         // The node stays up until it has told the control server it is logging out, so the device
         // leaves the tailnet's list instead of lingering there signed in.
         await stop(closingNode: false)
-        if let node {
-            try? await node.logout()
-        } else {
-            // Not started this launch: only the saved state is left to forget.
-            try? TailnetStateDirectory.standard().erase()
-        }
         phase = .off
+        let finished: Bool = await retire {
+            do {
+                if let node {
+                    try await node.logout()
+                } else {
+                    // Not started this launch: only the saved state is left to forget.
+                    try TailnetStateDirectory.standard().erase()
+                }
+                return true
+            } catch {
+                return false
+            }
+        }
+        if !finished {
+            signOutProblem = String(localized: "Tailscale couldn't confirm the sign-out. To be sure this device left your tailnet, remove it in your tailnet's admin console.")
+        }
     }
 
     // MARK: - Launch
@@ -134,16 +157,22 @@ final class IntegratedTailnet: ObservableObject {
 
     /// Dials `host` through the node and returns a one-shot 127.0.0.1 port for the app's own
     /// NWConnection (TLS and pinning run on top, unchanged).
+    /// At most `maxPendingDials` dials wait on the node at once; past that a dial fails at once.
     nonisolated func dial(host: String, port: UInt16) async throws -> UInt16 {
         guard let (node, bridge) = routing.route(to: host) else { throw TailnetRelayError.noConnection }
+        guard routing.beginDial() else { throw TailnetRelayError.tooManyConnections }
+        defer { routing.endDial() }
         let connection = try await node.dial(host: host, port: port)
         return try bridge.exposeOutbound(connection)
     }
 
-    /// The tailnet address behind a loopback connection the bridge made, or nil: a loopback source
-    /// the bridge doesn't know is not a tailnet peer (and never an address to dial back).
-    nonisolated func tailnetPeer(forLoopbackSourcePort port: UInt16) -> String? {
-        routing.bridge?.tailnetPeer(forLoopbackSourcePort: port)
+    nonisolated static let maxPendingDials = 8
+
+    /// The tailnet address behind a loopback connection the bridge made to the app's `appPort`, or
+    /// nil: a loopback source the bridge doesn't know is not a tailnet peer (and never an address to
+    /// dial back).
+    nonisolated func tailnetPeer(forLoopbackSourcePort port: UInt16, appPort: UInt16) -> String? {
+        routing.bridge?.tailnetPeer(forLoopbackSourcePort: port, appPort: appPort)
     }
 
     // MARK: - Lifecycle
@@ -156,6 +185,8 @@ final class IntegratedTailnet: ObservableObject {
     private func supervise() async {
         while !Task.isCancelled {
             if node == nil {
+                await teardown?.value
+                guard !Task.isCancelled else { return }
                 switch makeNode(hostname) {
                 case .failure(let reason):
                     phase = .unavailable(reason)
@@ -212,7 +243,8 @@ final class IntegratedTailnet: ObservableObject {
             case .stopped, .failed:
                 routing.update(node: nil, status: status)
                 closeListeners()
-                if case .failed(let reason) = status.state { phase = .failed(reason) } else { phase = .starting }
+                // The node's own message can name its control server or more: never shown.
+                if case .failed = status.state { phase = .failed(String(localized: "not running")) } else { phase = .starting }
                 await node.close()
                 return
             }
@@ -221,7 +253,8 @@ final class IntegratedTailnet: ObservableObject {
     }
 
     private func open(_ node: any TailnetNode) async throws {
-        let bridge = TailnetLoopbackBridge()
+        let bridge = TailnetLoopbackBridge(accepting: isServing)
+        let routing = self.routing
         routing.bridge = bridge
         for service in services {
             let listener = try await node.listen(port: service.port)
@@ -232,8 +265,10 @@ final class IntegratedTailnet: ObservableObject {
             listeners.append(listener)
             Task.detached { [loopbackPort = service.loopbackPort] in
                 while let connection = try? await listener.accept() {
-                    // Refusals (bounds, the app's listener not up) close the connection.
-                    try? bridge.deliverInbound(connection, toLoopbackPort: loopbackPort)
+                    // Refusals (bounds, the app's listener not up) close the connection. A device's
+                    // addresses (IPv4, IPv6) share its bound.
+                    try? bridge.deliverInbound(connection, toLoopbackPort: loopbackPort,
+                                               peerKey: connection.remoteAddress.flatMap(routing.peerKey(for:)))
                 }
             }
         }
@@ -254,7 +289,18 @@ final class IntegratedTailnet: ObservableObject {
         peers = []
         let node = self.node
         self.node = nil
-        if closingNode { await node?.close() }
+        if closingNode, let node { await retire { await node.close() } }
+    }
+
+    /// Runs a node's close or sign-out after the one before; the next node waits for it.
+    private func retire<T: Sendable>(_ body: @escaping @Sendable () async -> T) async -> T {
+        let previous = teardown
+        let task = Task<T, Never> {
+            await previous?.value
+            return await body()
+        }
+        teardown = Task { _ = await task.value }
+        return await task.value
     }
 
     private func wait(_ seconds: TimeInterval) async {
@@ -281,13 +327,7 @@ final class IntegratedTailnet: ObservableObject {
 
     /// An error for the person, without anything that could carry a login URL.
     nonisolated static func describe(_ error: Error) -> String {
-        if let failure = error as? LibTailscaleNode.Failure {
-            switch failure {
-            case .notStarted: return "not started"
-            case .timedOut: return "timed out"
-            case .call(let call, _): return "\(call) failed"
-            }
-        }
+        if let failure = error as? LibTailscaleNode.Failure { return failure.description }
         return "\(type(of: error))"
     }
 
@@ -314,6 +354,7 @@ private final class Routing: @unchecked Sendable {
     private var node: (any TailnetNode)?
     private var status = TailnetStatus(state: .stopped)
     private var currentBridge: TailnetLoopbackBridge?
+    private var pendingDials = 0
 
     var bridge: TailnetLoopbackBridge? {
         get { lock.withLock { currentBridge } }
@@ -328,6 +369,21 @@ private final class Routing: @unchecked Sendable {
     }
 
     func routes(host: String) -> Bool { route(to: host) != nil }
+
+    /// One key per tailnet device for the bridge's per-peer bound: its lowest address.
+    func peerKey(for address: String) -> String? {
+        lock.withLock { status.peer(for: address)?.addresses.map { $0.lowercased() }.min() }
+    }
+
+    func beginDial() -> Bool {
+        lock.withLock {
+            guard pendingDials < IntegratedTailnet.maxPendingDials else { return false }
+            pendingDials += 1
+            return true
+        }
+    }
+
+    func endDial() { lock.withLock { pendingDials -= 1 } }
 
     var addresses: [String] {
         lock.withLock {

@@ -64,11 +64,21 @@ enum TailnetLibrary {
 
     /// Whether the framework is in the process: never, until `load()` ran.
     static var isLoaded: Bool {
-        let needle = "/\(frameworkName).framework/\(frameworkName)"
+        // dyld names the image by its real path: inside the framework on iOS, under Versions/A on
+        // macOS (a versioned bundle).
         for index in 0..<_dyld_image_count() {
-            if let name = _dyld_get_image_name(index), String(cString: name).hasSuffix(needle) { return true }
+            guard let name = _dyld_get_image_name(index) else { continue }
+            if isFrameworkBinary(String(cString: name)) { return true }
         }
         return false
+    }
+
+    static func isFrameworkBinary(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard parts.last == Substring(frameworkName),
+              let bundle = parts.lastIndex(of: Substring("\(frameworkName).framework")) else { return false }
+        let inside = parts[(bundle + 1)...]
+        return inside.count == 1 || (inside.count == 3 && inside.first == "Versions")
     }
 
     private static let lock = NSLock()
@@ -96,6 +106,22 @@ enum TailnetLibrary {
         return result
     }
 
+    /// tsnet and Tailscale's knobs read `TS_*` environment variables (an auth key, a control
+    /// server, debug switches). The node must take its configuration only from the app (ADR-003):
+    /// they are removed before the Go runtime starts and copies the environment, under `lock`.
+    static func scrubTailscaleEnvironment() {
+        var names: [String] = []
+        var entry = environ
+        while let pointer = entry.pointee {
+            let pair = String(cString: pointer)
+            if pair.hasPrefix("TS_"), let name = pair.split(separator: "=", maxSplits: 1).first {
+                names.append(String(name))
+            }
+            entry += 1
+        }
+        names.forEach { unsetenv($0) }
+    }
+
     private static func resolve(bundle: Bundle) -> Result<TailnetLibraryAPI, Unavailable> {
         guard operatingSystemSupported() else { return .failure(.operatingSystemTooOld(required: "macOS 13")) }
         guard let url = bundledBinaryURL(bundle: bundle) else { return .failure(.notInThisBuild) }
@@ -103,6 +129,7 @@ enum TailnetLibrary {
     }
 
     private static func open(_ url: URL) -> Result<TailnetLibraryAPI, Unavailable> {
+        scrubTailscaleEnvironment()
         guard let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL) else {
             return .failure(.loadFailed(dlerror().map { String(cString: $0) } ?? "dlopen failed"))
         }

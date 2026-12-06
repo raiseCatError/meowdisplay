@@ -2569,6 +2569,7 @@ final class StreamReceiver: ObservableObject {
             let listener = try NWListener(using: params,
                 on: NWEndpoint.Port(rawValue: WireCrypto.tlsPort)!)
             guard tlsListenerState.install(listener) else { return }
+            let servingID = ObjectIdentifier(listener)
             listener.service = advertisementState.mediaService(
                 installID: installID, protocolVersion: advertisedProtocolVersion)
             listener.newConnectionHandler = { [weak listener] connection in
@@ -2593,6 +2594,8 @@ final class StreamReceiver: ObservableObject {
                 Task { await pipeline.handleIncomingConnection(connection) }
             }
             listener.stateUpdateHandler = { [weak listener] state in
+                // Integrated Tailscale hands connections to this port only while this listener holds it.
+                TailnetServing.update(servingID, port: WireCrypto.tlsPort, state: state)
                 switch state {
                 case .ready:
                     Log.info("reconnectDebug: listenerReady TLS port=\(WireCrypto.tlsPort)")
@@ -2909,7 +2912,7 @@ final class StreamReceiver: ObservableObject {
             || peer.hasPrefix("localhost") || peer.hasPrefix("[::1]")
         // A loopback peer is USB, unless the integrated Tailscale node relayed it: then it is
         // the tailnet peer behind the bridge, a Remote route.
-        let tailnetPeer = TailnetRoute.tailnetPeer(behind: path.remoteEndpoint ?? conn.endpoint)
+        let tailnetPeer = TailnetRoute.tailnetPeer(behind: path.remoteEndpoint ?? conn.endpoint, local: path.localEndpoint)
         let route = ConnectionRoute.classify(
             isUSB: path.usesInterfaceType(.loopback) || isLoopbackPeer,
             interfaceNames: path.availableInterfaces.map(\.name),

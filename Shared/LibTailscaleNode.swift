@@ -27,10 +27,24 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         var startTimeout: TimeInterval = 30
     }
 
-    enum Failure: Error, Equatable {
+    enum Failure: Error, Equatable, CustomStringConvertible {
         case notStarted
+        /// A C call that failed, with libtailscale's own message. The message stays out of logs
+        /// and UI (it can name the control server and more): `description` leaves it out.
         case call(String, String)
         case timedOut
+        /// The node stopped and its state is erased, but the control server didn't confirm the
+        /// logout: the device may still be listed in the tailnet.
+        case logoutUnconfirmed
+
+        var description: String {
+            switch self {
+            case .notStarted: return "not started"
+            case .call(let call, _): return "\(call) failed"
+            case .timedOut: return "timed out"
+            case .logoutUnconfirmed: return "logout unconfirmed"
+            }
+        }
     }
 
     private let configuration: Configuration
@@ -198,11 +212,13 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     /// deletes its state. A control server that cannot be reached still leaves nothing on disk.
     func logout() async throws {
         try await serialized {
+            var confirmed = false
             if let sd = self.synced({ self.handle }) {
-                await Self.localAPILogout(self.api, sd)
+                confirmed = await Self.localAPILogout(self.api, sd)
             }
             await self.closeNow()
             try self.configuration.stateDirectory.erase()
+            if !confirmed { throw Failure.logoutUnconfirmed }
         }
     }
 
@@ -284,12 +300,13 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     }
 
     /// LocalAPI `logout`, through the node's loopback server (the only way the C API offers).
-    private static func localAPILogout(_ api: TailnetLibraryAPI, _ sd: Int32) async {
+    /// Whether the node's local API accepted the logout (it then told the control server).
+    private static func localAPILogout(_ api: TailnetLibraryAPI, _ sd: Int32) async -> Bool {
         var address = [CChar](repeating: 0, count: 64)
         var proxyCredential = [CChar](repeating: 0, count: 33)
         var apiCredential = [CChar](repeating: 0, count: 33)
         guard api.loopback(sd, &address, address.count, &proxyCredential, &apiCredential) == 0,
-              let url = URL(string: "http://\(cString(address))/localapi/v0/logout") else { return }
+              let url = URL(string: "http://\(cString(address))/localapi/v0/logout") else { return false }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
@@ -297,7 +314,8 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         request.setValue("Basic \(credential)", forHTTPHeaderField: "Authorization")
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        _ = try? await session.data(for: request)
+        guard let (_, response) = try? await session.data(for: request) else { return false }
+        return (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
     }
 
     private static func errorMessage(_ api: TailnetLibraryAPI, _ sd: Int32) -> String {

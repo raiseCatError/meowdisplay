@@ -1660,6 +1660,7 @@ final class SenderController: ObservableObject {
             let listener = try NWListener(using: parameters,
                                           on: NWEndpoint.Port(rawValue: WireCrypto.remotePairingPort)!)
             remotePairingListener = listener
+            let servingID = ObjectIdentifier(listener)
             listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor [weak self, weak listener] in
                     guard let self, self.remotePairingListener === listener else {
@@ -1669,6 +1670,8 @@ final class SenderController: ObservableObject {
                 }
             }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
+                // Integrated Tailscale hands connections to this port only while this listener holds it.
+                TailnetServing.update(servingID, port: WireCrypto.remotePairingPort, state: state)
                 Task { @MainActor [weak self, weak listener] in
                     guard let self, self.remotePairingListener === listener else { return }
                     if case .failed(let error) = state {
@@ -1696,6 +1699,10 @@ final class SenderController: ObservableObject {
     func closeRemotePairing(reason: String = "userClosed") {
         let wasActive = remotePairingListener != nil
         remotePairingExpiryTask?.cancel(); remotePairingExpiryTask = nil
+        if let listener = remotePairingListener {
+            // At once, not when the listener reports cancelled: nothing reaches the port after this.
+            TailnetServing.stopped(ObjectIdentifier(listener), on: WireCrypto.remotePairingPort)
+        }
         remotePairingListener?.cancel(); remotePairingListener = nil
         remotePairingValidity?.invalidate(); remotePairingValidity = nil
         if remotePairingWindow.attemptInProgress {
@@ -1784,6 +1791,7 @@ final class SenderController: ObservableObject {
             let listener = try NWListener(using: params,
                 on: NWEndpoint.Port(rawValue: WireCrypto.remoteRequestPort)!)
             remoteConnectRequestListener = listener
+            let servingID = ObjectIdentifier(listener)
             listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor [weak self, weak listener] in
                     guard let self, self.remoteConnectRequestListener === listener else {
@@ -1793,6 +1801,8 @@ final class SenderController: ObservableObject {
                 }
             }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
+                // Integrated Tailscale hands connections to this port only while this listener holds it.
+                TailnetServing.update(servingID, port: WireCrypto.remoteRequestPort, state: state)
                 Task { @MainActor [weak self, weak listener] in
                     switch state {
                     case .ready:
@@ -1891,8 +1901,9 @@ final class SenderController: ObservableObject {
                     // its source is the tailnet peer behind the bridge. Any other loopback
                     // source gives no address, so 127.0.0.1 is never dialed back.
                     let source = connection.currentPath?.remoteEndpoint ?? connection.endpoint
-                    let relayedFrom = TailnetRoute.tailnetPeer(behind: source)
-                    let observedHost = TailnetRoute.dialBackHost(observed: source)
+                    let relayedFrom = TailnetRoute.tailnetPeer(behind: source,
+                                                               local: connection.currentPath?.localEndpoint)
+                    let observedHost = TailnetRoute.dialBackHost(observed: source, relayedFrom: relayedFrom)
                     let overTunnel = relayedFrom != nil || Self.arrivedOverTunnel(connection.currentPath)
                     self.readRemoteConnectRequestIntent(from: connection) { [weak self] intent in
                         // Resolved against the pins current NOW (after the

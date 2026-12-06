@@ -33,22 +33,29 @@ enum TailnetRoute {
         return tailnet.routes(host: host)
     }
 
-    /// The tailnet address behind a connection whose remote end is `remote`: only for a loopback
-    /// source the node's bridge made.
-    static func tailnetPeer(behind remote: NWEndpoint?, in tailnet: IntegratedTailnet? = current) -> String? {
-        guard let tailnet, let host = host(of: remote), TailnetLoopbackBridge.isLoopback(host),
-              let port = port(of: remote) else { return nil }
-        return tailnet.tailnetPeer(forLoopbackSourcePort: port)
+    /// The tailnet address behind a connection the app accepted on `local` from `remote`: only for
+    /// a connection the node's bridge made, which comes from 127.0.0.1 (never ::1) and is matched by
+    /// both ports.
+    static func tailnetPeer(behind remote: NWEndpoint?, local: NWEndpoint?,
+                            in tailnet: IntegratedTailnet? = current) -> String? {
+        guard let tailnet, let host = host(of: remote), isBridgeSource(host),
+              let appPort = port(of: local), let sourcePort = port(of: remote) else { return nil }
+        return tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: appPort)
+    }
+
+    /// The bridge connects from 127.0.0.1; a dual-stack listener may show it IPv4-mapped.
+    private static func isBridgeSource(_ host: String) -> Bool {
+        let host = host.lowercased()
+        return host == "127.0.0.1" || host == "::ffff:127.0.0.1"
     }
 
     /// The address to dial back after an authenticated knock arrived from `observed`. A knock the
-    /// node relayed names its tailnet peer; any other loopback source gives no address at all, so
-    /// 127.0.0.1 is never dialed back.
-    static func dialBackHost(observed: NWEndpoint?, tailnetPeer: (NWEndpoint?) -> String? = { tailnetPeer(behind: $0) })
-        -> String? {
+    /// node relayed names its tailnet peer (`relayedFrom`); any other loopback source gives no
+    /// address at all, so 127.0.0.1 is never dialed back.
+    static func dialBackHost(observed: NWEndpoint?, relayedFrom: String?) -> String? {
         guard let host = host(of: observed) else { return nil }
         guard TailnetLoopbackBridge.isLoopback(host) else { return host }
-        return tailnetPeer(observed)
+        return relayedFrom
     }
 
     /// A relayed connection's path is the loopback hop to the bridge. What carries it is the
@@ -78,11 +85,13 @@ enum TailnetRoute {
         return port.rawValue
     }
 
-    /// Where to point an outbound NWConnection for `endpoint`: `endpoint` itself, or, for a tailnet
-    /// peer of the running node, the one-shot loopback port the node's bridge opened to it.
+    /// Where to point an outbound NWConnection for `endpoint`: `endpoint` itself when no node was
+    /// chosen (`tailnet` nil), otherwise the one-shot loopback port the node's bridge opened to it.
+    /// Once the node was chosen (`routes`), this never falls back to another path: a node that no
+    /// longer routes the host (stopped, signed out, peer gone) fails the dial.
     static func resolve(_ endpoint: NWEndpoint, through tailnet: IntegratedTailnet?) async throws -> NWEndpoint {
-        guard let tailnet, routes(endpoint, through: tailnet), let host = host(of: endpoint),
-              let port = port(of: endpoint) else { return endpoint }
+        guard let tailnet else { return endpoint }
+        guard let host = host(of: endpoint), let port = port(of: endpoint) else { throw TailnetRelayError.noConnection }
         let loopbackPort = try await tailnet.dial(host: host, port: port)
         guard let bridgePort = NWEndpoint.Port(rawValue: loopbackPort) else { throw TailnetRelayError.noConnection }
         return .hostPort(host: "127.0.0.1", port: bridgePort)
@@ -121,5 +130,42 @@ final class TailnetConnectionSlot {
     func cancel() {
         cancelled = true
         connection?.cancel()
+    }
+}
+
+/// MeowDisplay's own listeners for the ports the integrated node offers (ADR-003). A connection
+/// through the node is handed to 127.0.0.1:port only while one of them holds that port, so nothing
+/// else that might bind the port while MeowDisplay's listener is down (the display role off, Pair
+/// over Remote closed) is ever reachable from the tailnet.
+enum TailnetServing {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var owners: [UInt16: ObjectIdentifier] = [:]   // guarded by `lock`
+
+    /// From a listener's state handler: ready serves `port`, failed or cancelled stops.
+    static func update(_ listener: ObjectIdentifier, port: UInt16, state: NWListener.State) {
+        switch state {
+        case .ready: listening(listener, on: port)
+        case .failed, .cancelled: stopped(listener, on: port)
+        default: break
+        }
+    }
+
+    static func listening(_ listener: ObjectIdentifier, on port: UInt16) {
+        lock.lock()
+        owners[port] = listener
+        lock.unlock()
+    }
+
+    /// Only the listener that serves `port` now can stop it (a replaced one's late cancel can't).
+    static func stopped(_ listener: ObjectIdentifier, on port: UInt16) {
+        lock.lock()
+        if owners[port] == listener { owners[port] = nil }
+        lock.unlock()
+    }
+
+    @Sendable static func isServing(_ port: UInt16) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return owners[port] != nil
     }
 }

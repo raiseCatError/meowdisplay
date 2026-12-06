@@ -1,4 +1,5 @@
-// Kernel-level regression tests for ../0001-fd-ownership.patch (review R-007 A2 and A7), run
+// Kernel-level regression tests for ../0001-fd-ownership.patch (review R-007 A2 and A7) and
+// ../0002-listener-cleanup.patch (review R-008), run
 // against real socketpairs. They complement the tests the patch carries from upstream PRs
 // tailscale/libtailscale#69 and #76, which inject the reads. On the unpatched pin, the reuse
 // test and the truncated-record test fail (2026-12-06).
@@ -185,3 +186,44 @@ func TestTruncatedRecordClosesTheReceivedDescriptor(t *testing.T) {
 	}
 }
 
+
+// R-008: C closes a listener's descriptor and a new listener gets the same number before the
+// old one's teardown runs. The old listener's Go-side socket must still be closed, and the new
+// listener's entry left alone.
+func TestAListenerWhoseNumberWasReusedStillClosesItsSocket(t *testing.T) {
+	oldPair, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPair, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(newPair[0])
+	defer syscall.Close(newPair[1])
+	defer syscall.Close(oldPair[0])
+	oldLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const number = 1 << 20 // stands for the C-side number both listeners got
+	old := meowTestNewListener(oldPair[1], oldLn)
+	reused := meowTestNewListener(newPair[1], nil)
+	meowTestSetListener(number, reused) // the new listener already holds the number
+	defer meowTestSetListener(number, nil)
+
+	meowTestCleanup(old, number)
+	meowTestCleanup(old, number) // both of the old listener's goroutines end
+	if isOpen(oldPair[1]) {
+		t.Fatal("the old listener's Go-side socket stayed open (leak)")
+	}
+	if meowTestListenerAt(number) != reused {
+		t.Fatal("the old listener's teardown removed the new listener")
+	}
+	if !isOpen(newPair[1]) {
+		t.Fatal("the new listener's socket was closed")
+	}
+	if _, err := oldLn.Accept(); err == nil {
+		t.Fatal("the old listener's tailnet listener is still open")
+	}
+}

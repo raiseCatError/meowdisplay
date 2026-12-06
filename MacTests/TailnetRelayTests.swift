@@ -51,6 +51,12 @@ final class TailnetRelayTests: XCTestCase {
             return (client, UInt16(bigEndian: address.sin_port))
         }
 
+        /// Whether a connection is waiting to be accepted (a short poll).
+        func hasPendingConnection() -> Bool {
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            return poll(&poller, 1, 100) > 0
+        }
+
         deinit { close(fd) }
     }
 
@@ -103,8 +109,11 @@ final class TailnetRelayTests: XCTestCase {
         let (app, sourcePort) = try server.accept()
         defer { close(app) }
 
-        XCTAssertEqual(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort), "100.64.0.7")
-        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort &+ 1), "an unknown loopback source is nobody")
+        XCTAssertEqual(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port), "100.64.0.7")
+        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort &+ 1, appPort: server.port),
+                     "an unknown loopback source is nobody")
+        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port &+ 1),
+                     "the same source port to another of the app's ports is another (local) connection")
 
         let hello = Data("client hello".utf8)
         write(peer, hello)
@@ -137,14 +146,49 @@ final class TailnetRelayTests: XCTestCase {
                                   toLoopbackPort: server.port)
         let (app, sourcePort) = try server.accept()
         defer { close(app) }
-        XCTAssertEqual(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort), "100.64.0.9")
+        XCTAssertEqual(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port), "100.64.0.9")
 
         close(peer)   // the tailnet peer goes away
         XCTAssertTrue(seesEOF(app), "the app's side closes too")
         // Removed before the loopback socket closed: by the time the app sees the end, its port
         // (which a new connection could reuse) names nobody.
-        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort))
+        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port))
         XCTAssertTrue(eventually { bridge.relayCount == 0 })
+    }
+
+    func testAConnectionForAPortTheAppIsNotListeningOnIsRefusedAndNeverReachesThePort() throws {
+        // Another process holds the port while the app's own listener is down (ADR-003).
+        let other = try LoopbackServer()
+        let bridge = TailnetLoopbackBridge(accepting: { _ in false })
+        let (bridgeEnd, peer) = try tailnetPair()
+        defer { close(peer) }
+
+        XCTAssertThrowsError(try bridge.deliverInbound(TailnetConnection(fileDescriptor: bridgeEnd, remoteAddress: "100.64.0.7"),
+                                                       toLoopbackPort: other.port)) {
+            XCTAssertEqual($0 as? TailnetRelayError, .notListening)
+        }
+        XCTAssertTrue(seesEOF(peer))
+        XCTAssertFalse(other.hasPendingConnection(), "nothing connected to the port")
+        XCTAssertEqual(bridge.relayCount, 0)
+    }
+
+    func testOneDeviceIsBoundOnceForAllItsAddresses() throws {
+        let server = try LoopbackServer()
+        let bridge = TailnetLoopbackBridge(maxInboundPerPeer: 1)
+        let (first, peerA) = try tailnetPair()
+        let (second, peerB) = try tailnetPair()
+        defer { close(peerA); close(peerB) }
+
+        try bridge.deliverInbound(TailnetConnection(fileDescriptor: first, remoteAddress: "100.64.0.2"),
+                                  toLoopbackPort: server.port, peerKey: "ipad")
+        let (app, _) = try server.accept()
+        defer { close(app) }
+        XCTAssertThrowsError(try bridge.deliverInbound(TailnetConnection(fileDescriptor: second,
+                                                                         remoteAddress: "fd7a:115c:a1e0::2"),
+                                                       toLoopbackPort: server.port, peerKey: "ipad")) {
+            XCTAssertEqual($0 as? TailnetRelayError, .tooManyFromPeer, "its IPv6 address is the same device")
+        }
+        XCTAssertEqual(bridge.inboundCount(from: "ipad"), 1)
     }
 
     func testALoopbackPeerIsNeverAccepted() throws {

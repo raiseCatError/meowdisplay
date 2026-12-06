@@ -241,9 +241,9 @@ struct Interop {
         // 3. Who is behind the loopback connection.
         let source = app.lastSourcePort
         check(source != nil, "the app's listener saw a loopback connection")
-        let peer = source.flatMap { receiverBridge.tailnetPeer(forLoopbackSourcePort: $0) }
+        let peer = source.flatMap { receiverBridge.tailnetPeer(forLoopbackSourcePort: $0, appPort: appPort) }
         check(peer == macIPv4, "the receiver's bridge names the Mac's tailnet address as the peer (\(peer ?? "nil"))")
-        check(receiverBridge.tailnetPeer(forLoopbackSourcePort: 1) == nil, "an unknown loopback source has no peer")
+        check(receiverBridge.tailnetPeer(forLoopbackSourcePort: 1, appPort: appPort) == nil, "an unknown loopback source has no peer")
 
         // 4. Throughput: 32 MiB each way.
         let block = Data((0..<65_536).map { UInt8(truncatingIfNeeded: $0 &* 31) })
@@ -279,7 +279,12 @@ struct Interop {
         second.cancel()
 
         // 6. Logout deletes the state; the next start needs a login.
-        try await mac.logout()
+        do {
+            try await mac.logout()
+            check(true, "the control server confirmed the logout")
+        } catch LibTailscaleNode.Failure.logoutUnconfirmed {
+            check(false, "the control server confirmed the logout")
+        }
         check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("meow-mac").path), "logout deletes the node's state")
         try await mac.start()
         let afterLogout = await mac.state()
