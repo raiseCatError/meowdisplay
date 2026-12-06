@@ -30,7 +30,7 @@ differences between receiver platforms.
   and known issues: [COMPATIBILITY.md](COMPATIBILITY.md#operating-systems-minimum-and-tested).
 - **Android source builds** need JDK 17 and Android SDK platform 36;
   they use Gradle in `AndroidReceiver/` instead of Xcode.
-- [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`.
+- [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`. CI and the release jobs use the release pinned by digest in `scripts/ci/xcodegen.env`.
 - A free or paid Apple Developer account, to sign the Mac build and, if you
   build it yourself, the iOS build for your device (a free account is enough
   for local sideloading). To just use MeowDisplay, skip building: download the
