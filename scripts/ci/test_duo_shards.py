@@ -113,7 +113,7 @@ class Plan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             import os
-            env = {"CHANGES": "success", "EVENT": "push", "BASE": "", "SELECTED": ""}
+            env = {"CHANGES": "success", "EVENT": "push", "REF": "refs/heads/main", "BASE": "", "SELECTED": ""}
             saved = {k: os.environ.get(k) for k in env}
             os.environ.update(env)
             try:
@@ -130,6 +130,82 @@ class Plan(unittest.TestCase):
             self.assertIn(f"classes={' '.join(CI_CLASSES)}", lines)
             self.assertIn("empty=false", lines)
             self.assertEqual(sum(1 for line in lines if line.startswith("classes=")), 2)
+
+
+class Platform(unittest.TestCase):
+    def test_only_a_push_to_dev_whose_changes_job_succeeded_runs_the_platform_suite(self):
+        self.assertTrue(duo_shards.is_platform("success", "push", "refs/heads/dev"))
+        for changes, event, ref in [
+            ("failure", "push", "refs/heads/dev"),           # unsure: the complete suite
+            ("", "push", "refs/heads/dev"),
+            ("success", "push", "refs/heads/main"),
+            ("success", "push", "refs/heads/release/2.3.0"),
+            ("success", "pull_request", "refs/pull/1/merge"),
+            ("success", "workflow_dispatch", "refs/heads/dev"),
+            ("success", "push", "refs/heads/dev-x"),
+        ]:
+            with self.subTest(changes=changes, event=event, ref=ref):
+                self.assertFalse(duo_shards.is_platform(changes, event, ref))
+
+    def test_the_platform_suite_runs_in_the_first_shard_and_the_second_runs_nothing(self):
+        one = duo_shards.plan(1, FULL, METHODS, platform=True)
+        two = duo_shards.plan(2, FULL, METHODS, platform=True)
+        self.assertEqual(one["expect_tests"].split(), list(duo_shards.PLATFORM_SUITE))
+        self.assertEqual(one["args"].split(),
+                         [f"-only-testing:{duo_shards.TARGET}/{t}" for t in duo_shards.PLATFORM_SUITE])
+        self.assertEqual(one["expect_classes"].split(), FULL)
+        self.assertEqual((one["empty"], two["empty"], two["args"]), ("false", "true", ""))
+
+    def test_every_platform_test_exists_in_a_ci_class(self):
+        for entry in duo_shards.PLATFORM_SUITE:
+            with self.subTest(entry=entry):
+                self.assertIn(entry.split("/")[0], CI_CLASSES)
+                self.assertIn(entry, METHODS, f"{entry} is not a test in iOSUITests")
+        self.assertEqual(len(set(duo_shards.PLATFORM_SUITE)), len(duo_shards.PLATFORM_SUITE))
+
+    def test_a_missing_platform_test_fails_the_plan_rather_than_shrinking_it(self):
+        renamed = [m for m in METHODS if m != duo_shards.PLATFORM_SUITE[0]]
+        for shard in duo_shards.SHARDS:
+            with self.subTest(shard=shard), self.assertRaises(ValueError):
+                duo_shards.plan(shard, FULL, renamed, platform=True)
+
+    def test_a_dev_push_reports_the_platform_mark_which_the_promotion_gate_rejects(self):
+        import os
+        import promotion_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            env = {"CHANGES": "success", "EVENT": "push", "REF": "refs/heads/dev", "BASE": "", "SELECTED": ""}
+            saved = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                self.assertEqual(duo_shards.main(["duo_shards.py", "plan", "1", str(out)]), 0)
+                self.assertEqual(duo_shards.main(["duo_shards.py", "plan", "2", str(out)]), 0)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            lines = out.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith("classes=")],
+                         [f"classes={duo_shards.PLATFORM_MARK}"] * 2)
+        self.assertEqual([line for line in lines if line.startswith("empty=")], ["empty=false", "empty=true"])
+        results = {job: {"result": "success"} for job in promotion_gate.REQUIRED_JOBS}
+        results["ios-duo"]["outputs"] = {"classes": duo_shards.PLATFORM_MARK, "products_attempt": "1"}
+        results["apple-builds"]["outputs"] = {"products_attempt": "1"}
+        passed, why = promotion_gate.judge(results, "push", "refs/heads/main", "")
+        self.assertFalse(passed)
+        self.assertIn("not the complete suite", why)
+
+    def test_the_verdict_accepts_a_platform_run_with_the_second_shard_skipped(self):
+        plans = {s: duo_shards.plan(s, FULL, METHODS, platform=True) for s in duo_shards.SHARDS}
+        jobs = [job("apple-builds", attempt=1), job("duo-tests (1)", attempt=1, tested=1),
+                job("duo-tests (2)", attempt=1, step="skipped")]
+        passed, why, built = duo_shards.verdict(jobs, plans)
+        self.assertTrue(passed, why)
+        # A second shard that ran tests where the platform plan has none fails.
+        jobs[2] = job("duo-tests (2)", attempt=1)
+        self.assertFalse(duo_shards.verdict(jobs, plans)[0])
 
 
 class Verdict(unittest.TestCase):

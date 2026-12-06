@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """The iPhone Duo UI tests in two shards, and the `ios-duo` verdict over them.
 
-The suite runs about 28 minutes on one hosted Duo, so it is split over two
+Two suites (.engineering/2.3/DUO-TEST-AUDIT.md on mission/2.3 has the audit):
+  - the platform suite, on a push to dev (the integration gate): PLATFORM_SUITE,
+    one test for each seam only a simulator can check, all in the first shard.
+    Its `classes` output is PLATFORM_MARK, never the class list, so the
+    promotion gate (which requires the complete suite) can't take it for one.
+  - the complete suite everywhere else: every test of the selected classes.
+    A push to dev whose changes job failed runs it too (never narrower when
+    unsure).
+
+The complete suite runs about 28 minutes on one hosted Duo, so it is split over two
 `duo-tests` jobs, each with its own simulator. SHARD_TWO names the slowest
 tests; the second shard runs those of them in the selected classes, the first
 runs every other test method of the selected classes, read from iOSUITests/.
@@ -13,7 +22,7 @@ option), and each named method must have passed or skipped.
   duo_shards.py plan SHARD OUTPUT
       The classes (ui test selection, as ios-duo always chose them) and, for
       SHARD 1 or 2, its xcodebuild arguments and what must have passed.
-      SHARD 0 writes the classes only. Reads CHANGES, EVENT, BASE, SELECTED.
+      SHARD 0 writes the classes only. Reads CHANGES, EVENT, REF, BASE, SELECTED.
 
   duo_shards.py verify OUTPUT
       For the `ios-duo` job: every shard of this run passed, and each shard
@@ -21,7 +30,7 @@ option), and each named method must have passed or skipped.
       products of apple-builds' latest attempt: the step's name carries the
       attempt it downloaded. A re-run that rebuilt the products can't keep a
       pass for older ones. Writes products_attempt (apple-builds' attempt) to
-      OUTPUT. Reads CHANGES, EVENT, BASE, SELECTED (for each shard's plan),
+      OUTPUT. Reads CHANGES, EVENT, REF, BASE, SELECTED (for each shard's plan),
       GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL.
 
 Both fail closed (exit 1, OUTPUT untouched) on anything they can't establish.
@@ -60,6 +69,19 @@ SHARD_TWO = (
     "DemoModeSmokeTests/testExploreDemoSettingsAndExitLandscape",             # 119
     "DemoModeSmokeTests/testWindowSwitcherDefaultsToStagePeekAndRailPersists",  # 86
 )
+# The platform suite: one test per seam that needs UIKit, SwiftUI or the scene on the Duo
+# (seconds in run 47550087870). The host tests cover the logic behind each on every PR.
+PLATFORM_SUITE = (
+    "DemoModeSmokeTests/testExploreDemoSettingsAndExit",                              # 148 navigation
+    "AdaptiveLayoutTests/testReceiverChromeFramesStayStableInPortrait",               # 149 composition, rails
+    "AdaptiveLayoutTests/testAppMenuBarCanCollapseAndFollowsControlInactivity",       # 98 one-touch reveal
+    "AdaptiveLayoutTests/testNaturalTouchClicksWithForegroundRailsAndTrackpadTab",    # 52 touch delivery
+    "AdaptiveLayoutTests/testControlsStayInsideTheWindowThroughEveryOrientationIncludingUpsideDown",  # 58
+    "AdaptiveLayoutTests/testControlsKeepOffAVerticalFoldInEveryLayout",              # 26 reserved regions
+    "AdaptiveLayoutTests/testOverviewSelectionZoomPanFitAllAndTapTargeting",          # 30 gestures
+)
+PLATFORM_REF = "refs/heads/dev"
+PLATFORM_MARK = "platform-suite"
 
 
 def ci_classes() -> tuple[str, ...]:
@@ -80,6 +102,11 @@ def classes(changes: str, event: str, base: str, selected: str, all_classes: tup
     if narrowing and all(c in all_classes for c in selected.split()):
         chosen = selected.split()
     return chosen
+
+
+def is_platform(changes: str, event: str, ref: str) -> bool:
+    """The platform suite runs on a push to dev whose changes job succeeded, nowhere else."""
+    return changes == "success" and event == "push" and ref == PLATFORM_REF
 
 
 def test_methods(sources: dict[str, str]) -> list[str]:
@@ -105,16 +132,24 @@ def read_sources(directory: Path = TEST_DIR) -> dict[str, str]:
     return sources
 
 
-def plan(shard: int, chosen: list[str], methods: list[str]) -> dict[str, str]:
+def plan(shard: int, chosen: list[str], methods: list[str], platform: bool = False) -> dict[str, str]:
     """xcodebuild's -only-testing arguments for SHARD (one per test method) and what must pass:
     expect_classes (each ran a passing test) and expect_tests (each passed or skipped)."""
-    selected = [m for m in methods if m.split("/")[0] in chosen]
-    if shard == 1:
-        tests = [m for m in selected if m not in SHARD_TWO]
-    elif shard == 2:
-        tests = [m for m in selected if m in SHARD_TWO]
-    else:
+    if shard not in SHARDS:
         raise ValueError(f"no shard {shard}")
+    if platform:
+        # A renamed or deleted platform test must fail the plan, never shrink the suite.
+        missing = [t for t in PLATFORM_SUITE if t not in methods]
+        if missing:
+            raise ValueError(f"platform suite tests not found in iOSUITests/: {' '.join(missing)}")
+        tests = list(PLATFORM_SUITE) if shard == 1 else []
+        chosen = [c for c in chosen if any(t.startswith(c + "/") for t in PLATFORM_SUITE)]
+    else:
+        selected = [m for m in methods if m.split("/")[0] in chosen]
+        if shard == 1:
+            tests = [m for m in selected if m not in SHARD_TWO]
+        else:
+            tests = [m for m in selected if m in SHARD_TWO]
     classes_run = [c for c in chosen if any(t.startswith(c + "/") for t in tests)]
     return {"args": " ".join(f"-only-testing:{TARGET}/{t}" for t in tests),
             "expect_classes": " ".join(classes_run), "expect_tests": " ".join(tests),
@@ -199,17 +234,19 @@ def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
     try:
         chosen = classes(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
                          os.environ.get("BASE", ""), os.environ.get("SELECTED", ""), ci_classes())
+        platform = is_platform(os.environ.get("CHANGES", ""), os.environ.get("EVENT", ""),
+                               os.environ.get("REF", ""))
         if len(argv) == 4 and argv[1] == "plan":
             shard = int(argv[2])
-            lines = {"classes": " ".join(chosen)}
+            lines = {"classes": PLATFORM_MARK if platform else " ".join(chosen)}
             if shard:
-                lines.update(plan(shard, chosen, test_methods(read_sources())))
+                lines.update(plan(shard, chosen, test_methods(read_sources()), platform))
             output = argv[3]
             message = f"Duo UI test classes: {lines['classes']}" + (f"; shard {shard}: {lines['args'] or 'nothing'}"
                                                                     if shard else "")
         elif len(argv) == 3 and argv[1] == "verify":
             methods = test_methods(read_sources())
-            passed, why, built = verdict(run_jobs(api), {s: plan(s, chosen, methods) for s in SHARDS})
+            passed, why, built = verdict(run_jobs(api), {s: plan(s, chosen, methods, platform) for s in SHARDS})
             if not passed:
                 print(f"::error::ios-duo: {why}")
                 return 1

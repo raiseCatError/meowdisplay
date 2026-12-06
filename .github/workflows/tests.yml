@@ -494,8 +494,11 @@ jobs:
   # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
   # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
   # were made for. Not a required check on dev; promotion-gate requires its complete suite.
+  # A push to dev runs the platform suite instead: one test per seam only the simulator can
+  # check (duo_shards.PLATFORM_SUITE), in the first shard; the host tests in mac-tests cover
+  # the logic on every pull request.
   #
-  # The suite runs in two shards, each on its own runner and simulator (scripts/ci/duo_shards.py):
+  # The complete suite runs in two shards, each on its own runner and simulator (scripts/ci/duo_shards.py):
   # the second runs the slowest tests, the first everything else, so a new test lands in the
   # first. ios-duo below passes only when both shards did.
   #
@@ -523,12 +526,13 @@ jobs:
         with:
           persist-credentials: false
       # The classes (every class, unless a pull request into dev or a feature branch narrows
-      # them) and this shard's part of them.
+      # them) and this shard's part of them; on a push to dev, the platform suite (shard 1 only).
       - name: Choose the UI tests
         id: select
         env:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"
@@ -684,6 +688,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"
@@ -692,6 +697,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
           GH_TOKEN: ${{ github.token }}

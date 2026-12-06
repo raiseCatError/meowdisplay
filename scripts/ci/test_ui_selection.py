@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ui_selection import ALL_CLASSES, CI_CLASSES, FOLD_GEOMETRY, classes_in_test_file, select  # noqa: E402
+from ui_selection import ALL_CLASSES, CI_CLASSES, classes_in_test_file, select  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE, ADAPTIVE = CI_CLASSES
@@ -59,14 +59,9 @@ class UITestSources(unittest.TestCase):
 
 
 class AppSources(unittest.TestCase):
-    def test_fold_geometry_runs_the_adaptive_layout_tests(self):
-        for path in FOLD_GEOMETRY:
-            with self.subTest(path=path):
-                self.assertEqual(run([path], {path: "a"}, {path: "b"}), ADAPTIVE)
-
-    def test_other_app_code_waits_for_the_integration_gate(self):
+    def test_app_code_waits_for_the_integration_gate(self):
         for path in ("iOS/OpenSidecarPhoneApp.swift", "Shared/WorkspaceViews.swift", "iOS/Localizable.xcstrings",
-                     "project.yml"):
+                     "project.yml", "Shared/ControlFoldGeometry.swift", "Shared/ControlTrayGeometry.swift"):
             with self.subTest(path=path):
                 classes, why = select([path], {path: "a"}.get, {path: "b"}.get)
                 self.assertEqual(classes, frozenset())
@@ -128,9 +123,10 @@ class Tiers(unittest.TestCase):
     def test_a_ui_test_no_ci_class_runs_is_still_compiled_by_the_mac_job(self):
         self.assertEqual(self.classify({"iOSUITests/NewTourTests.swift": NEW_TOUR}), ("false", "", "true"))
 
-    def test_fold_geometry_runs_the_adaptive_layout_tests(self):
-        self.assertEqual(self.classify({"Shared/ControlFoldGeometry.swift": "enum Fold { case hinge }\n"})[:2],
-                         ("true", ADAPTIVE))
+    def test_fold_geometry_needs_no_duo_job_but_still_the_mac_job(self):
+        # The host tests cover the geometry; the dev gate's platform suite checks the views.
+        self.assertEqual(self.classify({"Shared/ControlFoldGeometry.swift": "enum Fold { case hinge }\n"}),
+                         ("false", "", "true"))
 
     def test_documentation_needs_no_duo_job(self):
         self.assertEqual(self.classify({"README.md": "more\n"})[:2], ("false", ""))
@@ -148,13 +144,11 @@ class Tiers(unittest.TestCase):
 class Repository(unittest.TestCase):
     text = (ROOT / ".github/workflows/tests.yml").read_text()
 
-    def test_ci_classes_and_fold_geometry_exist(self):
+    def test_ci_classes_exist(self):
         found = set()
         for path in (ROOT / "iOSUITests").glob("*.swift"):
             found |= set(re.findall(r"class (\w+)\s*:\s*XCTestCase", path.read_text()))
         self.assertLessEqual(ALL_CLASSES, found)
-        for path in FOLD_GEOMETRY:
-            self.assertTrue((ROOT / path).is_file(), path)
 
     def test_the_duo_shards_run_their_plan_and_fail_on_a_test_that_ran_nothing(self):
         job = self.text[self.text.index("\n  duo-tests:\n"):self.text.index("\n  ios-duo:\n")]
