@@ -5,11 +5,12 @@
 #
 #   scripts/tailscale/verify-framework.sh OUT_DIR     (OUT_DIR/MeowTailnet.xcframework, OUT_DIR/BUILD-INFO.txt)
 #
-# Per slice: the platform and architectures, the minimum OS, the install name, system-only
+# Per slice: the binary's SHA-256 recorded in BUILD-INFO.txt by the run that made it, the platform
+# and architectures, the minimum OS, the install name, system-only
 # dependencies, exports limited to the C API and including every symbol the apps resolve
 # (Shared/TailnetLibrary.swift), no log upload endpoint, the bundle's Info.plist, its privacy
-# manifest (equal to framework/PrivacyInfo.xcprivacy) and third-party notices, and a signature that
-# verifies.
+# manifest (equal to framework/PrivacyInfo.xcprivacy), third-party notices that cover every module
+# each architecture's Go build info records, each with a license text, and a signature that verifies.
 set -euo pipefail
 [[ $# -eq 1 ]] || { sed -n '5,6p' "$0" >&2; exit 2; }
 out=$(cd "$1" && pwd)
@@ -65,6 +66,9 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
   local fw="$xcf/$id/MeowTailnet.framework" binary deps exports missing a build
   binary="$fw/$rel"
   [[ -f "$binary" ]] || fail "$id: no binary at $rel"
+  # Bound to BUILD-INFO.txt: the run that recorded these inputs put this binary here.
+  grep -qx "slice $id $(shasum -a 256 "$binary" | cut -d' ' -f1)" "$info" ||
+    fail "$id: the binary is not the one BUILD-INFO.txt records (a later or partial build?)"
   [[ "$(lipo -archs "$binary")" == "$archs" ]] || fail "$id: architectures $(lipo -archs "$binary"), expected $archs"
   for a in $archs; do
     build=$(vtool -arch "$a" -show-build "$binary")
@@ -102,18 +106,38 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
     if grep -qE 'tailscale\.com/logtail\.\(\*Logger\)\.(upload|sendLocked|drainPending)' "$thin/$a.strings"; then
       fail "$id/$a: contains logtail's log uploader"
     fi
+    embedded_modules "$thin/$a" >"$thin/$a.modules" || fail "$id/$a: could not read the Go build info"
   done
   [[ "$(plutil -extract CFBundleExecutable raw "$fw/$res/Info.plist")" == MeowTailnet ]] || fail "$id: CFBundleExecutable"
   [[ "$(plutil -extract "$minkey" raw "$fw/$res/Info.plist")" == "$minos" ]] || fail "$id: $minkey is not $minos"
   plutil -lint "$fw/$res/PrivacyInfo.xcprivacy" >/dev/null || fail "$id: privacy manifest does not parse"
   cmp -s "$fw/$res/PrivacyInfo.xcprivacy" "$here/framework/PrivacyInfo.xcprivacy" || fail "$id: privacy manifest differs from framework/PrivacyInfo.xcprivacy"
-  check_notices "$id" "$fw/$res/NOTICES.txt"
+  check_notices "$id" "$fw/$res/NOTICES.txt" "$thin" $archs
   codesign --verify --strict "$fw" 2>/dev/null || fail "$id: the bundle's signature does not verify"
   echo "ok $id: $archs, $platform $minos, $(stat -f %z "$binary") bytes"
 }
 
-check_notices() {   # ID FILE: names the pins, the Go runtime, libtailscale, and only modules of this build
-  local id=$1 file=$2 sections module
+# The modules a Go binary records it was built from ("path version", one per line), read from its
+# build info without a Go toolchain. Fails if there is none.
+embedded_modules() {   # THIN_BINARY -> stdout
+  python3 -I - "$1" <<'PY'
+import re, sys
+data = open(sys.argv[1], "rb").read()
+at = data.find(b"\xff Go buildinf:")
+if at < 0:
+    sys.exit("no Go build info")
+mods = re.findall(rb"\ndep\t([^\t\n]+)\t([^\t\n]+)", data[at:at + (1 << 20)])
+if not mods:
+    sys.exit("no modules in the Go build info")
+for path, version in mods:
+    print(path.decode(), version.decode())
+PY
+}
+
+# Names the pins, the Go runtime, libtailscale, and only modules of this build; covers every module
+# the binaries record; gives each section a text.
+check_notices() {   # ID FILE THIN_DIR ARCH...
+  local id=$1 file=$2 thin_dir=$3 sections module a; shift 3
   [[ -s "$file" ]] || fail "$id: no NOTICES.txt"
   [[ "$(head -1 "$file")" == "MeowTailnet third-party notices (libtailscale $LIBTAILSCALE_COMMIT, Go $GO_VERSION)" ]] ||
     fail "$id: NOTICES.txt names other pins"
@@ -124,6 +148,15 @@ check_notices() {   # ID FILE: names the pins, the Go runtime, libtailscale, and
   while read -r module; do
     grep -qxF "$module" "$info" || fail "$id: NOTICES.txt names $module, which BUILD-INFO.txt doesn't"
   done <<<"$sections"
+  for a in "$@"; do
+    while read -r module; do
+      grep -qxF "==== $module" "$file" || fail "$id/$a: links $module, which NOTICES.txt doesn't cover"
+    done <"$thin_dir/$a.modules"
+  done
+  # Every section has a text: a header followed only by blank lines is no license.
+  awk '/^==== /{if (h != "" && !t) {print h; exit 1}; h=$0; t=0; next} /[^[:space:]]/{t=1}
+       END{if (h != "" && !t) {print h; exit 1}}' "$file" >"$thin_dir/empty" ||
+    fail "$id: NOTICES.txt has an empty section: $(cat "$thin_dir/empty")"
 }
 
 check_slice macos-arm64_x86_64 Versions/A/MeowTailnet Versions/A/Resources "x86_64 arm64" MACOS "$MACOS_TARGET" LSMinimumSystemVersion

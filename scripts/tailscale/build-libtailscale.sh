@@ -10,6 +10,8 @@
 # the platforms built in the same run as MeowTailnet.xcframework: a dynamic framework the apps
 # embed but never link, and load with dlopen only when integrated Tailscale is turned on, so
 # with the option off no Go runtime starts and nothing of tsnet runs (ADR-003).
+# BUILD-INFO.txt (the build inputs, and each slice's SHA-256) is written only by a run that makes
+# the xcframework.
 #
 # Pins (pins.sh; change them together, after reading the upstream changes):
 #   - Go GO_VERSION, its official darwin-arm64 archive checked against GO_SHA256 (go.dev/dl).
@@ -144,7 +146,7 @@ package() {
   cp "$patched/tailscale.h" "$root/Headers/"
   printf 'framework module MeowTailnet {\n  header "tailscale.h"\n  export *\n}\n' > "$root/Modules/module.modulemap"
   cp "$here/framework/PrivacyInfo.xcprivacy" "$resources/"
-  notices "$NOTICES_GOOS" arm64 > "$resources/NOTICES.txt"
+  notices "$NOTICES_GOOS" "${archs[@]}" > "$resources/NOTICES.txt"
   local minkey=MinimumOSVersion bundle_platform
   case "$platform" in
     macos) minkey=LSMinimumSystemVersion bundle_platform=MacOSX ;;
@@ -166,27 +168,33 @@ package() {
 }
 
 # Third-party notices for everything linked into the framework: the Go runtime and standard
-# library, libtailscale, and each module in the build graph (license, plus NOTICE where a module
-# has one). A linked module without a license file stops the build.
-notices() {   # GOOS GOARCH -> stdout
-  local goos=$1 arch=$2 path version dir lic
+# library, libtailscale, and each module in the build graph of any of the slice's architectures
+# (license, plus NOTICE where a module has one). A linked module without a license file, or with
+# an empty one, stops the build. verify-framework.sh checks the result against the modules each
+# built binary records in its Go build info.
+notices() {   # GOOS ARCH... -> stdout
+  local goos=$1 a path version dir lic; shift
   printf 'MeowTailnet third-party notices (libtailscale %s, Go %s)\n\n' "$LIBTAILSCALE_COMMIT" "$GO_VERSION"
   printf '==== Go (runtime and standard library) %s\n\n' "$GO_VERSION"
   cat "$(go env GOROOT)/LICENSE"
   printf '\n==== github.com/tailscale/libtailscale %s\n\n' "$LIBTAILSCALE_COMMIT"
   cat "$patched/LICENSE"
-  (cd "$patched" && GOOS=$goos GOARCH=$arch CGO_ENABLED=1 go list -deps \
-      -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .) | sort -u |
+  for a in "$@"; do
+    [[ "$a" == x86_64 ]] && a=amd64
+    (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -deps \
+        -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .)
+  done | sort -u |
   while read -r path version dir; do
     lic=$(find "$dir" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) | sort | head -1)
     [[ -n "$lic" ]] || { echo "no license file for $path $version" >&2; return 1; }
+    grep -q '[^[:space:]]' "$lic" || { echo "empty license file for $path $version: $lic" >&2; return 1; }
     printf '\n==== %s %s\n\n' "$path" "$version"
     cat "$lic"
     [[ ! -f "$dir/NOTICE" ]] || { printf '\n---- NOTICE\n\n'; cat "$dir/NOTICE"; }
   done
 }
 
-frameworks=()
+frameworks=() made_xcframework=false
 for platform in "$@"; do
   case "$platform" in
     macos)
@@ -205,12 +213,21 @@ for platform in "$@"; do
     xcframework)
       rm -rf "$out/MeowTailnet.xcframework"
       xcodebuild -create-xcframework "${frameworks[@]}" -output "$out/MeowTailnet.xcframework" >/dev/null
+      made_xcframework=true
       echo "xcframework: $out/MeowTailnet.xcframework" ;;
     *) echo "unknown platform $platform" >&2; exit 2 ;;
   esac
 done
 
 cp "$patched/tailscale.h" "$out/tailscale.h"
+# BUILD-INFO.txt describes MeowTailnet.xcframework, so only a run that made it writes it. A
+# platform-only run leaves both as they were. The slice lines bind it to the binaries this run
+# put in the XCFramework; verify-framework.sh checks each.
+if ! $made_xcframework; then
+  echo "no xcframework in this run: BUILD-INFO.txt and MeowTailnet.xcframework left as they were" >&2
+  echo "built into $out"
+  exit 0
+fi
 {
   echo "go $GO_VERSION ($GO_SHA256)"
   echo "libtailscale $LIBTAILSCALE_COMMIT"
@@ -219,5 +236,10 @@ cp "$patched/tailscale.h" "$out/tailscale.h"
   echo "overlay meow_quiet_logs.go $(shasum -a 256 "$here/overlay/meow_quiet_logs.go" | cut -d' ' -f1)"
   echo "macos $MACOS_TARGET, ios $IOS_TARGET (the Go 1.27 linker itself requires macOS 13.0)"
   (cd "$patched" && go list -m all)
+  for slice in macos-arm64_x86_64/MeowTailnet.framework/Versions/A/MeowTailnet \
+    ios-arm64/MeowTailnet.framework/MeowTailnet ios-arm64-simulator/MeowTailnet.framework/MeowTailnet; do
+    [[ ! -f "$out/MeowTailnet.xcframework/$slice" ]] ||
+      echo "slice ${slice%%/*} $(shasum -a 256 "$out/MeowTailnet.xcframework/$slice" | cut -d' ' -f1)"
+  done
 } > "$out/BUILD-INFO.txt"
 echo "built into $out"

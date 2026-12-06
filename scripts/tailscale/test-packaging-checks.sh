@@ -24,16 +24,26 @@ fresh() {   # a copy of the build in $work/b
 }
 xcf="$work/b/MeowTailnet.xcframework"
 mac_fw="$xcf/macos-arm64_x86_64/MeowTailnet.framework/Versions/A"
+# Records the copy's current binaries in its BUILD-INFO.txt, as a build that made them would: a
+# case that changes a binary then reaches the check it is for, not the digest check.
+redigest() {
+  local id binary
+  for id in macos-arm64_x86_64 ios-arm64 ios-arm64-simulator; do
+    binary="$xcf/$id/MeowTailnet.framework/MeowTailnet"
+    [[ "$id" != macos-* ]] || binary="$xcf/$id/MeowTailnet.framework/Versions/A/MeowTailnet"
+    sed -i '' "s|^slice $id .*|slice $id $(shasum -a 256 "$binary" | cut -d' ' -f1)|" "$work/b/BUILD-INFO.txt"
+  done
+}
 
 fresh
 "$here/verify-framework.sh" "$work/b" >/dev/null || { echo "error: the intact copy does not verify" >&2; exit 1; }
 sed -i '' 's/^patch 0002-listener-cleanup.patch .*/patch 0002-listener-cleanup.patch 0000/' "$work/b/BUILD-INFO.txt"
 caught "a build without the pinned listener patch" "$here/verify-framework.sh" "$work/b"
 # Same length, so the Mach-O stays well formed and only the patched function's name is gone.
-fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$mac_fw/MeowTailnet"
+fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$mac_fw/MeowTailnet"; redigest
 caught "a build that records the fd patch without its code" "$here/verify-framework.sh" "$work/b"
 fresh; perl -0777 -pi -e 's/tailscale\.com\/logtail\/filch\.\(\*Filch\)\.Close/tailscale.com\/logtail.(*Logger).sendLocked/' \
-  "$xcf/ios-arm64/MeowTailnet.framework/MeowTailnet"
+  "$xcf/ios-arm64/MeowTailnet.framework/MeowTailnet"; redigest
 caught "a build with logtail's uploader" "$here/verify-framework.sh" "$work/b"
 fresh; sed -i '' 's/ts_omit_logtail,//' "$work/b/BUILD-INFO.txt"
 caught "a build with log upload" "$here/verify-framework.sh" "$work/b"
@@ -41,8 +51,17 @@ fresh; printf '\n' >> "$xcf/ios-arm64/MeowTailnet.framework/PrivacyInfo.xcprivac
 caught "a changed privacy manifest" "$here/verify-framework.sh" "$work/b"
 fresh; printf '\n==== example.com/unlisted v1.0.0\n\nlicense\n' >> "$mac_fw/Resources/NOTICES.txt"
 caught "notices for a module outside the build" "$here/verify-framework.sh" "$work/b"
-fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/thin" "$mac_fw/MeowTailnet"
+fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/thin" "$mac_fw/MeowTailnet"; redigest
 caught "a macOS slice without x86_64" "$here/verify-framework.sh" "$work/b"
+# BUILD-INFO.txt from one run beside a slice from another (a platform-only rebuild, a stale cache).
+fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"
+caught "a slice changed after BUILD-INFO.txt was written" "$here/verify-framework.sh" "$work/b"
+fresh; sed -i '' '/^slice ios-arm64 /d' "$work/b/BUILD-INFO.txt"
+caught "a BUILD-INFO.txt without a slice's digest" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/\n==== filippo\.io\/edwards25519 .*?(?=\n==== )//s' "$mac_fw/Resources/NOTICES.txt"
+caught "notices without a module the binary links" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"
+caught "notices with an empty license" "$here/verify-framework.sh" "$work/b"
 
 # An app with the build embedded, as Xcode's build phase does it.
 fresh
