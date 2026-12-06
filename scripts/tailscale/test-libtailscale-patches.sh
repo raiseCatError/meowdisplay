@@ -55,7 +55,9 @@ for attempt in 1 2 3; do
       >"$attempt_log" 2>&1 && grep -q '^--- PASS: TestGetRemoteAddr ' "$attempt_log"; then
     passed=$((passed + 1)); break
   fi
-  reason=$(grep -A8 '^--- FAIL' "$attempt_log" | grep -E '^ +tsnetctest\.go:[0-9]+: ' | grep -v 'listening on\|listener:' | tail -1)
+  # One run per log, and -v prints the test's log lines before its "--- FAIL" line. No match is a
+  # result too (reported below), not a reason for set -e to end the script silently.
+  reason=$(grep -E '^ +tsnetctest\.go:[0-9]+: ' "$attempt_log" | grep -v 'listening on\|listener:' | tail -1) || true
   echo "TestGetRemoteAddr attempt $attempt failed:${reason:- (no reason printed, see $attempt_log)}" >&2
   # Only the known flake is retried; any other failure (a wrong peer address, a failed dial or
   # accept) fails at once.
