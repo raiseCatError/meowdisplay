@@ -208,8 +208,25 @@ dead service reported as running. The v3 fixes (#375 8c8cc43c, a373b373):
 - 0001's own reader is linked again, and the build refuses a marker that upstream already defines.
 - The app reopens its services when an accept loop ends.
 
-Verified: 25 patch tests, 10/10 and race clean in the script, 12 of 12 mutations each failing their own test,
-`verify-framework.sh` on the rebuilt framework, packaging 32/32, Swift 28/28. Codex round 3: REVIEWS.md R-013.
+Codex rounds 3 and 4 (REVIEWS.md R-013, R-014) found the C API's server lifecycle gaps and one regression of my
+own in each round:
+- **App (928a1361):** a late listener of a failed open attempt is now dropped.
+- **Go (bf2e216e, 66d3f468):** one start gate covers every call that can start the server. `TsnetClose` closes the
+  gate, waits for calls inside it and never starts a server itself. `TsnetUp` waits with a context that close
+  cancels. `lastErr` is guarded, and a listen whose `socketpair` fails closes its tsnet listener.
+
+**Round 5 (R-015): R-009 resolved; the ownership patches are safe to ship behind the off-by-default option,
+pending physical-device and real-tailnet QA.** One C-only limitation remains: a blocking log fd that the caller
+never drains can deadlock close. The apps never set a log fd.
+
+Final evidence on #375 66d3f468:
+- 29 patch tests pass.
+- `TestGetRemoteAddr` passed 10/10 in the script and 100/100 in a separate run, on each of v2, v3, v4 and v5.
+- The race detector is clean.
+- 16 of 16 mutations each fail their own test (`s5/r009/mutate-v5.log`).
+- `verify-framework.sh` passes on the rebuilt framework, and packaging passes 32/32.
+- Swift `IntegratedTailnetTests` pass 29/29.
+
 CI: CI-RESULTS.md session 5.
 
 Not verified: a real tailnet, a physical iPhone or iPad, and macOS 12/13 hosts.

@@ -34,7 +34,7 @@ Overlaps that the order handles (from `git diff --name-only origin/dev...<branch
 | PR | Status | Why |
 | --- | --- | --- |
 | #379 perf/23-quic-media-assembly | draft, new this session, CI running | QUIC frame assembly without the quadratic copy (PERFORMANCE.md). Merges clean onto #378 (`git merge-tree`). Can go after #373, or as a 10th item once its CI is green |
-| #375 feature/23-embedded-tailscale | draft, head a373b373 | Tailscale workstream. Needs the owner's decisions in SESSION-5-REPORT.md (R-009 review rounds in REVIEWS.md). Merges clean onto #378. Carries #363, #371 and #377 by merge, so it goes after them |
+| #375 feature/23-embedded-tailscale | draft, head 66d3f468 | Tailscale workstream. Needs the owner's decisions in SESSION-5-REPORT.md (R-009 review rounds in REVIEWS.md). Merges clean onto #378. Carries #363, #371 and #377 by merge, so it goes after them |
 | #374 integration/23-session3 | DO NOT MERGE | stale session 3 candidate; close it when the owner is done with it |
 | #378 integration/23-session5 | DO NOT MERGE | this manifest's candidate; close it after the stack merges |
 

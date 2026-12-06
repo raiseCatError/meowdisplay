@@ -1,6 +1,6 @@
 # Session 5 report: shipment blockers and consolidation (2026-12-06/07)
 
-Detail and evidence: REVIEWS.md R-010 to R-013, TAILSCALE.md session 5, MERGE-MANIFEST.md, CI-RESULTS.md,
+Detail and evidence: REVIEWS.md R-010 to R-015, TAILSCALE.md session 5, MERGE-MANIFEST.md, CI-RESULTS.md,
 PERFORMANCE.md, COMPATIBILITY.md. Nothing was merged, released or published. No simulator was booted locally.
 No device was used and no tailnet was enrolled. No production secret or signing identity was touched.
 
@@ -15,26 +15,32 @@ Patch 0001 closes more sockets sooner, so the collector runs more often. That is
 unpatched 5, 0001 alone 11, 0002 alone 0, 0001+0002 12, all three 0 (Fisher p = 0.0003). The race detector
 found one race, in a test. Patch 0001 was kept. No retries, sleeps or weaker assertions were added.
 
-**Fix: patch 0003, three review rounds.** The sender keeps its copy until C has received the record.
-Codex round 1 found five problems and round 2 found six; all are fixed, documented or explicitly accepted
-(REVIEWS.md R-010, R-012):
+**Fix: patch 0003, five Codex review rounds.** The sender keeps its copy until C has received the record. The
+rounds found 5, 6, 6, 3 and 1 issues (REVIEWS.md R-010, R-012 to R-015). Two of them were regressions of my own
+from the round before: the app's early reopen race, and a close that could start the node. Every finding is
+fixed, documented in `tailscale.h`, or accepted with a stated reason:
 
 - No lock is held across a send.
-- Records carry sequence numbers.
-- A damaged record is terminal, and no read follows it.
+- Records carry sequence numbers, and a damaged record is terminal with no read after it.
 - Reads are serialized.
 - Teardown waits for an accept under way.
-- A closed server publishes no listener.
-- The C close rules are in `tailscale.h`.
-- The app closes a dead listener and reopens its services.
+- A closed server publishes no listener and starts nothing: one start gate covers every call that can start
+  it, and close waits for that gate.
+- `TsnetUp` is cancelled by close, and the error state is guarded.
+- The app closes a dead listener and reopens its services, and drops a late listener of a failed attempt.
 
-Evidence on #375 a373b373:
-- 25 patch tests pass, each failure path has a deterministic test, and 12 of 12 mutations fail their own test.
-- `TestGetRemoteAddr` passes 10 of 10 in the script and 100 of 100 in a separate run (v2).
+**Round 5 verdict: R-009 is resolved, and the ownership patches are safe to ship behind the off-by-default option,
+pending physical-device and real-tailnet QA.** Accepted residuals:
+- One listener failure closes the bridge, so active sessions end. This is rare.
+- Drained, never-accepted pumps wait for the peer, as upstream did.
+- A C-only deadlock with a blocking log fd that is never drained. The apps never set one.
+
+Evidence on #375 66d3f468:
+- 29 patch tests pass, and each failure path has a deterministic test.
+- 16 of 16 mutations each fail their own test (log saved).
+- `TestGetRemoteAddr` passes 10/10 in the script and 100/100 in separate runs on each of the four reworks.
 - The race detector is clean.
-- The framework is rebuilt and verified, and the Swift tailnet tests pass 28 of 28.
-
-v3 100-run result and Codex round 3: section 9.
+- The framework is rebuilt and verified, packaging passes 32/32, and the Swift tailnet tests pass 29/29.
 
 ## 2. Pinned XcodeGen (3.1)
 

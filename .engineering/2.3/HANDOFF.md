@@ -7,7 +7,7 @@ then SESSION-4-REPORT.md, SESSION-3-REPORT.md, SESSION-2-REPORT.md and FINAL-REP
 
 | Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) |
 | --- | --- | --- | --- |
-| `feature/23-embedded-tailscale` | a373b373 | #375 (draft) | `23-tailscale` |
+| `feature/23-embedded-tailscale` | 66d3f468 | #375 (draft) | `23-tailscale` |
 | `ci/23-pinned-xcodegen` (base `ci/23-validation-redesign`) | 53f54de4 | #377 (draft) | `23-xcodegen` |
 | `integration/23-session5` | 60d844f1 | #378 (DO NOT MERGE) | `23-integration5` |
 | `perf/23-quic-media-assembly` | da4d4c43 | #379 (draft) | `23-perf-quic` |
@@ -16,13 +16,17 @@ Unchanged this session: #371 43edac96, #363 4382419e, #364 5ddcaa0f, #365 81e28c
 #373 2c2df386, #372 2ce176c1, #376 89adec89. #374 stays DO NOT MERGE (stale).
 
 R-009 work (T7 `scratch/23-mission/s5/r009/`): `kern/` C reproducer, `cfg/{U,P1,P2,P12,P123}` the five source
-configurations, `cmp/` the round-robin comparison, `v3/` the patched source the current 0003 is generated from
-(`git diff --no-index cfg/P12/F v3/F` for tailscale.go, tailscale.h, tailscale_accept_test.go, fd_other.go,
-fd_linux.go), `mutate-v3.sh` (12 mutations, strict). Codex briefs and outputs: `scratch/23-mission/reviews/s5-*`.
+configurations, `cmp/` the round-robin comparison, `v5/` the patched source the current 0003 is generated from
+(`git diff --no-index cfg/P12/F v5/F` for tailscale.go, tailscale.h, tailscale_accept_test.go, fd_other.go,
+fd_linux.go), `mutate-v5.sh` (16 mutations, named `--- FAIL` only; output `mutate-v5.log`). Codex briefs and outputs: `scratch/23-mission/reviews/s5-*`.
 Codex: pass `< /dev/null`, and tell it to work from local files only (its provider stopped a run that searched
 kernel sources on the web).
 
-The verified framework build is `23-tailscale/build/tailscale` (rebuilt for a373b373 with
+Small fix still to push with #375's next change (not pushed alone, to keep its CI run): the evidence comment in
+`scripts/tailscale/test-libtailscale-patches.sh` says "each of the three reworks"; there were four (v2 to v5), each
+100/100.
+
+The verified framework build is `23-tailscale/build/tailscale` (rebuilt for 66d3f468 with
 `DEVELOPER_DIR=/Volumes/XcodeBuilds/Xcode/Xcode-27.1.app/Contents/Developer`: xcode-select points at the beta).
 
 ## Session 4 heads

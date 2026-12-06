@@ -215,3 +215,55 @@ a373b373 (app).
 Verified after the fixes: 25 patch tests pass, `TestGetRemoteAddr` 10 of 10, race detector clean,
 `verify-framework.sh` ok on the rebuilt framework (stable Xcode 27.1), packaging suite 32 of 32,
 Swift `IntegratedTailnetTests` 28 of 28.
+
+## R-013 (2026-12-07, session 5): Codex, patch 0003 round 3 (`8c8cc43c`, `a373b373`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-r009-round3-{brief,codex}.md`. Verdict: receive framing and
+the marker are resolved, the evidence makes the fix for the original Darwin failure credible, but hold for the
+findings below. Fixes in #375 bf2e216e (Go) and 928a1361 (app).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | My round-2 app fix: if an accept loop ends while `open()` awaits the next listen, the late listener joins the next generation with a closed bridge, and the tailnet reports running with nothing usable | **Fixed**: one generation per `open()` attempt; a late listener of an invalidated attempt is closed. Test `testAnAcceptLoopEndingWhileTheNextServiceOpensStillReopensEveryService` fails without the guard |
+| 2 | High | `TsnetClose` returns early when `started` is still false while a first `TsnetListen` starts the server; the server keeps running behind a closed handle; `started` unsynchronized (upstream) | **Fixed**: `beginStart` before every start, refused after `beginStop`; `TsnetClose` waits for a start under way (`Start` is idempotent) and closes it. Test `TestAClosedServerStartsNothing` |
+| 3 | High | Concurrent failed accepts race on `server.lastErr` (upstream) | **Fixed**: `server.mu` guards it. Test `TestConcurrentFailedAcceptsOnOneServer` under `-race` |
+| 4 | Medium | One listener failure closes the shared bridge: active sessions and pending outbound ports end | **Accepted, owner to confirm**: rare (C's descriptor table full, or a partial record); reopening restores accepts. Per-service retry is the alternative |
+| 5 | Medium | Pumps of records drained without acceptance wait for the peer to close | **Accepted**: upstream before 0003 behaves the same (the sender closed its copy at once) |
+| 6 | Medium | A listen whose `socketpair` fails leaks its tsnet listener (upstream) | **Fixed** |
+| - | Test evidence | The full-queue mutation was caught only by the global timeout | **Fixed**: the test fails by its own bounded assertion; `mutate-v4.sh` counts only the named `--- FAIL` line: 14 of 14 |
+
+Verified after the fixes: 27 patch tests, `TestGetRemoteAddr` 10 of 10, race clean; `verify-framework.sh` on the
+rebuilt framework; packaging 32/32; Swift `IntegratedTailnetTests` 29/29.
+
+## R-014 (2026-12-07, session 5): Codex, patch 0003 round 4 (`bf2e216e`, `928a1361`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-r009-round4-{brief,codex}.md`. **Verdict: patch 0003 credibly
+resolves R-009's Darwin descriptor-handoff failure; round-3 findings 1, 3 and 6 are resolved; the opt-in
+MeowDisplay path is ready for physical-device and real-tailnet QA.** Codex held full sign-off of the ownership
+patches for the C API's lifecycle gaps below. All three were fixed in #375 (see the commit after 928a1361).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | `TsnetStatusJSON`, `TsnetLoopback` and the Funnel helper start the server outside the start gate; close then leaves it running (upstream) | **Fixed**: every call that can start the server passes one gate (`start()`, or `beginStart`/`endStart` around tsnet's own validate-then-start) |
+| 2 | Medium | Regression from round 3: after a first listen that tsnet rejects, `TsnetClose`'s `Start()` initialized the node during teardown | **Fixed**: close no longer calls `Start`; it closes the gate and waits for any call inside it, then `Close` (which handles a server never started). Test `TestClosingAfterARejectedListenStartsNothing` (no state written); `TestCloseWaitsForAStartUnderWay`. The mutation restoring `Start()` in close is not run: it would start a real node |
+| 3 | Medium | `TsnetUp` waiting for login is not cancelled by close (upstream; the apps do not call it) | **Fixed**: a per-server context that `TsnetClose` cancels first |
+
+Verified: 29 patch tests, `TestGetRemoteAddr` 10/10, race clean; 16 of 16 mutations, each failing its own test
+(`mutate-v5.sh`); 100/100 `TestGetRemoteAddr` on round-3's build (v4). Round-3 items 4 (one listener failure
+closes the bridge) and 5 (drained pumps wait for the peer) are acceptable residuals for the off-by-default
+option per Codex; physical QA should check reconnect after listener recovery and release on node shutdown.
+
+## R-015 (2026-12-07, session 5): Codex, patch 0003 round 5, confirmation (`66d3f468`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s5-r009-round5-{brief,codex}.md`. **Verdict: R-009 is resolved;
+the ownership patches are safe to ship behind MeowDisplay's off-by-default Integrated Tailscale option, pending
+physical-device and real-tailnet QA.** All three round-4 findings are resolved; no internal lock cycle and no
+refusal of a valid open handle.
+
+One new limitation, C callers only, **not fixed**: a standalone C caller that gives `tailscale_set_logfd` a
+blocking pipe it never drains, makes the first (starting) call on one thread and `tailscale_close` on another,
+now has close wait for that start, which waits on the pipe. MeowDisplay never sets a log fd (it discards library
+logs before startup), so the apps cannot reach it. Recorded for an upstream submission of 0003.
+
+Mutation evidence saved for independent checking: `scratch/23-mission/s5/r009/mutate-v5.log` (16 of 16, each by
+its own `--- FAIL` line).
