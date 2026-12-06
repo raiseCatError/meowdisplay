@@ -1,7 +1,9 @@
 # Integrated Tailscale: research notes (TS-01)
 
-Status (session 2, 2026-12-06): the dependency build exists and is measured (below). Session 1's
-research notes follow it. Sources were read on 2026-12-05 through the GitHub API.
+Status (session 2, 2026-12-06): dependency build, native boundary, adapter, lifecycle, interactive login and
+transport interop are implemented on `feature/23-embedded-tailscale` (b159b540) and verified against a local
+test control server; nothing is linked into the apps. See ADR-002 for the design as built and what is not
+verified. Session 1's research notes follow. Sources were read on 2026-12-05 through the GitHub API.
 
 ## Session 2: dependency build and measurements (2026-12-06)
 
