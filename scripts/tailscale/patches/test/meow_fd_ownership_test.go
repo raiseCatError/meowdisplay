@@ -9,6 +9,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
 	"syscall"
@@ -28,6 +29,13 @@ func openFDs(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return len(entries) - 1 // ReadDir's own descriptor
+}
+
+// isClosed reports whether f has been closed. Stat goes through the file's reference count, so
+// it is safe while another goroutine closes f; reading f.Fd() there is a data race.
+func isClosed(f *os.File) bool {
+	_, err := f.Stat()
+	return errors.Is(err, os.ErrClosed)
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -70,7 +78,7 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 
 	appA.Close() // the peer ends connection A
 	eventually(t, "connection A's Go side stayed open after it ended (leak)", func() bool {
-		return meowTestGoSide(tailnetA) == nil && goSideA.Fd() == ^uintptr(0)
+		return meowTestGoSide(tailnetA) == nil && isClosed(goSideA)
 	})
 	if _, err := tailnetA.Write([]byte{1}); err == nil {
 		t.Fatal("connection A's tailnet side is still open")
@@ -185,7 +193,6 @@ func TestTruncatedRecordClosesTheReceivedDescriptor(t *testing.T) {
 		t.Fatalf("open descriptors %d, want %d", got, before-1)
 	}
 }
-
 
 // R-008: C closes a listener's descriptor and a new listener gets the same number before the
 // old one's teardown runs. The old listener's Go-side socket must still be closed, and the new
