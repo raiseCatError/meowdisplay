@@ -175,7 +175,7 @@ final class IntegratedTailnetTests: XCTestCase {
         XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port))
     }
 
-    func testAListenerWhoseAcceptFailsIsClosed() async throws {
+    func testAListenerWhoseAcceptFailsIsClosedAndOpenedAgain() async throws {
         let server = try LoopbackListener()
         let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
         let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port)])
@@ -187,7 +187,12 @@ final class IntegratedTailnetTests: XCTestCase {
         listener.fail()
         let closed = await eventually { listener.isClosed }
         XCTAssertTrue(closed, "a listener whose accept loop ended keeps its descriptor until the tailnet stops")
+        let reopened = await eventually { node.listeners.count == 2 }
+        XCTAssertTrue(reopened, "the service whose accept loop ended is listened on again")
+        XCTAssertEqual(node.listenedPorts, [9003, 9003])
+        XCTAssertFalse(try XCTUnwrap(node.listeners.last).isClosed)
         await tailnet.setEnabled(false)
+        XCTAssertTrue(node.listeners.allSatisfy(\.isClosed))
     }
 
     func testAConnectionForAServiceWhoseListenerIsDownNeverReachesThePort() async throws {

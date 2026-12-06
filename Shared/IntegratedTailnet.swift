@@ -65,6 +65,9 @@ final class IntegratedTailnet: ObservableObject {
     private var supervisor: Task<Void, Never>?
     private var node: (any TailnetNode)?
     private var listeners: [any TailnetListening] = []
+    /// Counts `closeListeners` calls, so an accept loop that ends knows whether its listener is
+    /// still one of `listeners` (a failure) or was closed with them (`stop`, a node state change).
+    private var listenerGeneration = 0
     /// The last node's close or sign-out. A new node waits for it: two nodes never share the state
     /// directory, and an old sign-out never erases a new node's state.
     private var teardown: Task<Void, Never>?
@@ -263,7 +266,7 @@ final class IntegratedTailnet: ObservableObject {
                 throw CancellationError()
             }
             listeners.append(listener)
-            Task.detached { [loopbackPort = service.loopbackPort] in
+            Task.detached { [weak self, generation = listenerGeneration, loopbackPort = service.loopbackPort] in
                 while let connection = try? await listener.accept() {
                     // Refusals (bounds, the app's listener not up) close the connection. A device's
                     // addresses (IPv4, IPv6) share its bound.
@@ -273,11 +276,20 @@ final class IntegratedTailnet: ObservableObject {
                 // An accept that fails ends this listener (libtailscale shuts it down after a
                 // record it could not read whole): free its descriptor now, not at `stop`.
                 listener.close()
+                await self?.acceptLoopEnded(generation: generation)
             }
         }
     }
 
+    /// A listener's accept loop ended while its listeners were still open: that service no longer
+    /// takes connections. Close them all, so `follow`'s next poll opens every service again.
+    private func acceptLoopEnded(generation: Int) {
+        guard generation == listenerGeneration, !listeners.isEmpty else { return }
+        closeListeners()
+    }
+
     private func closeListeners() {
+        listenerGeneration += 1
         listeners.forEach { $0.close() }
         listeners = []
         routing.bridge?.closeAll()
