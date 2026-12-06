@@ -26,13 +26,13 @@ not measured), **Blocked** (needs the owner or hardware).
 | Routine PR ≈ 5–10 min | **Partial** | a routine PR into dev runs host checks only: `mac` 12.5 min (mac-tests 7.7, apple-builds 12.2 is the floor). Not met |
 | Comprehensive ≈ 15–25 min | **Not met** | run 10: 41.7 min (boot + the 15-min settle D-009 + an 18.9-min shard). Now only on promotion, CI changes and unsure runs |
 | Focused local check ≈ 1–3 min | Implemented | `-only-testing:` a class runs in about 1 min incremental (e.g. TailnetRelayTests 10 tests + build ≈ 70 s) |
-| Android 2.0: what today's Mac sends, replayed in the released v2.0.0 core | Implemented (#368), verified locally and in CI | 4 Kotlin tests pass against v2.0.0; 3 mutations caught; #368's `android` job passed (replay log: see §2) |
+| Android 2.0: what today's Mac sends, replayed in the released v2.0.0 core | Implemented (#368), verified locally; CI pending on 208c1275 | first-connection recording, per-step replay; 4 Kotlin tests pass against v2.0.0; 6 fixture mutations caught (3 before R-007, 3 after) |
 | Streaming host benchmark + optimization | Implemented (perf/23-streaming-bench), verified | Annex-B split 6.8–8.3× faster (PERFORMANCE.md lead 3), equivalence on 3,000 random frames, mutation caught |
 | Embedded Tailscale: pinned dependency build | Implemented, verified | three slices link; BUILD-INFO pins; measured size/memory/startup (TAILSCALE.md) |
-| Embedded Tailscale: native boundary, adapter, lifecycle, secure state, interactive login, transport interop, reconnect, logout | Implemented (feature/23-embedded-tailscale), verified against a local test control server | `scripts/tailscale/interop.sh`: all checks pass (ADR-002) |
+| Embedded Tailscale: native boundary, adapter, lifecycle, secure state, interactive login, transport interop, reconnect, logout | Implemented (feature/23-embedded-tailscale), verified against a local test control server | `scripts/tailscale/interop.sh`: all checks pass after the R-007 fixes; two libtailscale bugs (R-007 A2, A7) block shipping (ADR-002) |
 | Embedded Tailscale: discovery, coexistence with the manual route, app wiring, observed-source wiring | **Not started** | ADR-002 §7 lists what linking needs |
 | Embedded Tailscale on a real tailnet / devices | **Blocked** | needs the owner's account and devices (not authorized) |
-| Codex reviews at risk boundaries | Done twice | R-006 (session 2 round 1), R-007 (round 2) in REVIEWS.md |
+| Codex reviews at risk boundaries | Done twice | R-006 (round 1, 6 findings: 4 fixed, 1 accepted, 1 rejected); R-007 (round 2, 15 findings: 12 fixed, 1 partly, 2 upstream libtailscale bugs open and blocking shipment) |
 
 ## 2. CI
 
@@ -78,11 +78,11 @@ build overlay silences it, and the interop check fails if the URL reaches the ou
 | --- | --- | --- | --- |
 | `ci/23-validation-redesign` | 23e34f9a | #363 | CI redesign + tiers + probe wiring; merges #371 |
 | `test/23-host-behavior` | 43edac96 | #371 | countdown, touch probe (surface + window), calculator index |
-| `ci/23-android-20-fixture-guard` | 06e42b4d | #368 | released 2.0 core vs fixtures and today's sender messages |
+| `ci/23-android-20-fixture-guard` | 208c1275 | #368 | released 2.0 core vs fixtures and today's sender messages |
 | `test/23-fast-reconnect-tests` | 5ddcaa0f | #364 | (session 1) fast reconnect tests |
 | `fix/23-capture-recovery-test` | 81e28cef | #365 | (session 1) capture ownership sequence test |
-| `perf/23-streaming-bench` | 39eb325f | none yet | Annex-B split + benchmark |
-| `feature/23-embedded-tailscale` | b159b540 | none | build, boundary, bridge, adapter, interop (not linked into apps) |
+| `perf/23-streaming-bench` | 39eb325f (pushed) | none yet | Annex-B split + benchmark |
+| `feature/23-embedded-tailscale` | a30417af | none | build, boundary, bridge, adapter, interop (not linked into apps) |
 | `mission/2.3` | this | none | records |
 
 Suggested merge order (owner): #371 → #363 (contains #371) → #364 → #365 → #368 → perf. #368 touches

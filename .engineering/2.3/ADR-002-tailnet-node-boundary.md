@@ -10,7 +10,7 @@ decisions 1 to 3).
 | --- | --- | --- | --- |
 | Pinned build | `scripts/tailscale/build-libtailscale.sh` (+ `overlay/meow_quiet_logs.go`) | no | runs; three slices link; BUILD-INFO pins |
 | `TailnetNode` protocol, `TailnetNodeState`, `TailnetConnection`, `TailnetStateDirectory` | `Shared/TailnetNode.swift` | compiled (all of Shared is), never called | host tests |
-| `TailnetLoopbackBridge`, `TailnetFDRelay` | `Shared/TailnetRelay.swift` | compiled, never called | 10 host tests (`TailnetRelayTests`), 2 mutations caught |
+| `TailnetLoopbackBridge`, `TailnetFDRelay` | `Shared/TailnetRelay.swift` | compiled, never called | 11 host tests (`TailnetRelayTests`), 2 mutations caught |
 | `LibTailscaleNode` (the adapter) | `TailnetEmbedded/LibTailscaleNode.swift` | **no** (no target) | `scripts/tailscale/interop.sh`: two real nodes, local test control |
 | Local test control plane | `scripts/tailscale/interop/control` (Tailscale's `testcontrol` + local DERP/STUN) | no | the interop run |
 
@@ -59,6 +59,14 @@ nodes' userspace WireGuard on one Mac); the Mac's node closed and reconnected fr
 login in about 0.3 s, same address, and reached the receiver again; logout deleted the state and the next start
 needed a login. RSS with two running nodes: about 40 MB (8.5 before). The whole check takes about 70 s with
 warm caches.
+
+## Review R-007 (fixed in a30417af)
+
+Codex found descriptor-lifetime, lifecycle-race and peer-record-timing bugs in the first version; all in our
+code are fixed and re-verified (relay tests, interop). Two are in libtailscale itself and **block shipping**:
+accepted-connection cleanup keyed by a descriptor number libtailscale already closed (a reused number skips
+cleanup of an earlier connection), and a partial `recvmsg` that can leak a received descriptor. Both need a
+patch to the pinned commit (the build overlay can carry it) or an upstream fix.
 
 ## Not verified
 
