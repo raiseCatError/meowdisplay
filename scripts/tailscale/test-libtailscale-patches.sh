@@ -31,8 +31,8 @@
 # Upstream's end-to-end TestGetRemoteAddr (three tsnet nodes, 200 connections each run) failed
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
 # with 0001 and 0002, 0 of 100 with 0003 too (round-robin, 2026-12-06), and 0 of 100 with each of
-# the three reworks of 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails
-# the step.
+# the four reworks of 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails the
+# step.
 #
 # Then the whole package runs once more under the race detector (TestGetRemoteAddr included); a
 # data race fails the step.

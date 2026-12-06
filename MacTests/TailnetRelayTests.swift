@@ -150,7 +150,7 @@ final class TailnetRelayTests: XCTestCase {
 
         close(peer)   // the tailnet peer goes away
         XCTAssertTrue(seesEOF(app), "the app's side closes too")
-        // Removed before the loopback socket closed: by the time the app sees the end, its port
+        // Removed before either socket is shut down: by the time the app sees the end, its port
         // (which a new connection could reuse) names nobody.
         XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port))
         XCTAssertTrue(eventually { bridge.relayCount == 0 })

@@ -35,6 +35,7 @@ enum TailnetRelayError: Error, Equatable {
 final class TailnetFDRelay: @unchecked Sendable {
     private let a: Int32
     private let b: Int32
+    private let onEnding: @Sendable () -> Void
     private let beforeClose: @Sendable () -> Void
     private let afterClose: @Sendable () -> Void
     private let lock = NSLock()
@@ -42,14 +43,17 @@ final class TailnetFDRelay: @unchecked Sendable {
     private var finished = 0
     private let unprotected: Bool
 
-    /// When both directions have ended: `beforeClose`, then both descriptors are closed, then
-    /// `afterClose`. Records keyed by the connection (a loopback source port) go in `beforeClose`,
-    /// so they are gone before the number or port can be reused; a slot held for the relay is freed
-    /// in `afterClose`, so the bound always covers open descriptors.
-    init(_ a: Int32, _ b: Int32, beforeClose: @escaping @Sendable () -> Void = {},
+    /// `onEnding` runs once, under the relay's lock, before either descriptor is shut down: neither
+    /// side can see the end before it returns. Records keyed by the connection (a loopback source
+    /// port) go there. When both directions have ended: `beforeClose`, then both descriptors are
+    /// closed, then `afterClose`. A slot held for the relay is freed in `afterClose`, so the bound
+    /// always covers open descriptors. `onEnding` must not call back into the relay.
+    init(_ a: Int32, _ b: Int32, onEnding: @escaping @Sendable () -> Void = {},
+         beforeClose: @escaping @Sendable () -> Void = {},
          afterClose: @escaping @Sendable () -> Void = {}) {
         self.a = a
         self.b = b
+        self.onEnding = onEnding
         self.beforeClose = beforeClose
         self.afterClose = afterClose
         var failed = false
@@ -115,6 +119,7 @@ final class TailnetFDRelay: @unchecked Sendable {
     private func shutDownLocked() {
         guard !shutDown else { return }
         shutDown = true
+        onEnding()
         shutdown(a, SHUT_RDWR)
         shutdown(b, SHUT_RDWR)
     }
@@ -180,12 +185,13 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         let token = UUID()
         let pair = LoopbackPair(source: sourcePort, app: port)
         synced { peers[pair] = (remote, token) }
-        startRelay(connection.fileDescriptor, local) { [weak self] in
-            self?.synced {
-                if self?.peers[pair]?.token == token { self?.peers[pair] = nil }
-                self?.releasePeerSlot(limitKey)
-            }
-        }
+        // The record goes before either side can see the end; the peer's slot is freed when both
+        // directions have ended.
+        startRelay(connection.fileDescriptor, local, onEnding: { [weak self] in
+            self?.synced { if self?.peers[pair]?.token == token { self?.peers[pair] = nil } }
+        }, onClosed: { [weak self] in
+            self?.synced { self?.releasePeerSlot(limitKey) }
+        })
     }
 
     /// Exposes a connection the node dialed as a one-shot listener on 127.0.0.1; returns its port.
@@ -228,7 +234,8 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
     /// The tailnet peer behind a connection the app accepted on `appPort` from 127.0.0.1:`port`, or
     /// nil when the bridge did not make that connection. Never a loopback address: callers must not
     /// dial back a loopback source. Look it up while that connection is open (when it is accepted):
-    /// the record ends with the relay, before its port can be reused.
+    /// the record ends with the relay, before either side sees the end and so before its port can
+    /// be reused.
     func tailnetPeer(forLoopbackSourcePort port: UInt16, appPort: UInt16) -> String? {
         synced { peers[LoopbackPair(source: port, app: appPort)]?.address }
     }
@@ -284,9 +291,10 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
     /// Inbound relays now open from `peer` (its key; tests and diagnostics).
     func inboundCount(from peer: String) -> Int { synced { inboundPerPeer[peer, default: 0] } }
 
-    private func startRelay(_ a: Int32, _ b: Int32, onClosed: @escaping @Sendable () -> Void) {
+    private func startRelay(_ a: Int32, _ b: Int32, onEnding: @escaping @Sendable () -> Void = {},
+                            onClosed: @escaping @Sendable () -> Void) {
         let box = RelayBox()
-        let relay = TailnetFDRelay(a, b, beforeClose: onClosed) { [weak self] in
+        let relay = TailnetFDRelay(a, b, onEnding: onEnding, beforeClose: onClosed) { [weak self] in
             if let id = box.id { self?.synced { _ = self?.relays.removeValue(forKey: id) } }
         }
         let id = ObjectIdentifier(relay)
