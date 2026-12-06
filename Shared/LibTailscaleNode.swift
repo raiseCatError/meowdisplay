@@ -11,6 +11,10 @@
 //   after `accept`, before the descriptor can be closed and its number reused.
 // - R-007 A2/A7 (descriptor ownership in accept and connection cleanup): fixed by the build's
 //   patches/0001-fd-ownership.patch (tailscale/libtailscale#69 and #76).
+// - R-009: on Darwin, an accepted connection could read EOF at once while its peer was open (the
+//   kernel's in-flight descriptor collector flushed it in transit to `accept`): fixed by
+//   patches/0003-accept-in-flight.patch, which keeps libtailscale's own descriptor until `accept`
+//   has received the connection.
 // Logs are dropped (`api.setLogFD(-1)`): tsnet logs the login URL, which must never reach a
 // log. The archive is built without logtail, so nothing is uploaded either.
 

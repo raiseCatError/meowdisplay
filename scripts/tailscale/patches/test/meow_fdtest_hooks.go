@@ -60,7 +60,7 @@ func meowTestAccept(listenerFd int) (rc int, conn int, remote string) {
 }
 
 func meowTestNewListener(goSide int, ln net.Listener) *listener {
-	return &listener{s: &server{}, ln: ln, fd: goSide, m: map[C.int]string{}}
+	return &listener{s: &server{}, ln: ln, fd: goSide, m: map[C.int]string{}, users: 2}
 }
 
 // meowTestSetListener puts l under number in the listener map (nil removes the entry).
@@ -84,3 +84,17 @@ func meowTestListenerAt(number int) *listener {
 }
 
 func meowTestCleanup(l *listener, number int) { l.cleanup(C.int(number)) }
+
+// meowTestSendConn sends connFd with remote as the accept loop does (patch 0003).
+func meowTestSendConn(l *listener, connFd int, remote string) error {
+	var rec [listenAddrLen]byte
+	copy(rec[:], remote)
+	return l.sendConn(connFd, rec[:])
+}
+
+// meowTestInFlight returns how many sent connections the listener still holds.
+func meowTestInFlight(l *listener) int {
+	l.flightMu.Lock()
+	defer l.flightMu.Unlock()
+	return len(l.inFlight)
+}

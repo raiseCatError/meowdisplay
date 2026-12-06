@@ -55,7 +55,7 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 	if goSideA == nil {
 		t.Fatal("connection A not registered")
 	}
-	syscall.Close(fdA) // what the accept loop does after Sendmsg
+	syscall.Close(fdA) // C closes its end; the number is free for the next connection
 
 	appB, tailnetB := net.Pipe()
 	defer appB.Close()

@@ -1,0 +1,168 @@
+diff --git a/tailscale.go b/tailscale.go
+index 83eb247..1ecddb5 100644
+--- a/tailscale.go
++++ b/tailscale.go
+@@ -65,21 +65,115 @@ type listener struct {
+ 	// m maps the fd number C holds for an accepted connection (not our
+ 	// sender-side number; recvmsg installs a new one) to its remote IP.
+ 	m map[C.int]string
+-	// closeOnce closes fd exactly once, whoever tears the listener down first.
+-	closeOnce sync.Once
++	// sendMu orders the accept loop's sends on fd with its teardown. users
++	// counts the goroutines that use fd (the reader and the accept loop);
++	// each calls cleanup once when done with it, and the last one closes
++	// it, so fd's number is never used after it could be reused.
++	sendMu sync.Mutex
++	closed bool
++	users  int
++
++	// inFlight holds our descriptor for each connection sent to C and not
++	// yet received, by socket identity. A descriptor whose only references
++	// are in a message in transit is unreachable to Darwin's in-flight
++	// descriptor collector (unp_gc) while recvmsg moves it into C's table,
++	// which can then flush the socket: C reads EOF from a live connection
++	// (review R-009). Holding our copy until C has its own prevents that.
++	flightMu sync.Mutex
++	inFlight map[sockID]int
++}
++
++// sockID identifies an open socket independently of its descriptor number.
++type sockID struct{ dev, ino uint64 }
++
++func socketID(fd int) (sockID, error) {
++	var st syscall.Stat_t
++	if err := syscall.Fstat(fd, &st); err != nil {
++		return sockID{}, err
++	}
++	return sockID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, nil
++}
++
++// sendConn passes connFd and its remote IP to C as one accept record and
++// takes ownership of connFd: it is closed once TsnetAccept has received
++// C's copy (see inFlight), or at once if nothing was delivered.
++func (l *listener) sendConn(connFd int, rec []byte) error {
++	id, idErr := socketID(connFd)
++	if idErr == nil {
++		l.flightMu.Lock()
++		if l.inFlight == nil {
++			l.inFlight = map[sockID]int{}
++		}
++		l.inFlight[id] = connFd
++		l.flightMu.Unlock()
++	}
++	l.sendMu.Lock()
++	var err error = syscall.EBADF
++	if !l.closed {
++		err = syscall.Sendmsg(l.fd, rec, syscall.UnixRights(connFd), nil, 0)
++	}
++	l.sendMu.Unlock()
++	if err != nil || idErr != nil {
++		// Nothing was delivered, or the descriptor cannot be matched on
++		// receipt: close it now, as upstream does.
++		if idErr == nil {
++			l.flightMu.Lock()
++			if l.inFlight[id] == connFd {
++				delete(l.inFlight, id)
++			}
++			l.flightMu.Unlock()
++		}
++		syscall.Close(connFd)
++	}
++	return err
++}
++
++// received closes our copy of the connection C now holds as fd.
++func (l *listener) received(fd int) {
++	id, err := socketID(fd)
++	if err != nil {
++		return
++	}
++	l.flightMu.Lock()
++	ours, ok := l.inFlight[id]
++	delete(l.inFlight, id)
++	l.flightMu.Unlock()
++	if ok {
++		syscall.Close(ours)
++	}
+ }
+ 
+ // cleanup tears down the listener C knew as fdC. C may already have closed
+ // fdC and a new listener may hold the same number: the map entry goes only if
+ // it is still this listener's, but this listener's own socket is closed either
+-// way, or it would leak.
++// way (by the last of its two users), or it would leak.
+ func (l *listener) cleanup(fdC C.int) {
+ 	listeners.mu.Lock()
+ 	if cur, ok := listeners.m[fdC]; ok && cur == l {
+ 		delete(listeners.m, fdC)
+ 	}
+ 	listeners.mu.Unlock()
+-	l.closeOnce.Do(func() { syscall.Close(l.fd) })
++	l.sendMu.Lock()
++	l.closed = true
++	l.users--
++	last := l.users <= 0
++	if last {
++		syscall.Close(l.fd)
++	} else {
++		// Wake the other goroutine; it closes fd when it is done.
++		syscall.Shutdown(l.fd, syscall.SHUT_RDWR)
++	}
++	l.sendMu.Unlock()
++	if last {
++		// C can no longer accept (the entry is gone): records it never
++		// received are discarded with its end.
++		l.flightMu.Lock()
++		for id, fd := range l.inFlight {
++			syscall.Close(fd)
++			delete(l.inFlight, id)
++		}
++		l.flightMu.Unlock()
++	}
+ 	if l.ln != nil {
+ 		l.ln.Close()
+ 	}
+@@ -271,12 +365,12 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 	if listeners.m == nil {
+ 		listeners.m = map[C.int]*listener{}
+ 	}
+-	listener := &listener{s: s, ln: ln, fd: sp, m: map[C.int]string{}}
++	listener := &listener{s: s, ln: ln, fd: sp, m: map[C.int]string{}, users: 2}
+ 	listeners.m[fdC] = listener
+ 	listeners.mu.Unlock()
+ 
+-	// Called twice (the reader below and the accept loop): the listener
+-	// closes its socket once, and never touches a reused fdC's entry.
++	// Called once by each goroutine below when it is done with sp: the
++	// last call closes sp, and neither touches a reused fdC's entry.
+ 	cleanup := func() { listener.cleanup(fdC) }
+ 	go func() {
+ 		// fdC is never written to, so trying to read from sp blocks
+@@ -315,9 +409,7 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 			var addrRec [listenAddrLen]byte
+ 			copy(addrRec[:], ip)
+ 
+-			rights := syscall.UnixRights(int(connFd))
+-			err = syscall.Sendmsg(sp, addrRec[:], rights, nil, 0)
+-			if err != nil {
++			if err := listener.sendConn(int(connFd), addrRec[:]); err != nil {
+ 				// a failed sendmsg delivered nothing (sp being closed is
+ 				// handled by the read goroutine above)
+ 				if s.s.Logf != nil {
+@@ -325,8 +417,6 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 				}
+ 				netConn.Close()
+ 			}
+-
+-			syscall.Close(int(connFd)) // now owned by recvmsg
+ 		}
+ 	}()
+ 
+@@ -424,6 +514,7 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+ 		return ln.s.recErr(err)
+ 	}
+ 	closeOnExec(fd)
++	ln.received(fd)
+ 
+ 	// the entry must exist before C can learn this fd number
+ 	ln.mu.Lock()

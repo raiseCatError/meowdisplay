@@ -9,16 +9,22 @@ LIBTAILSCALE_REPO=https://github.com/tailscale/libtailscale.git
 LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # name=sha256. 0001: tailscale/libtailscale#69 (cleanup keyed by a reused fd number, R-007 A2)
 # and #76 (descriptor lost or leaked on a split accept record, R-007 A7), both open upstream on
-# 2026-12-06; drop it when the pin includes both.
+# 2026-12-06; drop it when the pin includes both. 0002: listener teardown when C reused its
+# number (R-008). 0003 (R-009): the accept loop keeps each connection's descriptor until C has
+# received it (Darwin's unp_gc flushed connections held only by the message in transit: C read
+# EOF from a live connection), and the listener socket is closed only by its last user, never
+# used after its number could be reused. Not filed upstream yet.
 PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
+  0003-accept-in-flight.patch=d057c769c719e32a4133625d00bf7aadb7d383b197b35b09090cc3c0520730ca
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
 # so a build that recorded a patch it did not apply fails there.
 PATCH_SYMBOLS=(
   0001-fd-ownership.patch=main.recvAcceptRecord
   0002-listener-cleanup.patch='main.(*listener).cleanup'
+  0003-accept-in-flight.patch='main.(*listener).sendConn'
 )
 # The oldest systems the framework runs on: Go 1.27 needs macOS 13; the iOS apps need 16.4.
 MACOS_TARGET=13.0   # the Go 1.27 floor; the sender needs 14.0, the Mac receiver 12.0 (gated at run time)
