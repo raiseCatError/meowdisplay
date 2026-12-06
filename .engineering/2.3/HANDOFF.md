@@ -1,6 +1,24 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-06, end of session 2. **Read SESSION-2-REPORT.md next** (then FINAL-REPORT.md for session 1).
+Last updated: 2026-12-06, end of session 3. **Read SESSION-3-REPORT.md next**, then SESSION-2-REPORT.md and
+FINAL-REPORT.md.
+
+## Session 3 heads
+
+| Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) |
+| --- | --- | --- | --- |
+| `feature/23-embedded-tailscale` | 2f05ab38 | #375 (draft) | `23-tailscale` |
+| `fix/370-launch-runloop-reentry` | 2ce176c1 | #372 (draft) | `23-fix370` |
+| `perf/23-streaming-bench` | 39eb325f | #373 (draft) | `23-perf` |
+| `ci/23-validation-redesign` | 4382419e | #363 | `23-ci` |
+| `ci/23-android-20-fixture-guard` | 9c0cfc4a | #368 | `23-android` |
+| `integration/23-session3` | 27614bec | #374 (DO NOT MERGE) | `23-integration` |
+
+Tailscale scratch: build output `scratch/23-mission/s3/ts-out` (rebuild:
+`scripts/tailscale/build-libtailscale.sh OUT macos ios ios-sim xcframework`; patch tests:
+`scripts/tailscale/test-libtailscale-patches.sh OUT`; interop: `scripts/tailscale/interop.sh OUT WORK`). Local
+host tests without Xcode project generation: `scratch/23-mission/s3/run-full.sh WORKTREE NAME TESTFILES...`.
+Pass `-module-cache-path` on T7 to every local `swiftc` (its default cache is on the internal disk).
 
 ## State
 
@@ -53,9 +71,10 @@ comprehensive target and the 60 % cut are not met (FINAL-REPORT.md section 1).
 1. Owner decisions in SESSION-2-REPORT.md section 5 (they replace FINAL-REPORT.md section 9's D-010 and
    ADR-001 items).
 2. If `dev` moves: merge `origin/dev` into each draft branch (no force-push), rerun CI, record the run.
-3. Android: extend the sender-message recording to window workspace, audio, clipboard and file messages.
-4. Tailscale, if the owner approves shipping it: app wiring (setting, observed-source and per-host limits,
-   remoteEndpoints discovery), xcframework + PrivacyInfo, x86_64 slice, then a manual check on the owner's tailnet.
+3. Android: audio and max FPS are recorded (session 3); workspace, clipboard and files need receiver-initiated
+   requests in the recorder.
+4. Tailscale, if the owner approves shipping it: stage the xcframework in the release jobs, a full Xcode build
+   with it embedded, then a manual check on the owner's tailnet (#375).
 
 ## Rules that bit this session
 

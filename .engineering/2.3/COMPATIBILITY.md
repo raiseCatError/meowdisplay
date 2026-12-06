@@ -15,7 +15,7 @@ Collected 2026-12-05 from the repository. No device was used.
 | Pairing v13, pin fingerprints, audio media frames | `fixtures/receiver-protocol/swift-vectors.json` is produced by `MacTests/CrossPlatformFixtureTests.swift` and replayed by Android core tests (`core/.../Fixtures.kt`). `git diff v2.0.0 origin/dev -- fixtures` is empty (13 files), and the Mac tests pass on dev | Strong: the Swift side must still reproduce the exact vectors Android 2.0 was tested against |
 | Control chunking | `fixtures/receiver-protocol/control-chunks.json`, used by `MacTests/ControlChunksTests` and Android `ControlChunksTest` | Strong (unchanged since v2.0.0) |
 | Remote endpoints, knock frame, tailnet filter, gestures, Stage Peek, viewport, workspace | `fixtures/remote/*`, `fixtures/gestures`, `fixtures/stage-peek`, `fixtures/viewport`, `fixtures/workspace`, unchanged since v2.0.0 | Strong at the vector level |
-| Control-message capabilities (welcome features, optional messages) | docs/COMPATIBILITY.md and PROTOCOL.md: additive messages are sent only when the peer declares them. Session 2 (#368, 06e42b4d): `mac-to-android-2.0.json` records what a real `MacSender` sends Android 2.0's exact hello through a session; `MacToAndroid20Test.kt` parses and replays it in the v2.0.0 core | **Strong for the recorded steps** (hello, admission, ping, input request/grant/revoke, lock/unlock, video off/on) once #368 merges; window workspace, audio, clipboard and file messages are not recorded yet |
+| Control-message capabilities (welcome features, optional messages) | docs/COMPATIBILITY.md and PROTOCOL.md: additive messages are sent only when the peer declares them. Session 2 (#368, 06e42b4d): `mac-to-android-2.0.json` records what a real `MacSender` sends Android 2.0's exact hello through a session; `MacToAndroid20Test.kt` parses and replays it in the v2.0.0 core | **Strong for the recorded steps** (hello, admission, ping, input request/grant/revoke, lock/unlock, video off/on, audio off/on, max FPS) once #368 merges; window workspace, clipboard and files are not sent to 2.0 (see session 3) |
 
 ## Gap and check (AND-02: PR #368, verified in CI by probe #367)
 
@@ -43,3 +43,18 @@ core. That needs a design first and touches the frozen Android code only as test
   fixtures" saw the new fixture, ran the v2.0.0 core with `MacToAndroid20Test` (BUILD SUCCESSFUL in 1m 30s) and
   passed its fail-closed result check.
 - Not verified: a physical Android device; window workspace, audio, clipboard and file messages.
+
+## Session 3: audio, frame rate, the rest (2026-12-06, PR #368 head 9c0cfc4a)
+
+- Added to the recording (a real `MacSender` against Android 2.0's hello): Audio Off and Audio On
+  (`audioRequest`), and Max FPS 60 (`maxFPSRequest`). The v2.0.0 replay now checks the session's stream
+  settings after each step: `AudioState` false then true, `MaxFPSPreference(enabled = true, maxFPS = 60)`.
+  Verified locally: 2 Swift tests, the v2.0.0 replay 4/4; 2 Kotlin mutations caught (audio state left on, wrong
+  frame rate). CI on 9c0cfc4a: `mac` and `android` pass.
+- Streaming negotiation: the recorded welcome offers `tcp` and `quic` and protocol 23; 2.0 answers with its
+  own `tcp`-only hello and protocol 22, and the session that follows is TCP (no QUIC message is recorded).
+- Still not recorded (open): window workspace, clipboard and files. The welcome advertises them (`window`,
+  `clipboard`, `files`, workspace features), but their messages start from requests the receiver sends, and
+  the recorder only drives the sender's own steps. Recording them needs 2.0's request messages fed into the
+  sender. Their payload vectors are the unchanged `fixtures/workspace` and `fixtures/remote` files.
+- Not verified: a physical Android device.

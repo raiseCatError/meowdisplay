@@ -110,3 +110,23 @@ the reviewer's own model check of the Annex-B scan (88,573 short inputs).
 | B3 | Medium | `wakeInfo`'s install ID, IPv4 and subnet had no stand-ins | **Fixed** 208c1275 |
 | B4 | Medium | Deleting the fixture turned the CI step into a skip | **Fixed** 208c1275: the step fails if the recording or the replay test is missing |
 | C | - | Annex-B splitter: no findings | - |
+
+## R-008 (2026-12-06, session 3): Codex, integrated Tailscale in the apps `df99d591..533db129`
+
+Brief and output: T7 `scratch/23-mission/reviews/tailnet-integration-{brief,codex}.md`. Static review at the
+transport/security boundary. No path was found around pinned TLS, pairing confirmation, input authorization
+or the knock's pin resolution when the bridge reaches a MeowDisplay listener. Fixes in 2f05ab38 (draft PR #375). Verified: `TailnetRelayTests` 14 + `IntegratedTailnetTests` 27 pass;
+each fix reverted on its own (7 mutations) fails a test; patch tests 13/13; interop all checks (which also found a
+real bug fixed in 2f05ab38: on macOS dyld names the framework under `Versions/A`, so `isLoaded` missed it).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | The node offered 9001/9003/9004 for its whole run and the bridge connected to whatever held 127.0.0.1:port: with the display role off or Pair over Remote closed, another local service on that port was reachable from the tailnet | **Fixed**: `TailnetServing` records the app's own listeners (ready → serving; failed, cancelled, or Pair over Remote closed → not, only by the listener that holds the port); the bridge refuses (`notListening`) and closes before connecting. Tests: bridge and controller refusal, nothing reaches the port; owner semantics. Mutation (gate off) caught. Residual: the gap between a listener's cancel and its `.cancelled` callback (Pair over Remote is cleared synchronously) |
+| 2 | Medium | The peer record was keyed by source port only and the lookup accepted ::1: a local ::1 (or other-port) connection with the same source port inherited a relay's tailnet peer | **Fixed**: keyed by (source port, app port); the lookup needs the connection's local endpoint and accepts only 127.0.0.1 / ::ffff:127.0.0.1. Tests for ::1 and other app port. A relay that closed before a path update has no record: that connection is already over |
+| 3 | Medium | A route chosen through the node could fall back to the OS path when the node stopped before the dial | **Fixed**: `TailnetRoute.resolve` with a chosen node never falls back; it fails. Test: slot chosen, node stops, resolve fails, no connection. Same-IP in a system VPN and the node: by design (ADR-003 decision 4), the pin decides identity. libtailscale's OS dialer: only reached for hosts Swift routed as peers |
+| 4 | Medium | `remoteEndpoints` put system IPv4 before the node's; Android 2.0 tries the first IPv4 only | **Fixed**: the node's addresses first. Mutation caught |
+| 5 | Medium | A new node could start while the old one closed or signed out (two adapters, one state dir; an old sign-out could erase the new state and publish `.off`); sign-out ignored the logout and erase results | **Fixed**: closes and sign-outs run in one queue the next node waits for; a late "off" doesn't hide a new run; `logout()` erases and then throws `logoutUnconfirmed` when the local API didn't accept it; the UI says so. Tests + mutation caught |
+| 6 | Medium | Per-peer bound counted addresses (dual-stack = 2 buckets); outbound C dials ran before any slot and could pile up | **Fixed**: inbound bound keyed per device (its lowest address from the node's status); at most 8 dials wait on the node. Tests (bridge, controller) + mutations caught. Accepted: tailnet peers share the app's pre-auth slots (8 knock, 1 pairing attempt) as LAN peers do |
+| 7 | Medium, upstream | Listener teardown keyed by the C-side number: if C's number was reused before cleanup, the old listener's Go socket leaked | **Fixed** downstream: `patches/0002-listener-cleanup.patch` (cleanup closes its own socket once, removes only its own entry) + regression test |
+| 8 | Medium | tsnet reads `TS_AUTHKEY`, `TS_AUTH_KEY`, `TS_CONTROL_URL` from the environment; raw library errors reached the UI (status) and logs (pairing dial) | **Fixed**: every `TS_*` variable is removed before `dlopen` (the Go runtime copies the environment at load); `Failure.description` omits libtailscale's message; a failed status shows "not running". Tests |
+| 9 | Low | Release jobs don't stage the xcframework, so releases leave the feature out | **By design** until the owner decides to ship (ADR-001) |
