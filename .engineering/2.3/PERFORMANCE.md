@@ -1,6 +1,6 @@
 # Performance (PERF-01)
 
-Status 2026-12-05. The Performance Lab (#123) protocol measures streaming on real hardware: a sender Mac,
+Status 2026-12-05, updated in session 2 (2026-12-06). The Performance Lab (#123) protocol measures streaming on real hardware: a sender Mac,
 receivers, and a network. The mission may not connect devices, so no streaming number is recorded here.
 The host-side leads below come from code reading and from the CI test timings.
 
@@ -29,6 +29,32 @@ The host-side leads below come from code reading and from the CI test timings.
 
 See CI-RESULTS.md and branch `test/23-fast-reconnect-tests`: three macOS unit tests no longer wait out
 real reconnect, checkpoint and goodbye timers (about 75 to 80 s of the 274 s test phase).
+
+## Lead 3: the receiver scanned every byte of every video frame (session 2, branch perf/23-streaming-bench)
+
+- Cause (dev 83d3b467): `ReceiverFramePipeline.handleAnnexB` looked for 00 00 00 01 one byte at a time over the
+  whole frame, on the receiver's per-frame path (iOS and the Mac Receiver).
+- Fix (`39eb325f`): `Shared/AnnexBSplitter.swift`, which the pipeline now calls, jumps from zero byte to zero
+  byte with `memchr`; positions holding any other byte can never start a start code, so the result is identical.
+- Measured (`scripts/perf/annexb-bench.swift`, `swiftc -O`, this Mac, best of 5; frames are a telemetry prefix,
+  SPS, PPS and a random slice with emulation prevention):
+
+  | Frame | Before | After | Speed-up |
+  | --- | ---: | ---: | ---: |
+  | P-frame, 40 KB | 25.3 µs | 3.1 µs | 8.3× |
+  | keyframe, 1.5 MB | 933 µs | 134 µs | 7.0× |
+  | keyframe, 6 MB | 3.79 ms | 0.56 ms | 6.8× |
+
+  Before: about 1.5 GB/s; after: about 10 to 12 GB/s including the copy of each unit. At 120 fps of 40 KB
+  frames that is about 3 ms of CPU a second before and 0.4 ms after; a 6 MB keyframe no longer stalls the
+  pipeline actor for almost 4 ms. Measured on Apple silicon (M-class); an A-series iPhone is slower in absolute
+  terms, the ratio should hold (memchr is vectorized on both). Not measured on a device.
+- Equivalence: `AnnexBSplitterTests` compares with the old scan (kept in the test) on edge cases and 3,000
+  random zero-heavy frames, including slices with a nonzero start index. Mutation (the memchr length one byte
+  short) was caught (584 failures).
+- Not done: the length-prefix deframers (`drainFrames`, `QUICFrameAssembler.append`) are linear already (one
+  copy per frame, one compaction per batch); no benchmark was written for them, and the end-to-end stages
+  (capture, encode, network, decode, present) still need the #123 hardware protocol.
 
 ## What needs hardware (owner)
 
