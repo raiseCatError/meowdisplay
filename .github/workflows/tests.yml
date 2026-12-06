@@ -38,8 +38,8 @@ jobs:
   # full CI.
   #
   # Each job runs only for the areas that can change its result: Mac sources
-  # and tests → mac; iOS → mac (its tests read iOS sources), the iOS build and
-  # ios-duo; iOS UI tests → ios-duo; Android → android; Shared/ (protocol,
+  # and tests → mac (mac-tests and apple-builds' macOS receiver build); iOS →
+  # mac (its tests read iOS sources), apple-builds' iOS build and ios-duo; iOS UI tests → ios-duo; Android → android; Shared/ (protocol,
   # pairing, encryption) → every app job; fixtures/ → mac and android;
   # project.yml and .xcode-version → every Apple job; release tooling →
   # release-tooling, which (cheap, and it checks these rules) also runs for
@@ -66,6 +66,11 @@ jobs:
       release_tooling: ${{ steps.classify.outputs.release_tooling }}
       press_kit: ${{ steps.classify.outputs.press_kit }}
       ios_ui_tests: ${{ steps.classify.outputs.ios_ui_tests }}
+      # "false" only when the classifier chose the jobs; "true" when it fell back to full CI
+      # (the Duo then runs its complete suite even on dev: duo_shards.is_platform).
+      full: ${{ steps.classify.outputs.full }}
+      # "false" only when no complete Duo failure on dev is outstanding (dev_anchors.py).
+      duo_complete_owed: ${{ steps.classify.outputs.duo_complete_owed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -84,6 +89,7 @@ jobs:
             {
               for job in mac ios_build ios_ui android release_tooling press_kit; do echo "$job=true"; done
               echo "reason=$1"
+              echo "full=true"
             } >> "$GITHUB_OUTPUT"
             echo "Full CI: $1"
           }
@@ -123,7 +129,8 @@ jobs:
               full_ci "the base branch's classifier predates batched dev pushes"
               exit 0
             fi
-            if ! python3 -I "$anchors_script" "$RUNNER_TEMP/anchors.json"; then
+            # dev's copy may predate the owed file: then it is missing, and the complete suite runs.
+            if ! python3 -I "$anchors_script" "$RUNNER_TEMP/anchors.json" "$RUNNER_TEMP/duo-owed"; then
               echo "::warning::the earlier dev runs could not be read: running full CI"
               full_ci "the anchors could not be read"
               exit 0
@@ -132,6 +139,10 @@ jobs:
           fi
           if python3 -I "$classifier" "${args[@]}"; then
             cat "$selection" >> "$GITHUB_OUTPUT"
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            owed=$(cat "$RUNNER_TEMP/duo-owed" 2>/dev/null || true)
+            [[ "$owed" == false ]] || owed=true
+            echo "duo_complete_owed=$owed" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::the base branch's classifier failed: running full CI"
             full_ci "the classifier failed"
@@ -213,6 +224,45 @@ jobs:
         if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
         working-directory: AndroidReceiver
         run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
+      # The released Android receiver (2.0.0, what Google Play serves; docs/COMPATIBILITY.md)
+      # against this change's shared vectors (fixtures/): the Mac must keep talking to the
+      # receivers people already have. Its tag's own tests already cover the same vectors, so
+      # this runs only when fixtures/ differs from the tag. A vector change the released
+      # receiver can't take fails here. Raise RELEASED_ANDROID when a newer receiver ships.
+      # scripts/ci/released-android/ adds tests to the extracted copy only (never to
+      # AndroidReceiver/): MacToAndroid20Test replays what today's Mac sends this receiver
+      # (fixtures/receiver-protocol/mac-to-android-2.0.json). MacTests keeps that file equal to
+      # what a real MacSender sends, so a sender change that reaches Android changes fixtures/
+      # and runs this step.
+      - name: Released Android receiver against these fixtures
+        if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
+        env:
+          RELEASED_ANDROID: v2.0.0
+        run: |
+          set -euo pipefail
+          # Fetched into FETCH_HEAD only: this job never writes a local tag.
+          git fetch --no-tags --depth=1 origin "$RELEASED_ANDROID"
+          released_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          # The sender-message recording is the contract with the released receiver: it must exist,
+          # so deleting it cannot turn this check into a skip.
+          for required in fixtures/receiver-protocol/mac-to-android-2.0.json scripts/ci/released-android/MacToAndroid20Test.kt; do
+            [ -s "$required" ] || { echo "::error::$required is missing: the released-receiver check needs it"; exit 1; }
+          done
+          if git diff --quiet "$released_commit" HEAD -- fixtures; then
+            echo "fixtures/ is identical to $RELEASED_ANDROID: the released receiver's own tests cover it"
+            exit 0
+          fi
+          git diff --stat "$released_commit" HEAD -- fixtures
+          released="$RUNNER_TEMP/released-android"
+          mkdir -p "$released"
+          git archive "$released_commit" AndroidReceiver | tar -x -C "$released"
+          cp -R fixtures "$released/fixtures"
+          cp scripts/ci/released-android/*.kt "$released/AndroidReceiver/core/src/test/kotlin/com/raisecaterror/meowdisplay/core/"
+          cd "$released/AndroidReceiver"
+          ./gradlew --no-daemon :core:test
+          # The added tests must have run, not been skipped or filtered out.
+          results="core/build/test-results/test/TEST-com.raisecaterror.meowdisplay.core.MacToAndroid20Test.xml"
+          grep -Eq 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' "$results"
       # The counts, so a review can see the suites really ran (Gradle prints none by itself).
       - name: Test counts
         if: always() && hashFiles('AndroidReceiver/settings.gradle.kts') != ''
@@ -228,12 +278,54 @@ jobs:
             abort "no test results found" if totals.empty?
             totals.each { |m, (n, f, e, s)| puts "#{m}: #{n} tests, #{f} failures, #{e} errors, #{s} skipped" }'
 
+  # The `mac` check is two macOS jobs that run side by side, mac-tests and apple-builds, and
+  # this cheap job that judges both. The rulesets require a check named `mac`, so its name and
+  # meaning stay: it fails unless the macOS tests, the macOS receiver build and the iOS receiver
+  # build each passed, or the classifier said this change doesn't need it. It always runs, so it
+  # can't pass by being skipped. The four parts used to run one after another in one job
+  # (about 17 min); side by side they take about as long as the tests alone.
   mac:
+    needs: [changes, mac-tests, apple-builds]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The macOS tests and the Apple builds passed or weren't needed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          result() { jq -r --arg j "$1" '.[$j].result // "missing"' <<< "$RESULTS"; }
+          output() { jq -r --arg k "$1" '.changes.outputs[$k] // ""' <<< "$RESULTS"; }
+          # A job may be skipped only where the changes job succeeded and said `false` for it.
+          needed() {
+            [[ "$(result changes)" != success ]] && return 0
+            for key in "$@"; do [[ "$(output "$key")" != false ]] && return 0; done
+            return 1
+          }
+          status=0
+          check() {
+            local job=$1; shift
+            local got; got=$(result "$job")
+            if needed "$@"; then
+              [[ "$got" == success ]] || { echo "::error::$job is $got"; status=1; }
+            else
+              [[ "$got" == success || "$got" == skipped ]] || { echo "::error::$job is $got"; status=1; }
+            fi
+            echo "$job: $got"
+          }
+          check mac-tests mac
+          check apple-builds mac ios_build ios_ui
+          exit "$status"
+
+  # The macOS unit tests (OpenSidecarMacTests). Building the scheme builds the Mac app too, so
+  # this is also the Mac app's compile check.
+  mac-tests:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mac != 'false') }}
     runs-on: xcode-27
     # A hung test must fail the job, not hold a runner for GitHub's six-hour default.
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -292,130 +384,32 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      # The receiver app has a much lower deployment target than the sender
-      # (issue #241); building it is what catches an API that only exists on
-      # newer macOS sneaking into Shared/ or the receiver.
-      - name: Build macOS receiver app
-        run: |
-          xcodebuild build \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -project MeowDisplay.xcodeproj \
-            -scheme OpenSidecarMacReceiver \
-            -destination 'platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-
-      # The iPhone/iPad receiver shares Shared/ with both Mac apps but was
-      # never compiled here, so an iOS-only break (or an API that exists only
-      # on macOS) could reach main unnoticed. A generic-device build needs no
-      # simulator runtime and no signing. Skipped (with the gate below) only
-      # when the classifier says nothing the iOS app compiles changed: Mac,
-      # MacReceiver and MacTests changes.
-      # build-for-testing: the receiver and its UI tests, so a pull request that
-      # breaks the UI tests' build fails here even when no UI test runs on it.
-      - name: Build iOS receiver app
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' }}
-        run: |
-          xcodebuild build-for-testing \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -project MeowDisplay.xcodeproj \
-            -scheme OpenSidecariOS \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-receiver" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-
-      # `GeometryProxy.reservedRegions` (iPhone Duo fold/camera geometry)
-      # exists only in the iOS 27.1+ SDK, so the receiver compiles it in
-      # behind a compile-time gate. Prove which side of that gate this
-      # toolchain took: the built app must reference the symbol exactly when
-      # the SDK declares it — excluded on older SDKs, enabled on 27.1+.
-      - name: Check reserved-region SDK gate
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' }}
-        run: |
-          xcodebuild -version
-          xcrun swiftc --version
-          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          app="$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphoneos/OpenSidecariOS.app"
-          interfaces=("$sdk"/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/*.swiftinterface)
-          # A wrong path must fail here, never pass as "not referenced".
-          test -d "$app"
-          test -f "${interfaces[0]}"
-          if grep -q 'func reservedRegions(' "${interfaces[@]}"; then
-            declared=yes
-          else
-            declared=no
-          fi
-          if find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -exec xcrun nm -u {} + 2>/dev/null \
-              | grep -q 'GeometryProxyV15reservedRegions'; then
-            referenced=yes
-          else
-            referenced=no
-          fi
-          echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version): reservedRegions declared=$declared referenced=$referenced"
-          test "$declared" = "$referenced"
-
-  # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
-  # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
-  # were made for. Not a required check yet: the first runs establish it.
-  #
-  # The simulator boots before the build, so it has settled by the time the tests start. With
-  # the build first (#183), the tests began a few minutes after a fresh boot, while the Duo was
-  # still busy after `bootstatus`: about half of those runs then failed with "Timed out while
-  # evaluating UI query" or a test runner that crashed before starting. The build is slower with
-  # the Duo booted, but it stays a separate step so its time is visible.
-  ios-duo:
+  # The other half of the `mac` check, beside mac-tests: the iPhone/iPad receiver with its UI
+  # tests, built for the iOS Simulator, and the macOS receiver. ios-duo runs these iOS products
+  # (an artifact), so the Duo runner, short of memory with its simulator booted, never compiles:
+  # there the same build took 16 min (median), here about 5.
+  # The iOS receiver shares Shared/ with both Mac apps, so an iOS-only break (or an API that
+  # exists only on macOS) fails here. The iOS compile check is the device build (unsigned, with
+  # the UI tests); when the Duo shards run, a Simulator build for them comes first.
+  apple-builds:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mac != 'false' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: xcode-27
-    # The Duo suite needs 40-65 minutes (build 8-22, tests 27-37) and was cancelled at 60 on the
-    # post-2.2.0 PRs into main and release/*, which failed the promotion gate; the gate still needs it to pass.
-    timeout-minutes: 90
+    timeout-minutes: 30
     outputs:
-      # The classes it ran: promotion-gate requires the complete suite.
-      classes: ${{ steps.select.outputs.classes }}
+      # The attempt whose simulator products it uploaded: promotion-gate requires ios-duo to
+      # have tested exactly these (a failed-jobs re-run can rebuild them without re-running Duo).
+      products_attempt: ${{ steps.package.outputs.attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      # Every class, except on a pull request into dev or a feature branch whose selection
-      # (ui_selection.py) names known classes: never narrower on the dev gate, on a pull
-      # request into or a push to main or release/*, on a manual run, or when the changes
-      # job failed.
-      - name: Choose the UI test classes
-        id: select
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.base_ref }}
-          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
-        run: |
-          set -euo pipefail
-          all_classes="DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests"
-          classes=$all_classes
-          if [[ "$CHANGES" == success && "$EVENT" == pull_request && "$BASE" != main && "$BASE" != release/* \
-                && -n "$SELECTED" ]]; then
-            known=true
-            for c in $SELECTED; do [[ " $all_classes " == *" $c "* ]] || known=false; done
-            if [[ "$known" == true ]]; then classes=$SELECTED; fi
-          fi
-          only=()
-          for c in $classes; do only+=("-only-testing:OpenSidecariOSUITests/$c"); done
-          echo "classes=$classes" >> "$GITHUB_OUTPUT"
-          echo "only=${only[*]}" >> "$GITHUB_OUTPUT"
-          echo "Duo UI test classes: $classes" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Select Xcode (.xcode-version)
         run: scripts/ci/select-xcode.sh
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate
-      # SwiftPM's download cache. SwiftPM checks a cached binary archive against the
-      # manifest's checksum just as it checks a downloaded one.
-      # Keyed on the package declarations and the Xcode version only, so schemes and source lists
-      # changing in project.yml keep the cache.
       - name: Swift package cache key
         id: spm-key
         run: |
@@ -427,56 +421,359 @@ jobs:
           path: ~/Library/Caches/org.swift.swiftpm
           key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
       - name: Resolve Swift packages
-        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecariOS
+        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
 
+      # For ios-duo only: the receiver and its UI tests for the Simulator, first in the job so
+      # the Duo shards can start their tests sooner.
+      - name: Build iOS receiver app for the Simulator
+        id: simulator
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecariOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ios-receiver" \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # One archive (tar keeps the bundles' symlinks and executable bits, which an artifact's zip
+      # doesn't), named for this attempt so a re-run never mixes attempts.
+      - name: Package the simulator products for ios-duo
+        id: package
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          products="$RUNNER_TEMP/ios-receiver/Build/Products"
+          ls "$products"/*.xctestrun
+          tar -C "$products" -czf "$RUNNER_TEMP/ios-sim-products.tgz" .
+          ls -lh "$RUNNER_TEMP/ios-sim-products.tgz"
+      - name: Upload the simulator products
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-sim-products-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-sim-products.tgz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      # build-for-testing for devices: the receiver and its UI tests, so a pull request that breaks
+      # the UI tests' build fails here even when no UI test runs on it, and code behind
+      # `#if !targetEnvironment(simulator)` (MetalVideoRenderer's presented handler) compiles.
+      - name: Build iOS receiver app
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        run: |
+          xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecariOS \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-device" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # The receiver app has a much lower deployment target than the sender
+      # (issue #241); building it is what catches an API that only exists on
+      # newer macOS sneaking into Shared/ or the receiver.
+      - name: Build macOS receiver app
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.mac != 'false' }}
+        run: |
+          xcodebuild build \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecarMacReceiver \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # `GeometryProxy.reservedRegions` (iPhone Duo fold/camera geometry)
+      # exists only in the iOS 27.1+ SDK, so the receiver compiles it in
+      # behind a compile-time gate. Prove which side of that gate this
+      # toolchain took, for the device build and (when ios-duo runs) the
+      # Simulator build: each app must reference the symbol exactly when its
+      # SDK declares it — excluded on older SDKs, enabled on 27.1+.
+      - name: Check reserved-region SDK gate
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false' || needs.changes.outputs.ios_ui != 'false' }}
+        env:
+          SIMULATOR_BUILT: ${{ steps.simulator.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          # Each answer must come from a successful read: a tool or read error fails the gate,
+          # never reads as "not declared" or "not referenced".
+          check() {
+            local platform="$1" app="$2" sdk declared=no referenced=no inspected=0 binary symbols status=0
+            sdk="$(xcrun --sdk "$platform" --show-sdk-path)"
+            local interfaces=("$sdk"/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/*.swiftinterface)
+            # A wrong path must fail here, never pass as "not referenced".
+            test -d "$app"
+            test -f "${interfaces[0]}"
+            grep -q 'func reservedRegions(' "${interfaces[@]}" || status=$?
+            case "$status" in
+              0) declared=yes ;;
+              1) ;;
+              *) echo "::error::could not read the $platform SwiftUICore interface"; return 1 ;;
+            esac
+            while IFS= read -r -d '' binary; do
+              symbols="$(xcrun nm -u "$binary")" || { echo "::error::nm could not read $binary"; return 1; }
+              inspected=$((inspected + 1))
+              if [[ "$symbols" == *GeometryProxyV15reservedRegions* ]]; then
+                referenced=yes
+                echo "$binary references reservedRegions"
+              fi
+            done < <(find "$app" -maxdepth 1 -type f \( -perm -u+x -o -name '*.dylib' \) -print0)
+            if (( inspected == 0 )); then
+              echo "::error::no binary to inspect in $app"
+              return 1
+            fi
+            echo "$platform SDK $(xcrun --sdk "$platform" --show-sdk-version): reservedRegions declared=$declared referenced=$referenced ($inspected binaries)"
+            test "$declared" = "$referenced"
+          }
+          check iphoneos "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/OpenSidecariOS.app"
+          if [[ "$SIMULATOR_BUILT" == true ]]; then
+            check iphonesimulator "$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
+          fi
+
+  # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
+  # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
+  # were made for. Not a required check on dev; promotion-gate requires its complete suite.
+  # A push to dev runs the platform suite instead: one test per seam only the simulator can
+  # check (duo_shards.PLATFORM_SUITE), in the first shard; the host tests in mac-tests cover
+  # the logic on every pull request.
+  #
+  # The complete suite runs in two shards, each on its own runner and simulator (scripts/ci/duo_shards.py):
+  # the second runs the slowest tests, the first everything else, so a new test lands in the
+  # first. ios-duo below passes only when both shards did.
+  #
+  # A shard compiles nothing: it boots the Duo at once and, while the simulator settles, waits
+  # for apple-builds to build the receiver and its UI tests for the simulator, then runs those
+  # products. The boot and the build still overlap, as #183 needs (tests that began minutes
+  # after a fresh boot failed with "Timed out while evaluating UI query"), but the build no
+  # longer competes with the simulator for this runner's 3 cores and 7 GB.
+  duo-tests:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    # Boot 3, wait for the build 1-3, tests about 15 (one runner took 32 for the whole suite).
+    timeout-minutes: 60
+    # actions: read lists this run's jobs, to wait for apple-builds.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # The classes (every class, unless a pull request into dev or a feature branch narrows
+      # them) and this shard's part of them; on a push to dev, the platform suite (shard 1 only).
+      - name: Choose the UI tests
+        id: select
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
+          BASE: ${{ github.base_ref }}
+          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
+        run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"
+      - name: Select Xcode (.xcode-version)
+        if: steps.select.outputs.empty == 'false'
+        run: scripts/ci/select-xcode.sh
       - name: Create an iPhone Duo simulator
+        if: steps.select.outputs.empty == 'false'
         id: duo
         # An assignment, so the step fails when the script does (never an error text as the UDID).
         run: |
           udid=$(scripts/ci/duo-simulator.sh)
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Boot the iPhone Duo simulator
-        run: scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
-      - name: Build the receiver and its UI tests
+        if: steps.select.outputs.empty == 'false'
         run: |
-          xcodebuild build-for-testing \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -project MeowDisplay.xcodeproj \
-            -scheme OpenSidecariOS \
-            -destination "id=${{ steps.duo.outputs.udid }}" \
-            -derivedDataPath "$RUNNER_TEMP/ios-duo" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=""
+          scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
+          echo "DUO_BOOTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      # Until apple-builds has uploaded the products, not until it has finished: its macOS
+      # receiver build comes after the upload. Fails, never waits forever, when the upload
+      # failed or was skipped, apple-builds ended without it, or nothing happened in time
+      # (scripts/ci/wait_for_job.py).
+      - name: Wait for the receiver build (apple-builds)
+        if: steps.select.outputs.empty == 'false'
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/wait_for_job.py apple-builds "Upload the simulator products" "$GITHUB_OUTPUT"
+      - name: Download the simulator products
+        if: steps.select.outputs.empty == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-sim-products-${{ steps.build.outputs.attempt }}
+          path: ${{ runner.temp }}/ios-sim-artifact
+      - name: Unpack the simulator products
+        if: steps.select.outputs.empty == 'false'
+        id: products
+        run: |
+          set -euo pipefail
+          products="$RUNNER_TEMP/ios-sim/Products"
+          mkdir -p "$products"
+          tar -C "$products" -xzf "$RUNNER_TEMP/ios-sim-artifact/ios-sim-products.tgz"
+          runs=("$products"/*.xctestrun)
+          [[ ${#runs[@]} -eq 1 && -f "${runs[0]}" ]] || { echo "::error::expected one .xctestrun, found ${#runs[@]}"; exit 1; }
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+          # How settled the runner is when the tests start (the #183 failure mode).
+          uptime
+          sysctl vm.swapusage
+          # What keeps the load up (runs 3 to 5: load average 600 to 780 here, still rising).
+          ps -Ao pcpu,pmem,state,comm -r | head -15 || true
+          echo "processes: $(ps -A | wc -l), in uninterruptible wait: $(ps -Ao state | grep -c '^U' || true)"
+      # Runs 3 to 6 started the tests 6 to 8 min after the boot, at load 600 to 780 and rising, and
+      # 6 of 8 shards lost a test to accessibility queries that timed out with the app idle. Dev's
+      # serial job starts them 10 to 18 min after the boot (it builds first) and had none on the
+      # same runners (control run 47529482028, 35 tests). Wait until the boot is SETTLE_SECONDS
+      # old; the load samples show when the simulator actually settles, to tune this from.
+      - name: Let the simulator settle after its boot
+        if: steps.select.outputs.empty == 'false'
+        env:
+          SETTLE_SECONDS: 900
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          # A missing, malformed or future boot time fails here instead of skipping the wait or
+          # sleeping out the job; the loop is also bounded by its own clock.
+          if [[ ! "${DUO_BOOTED_AT:-}" =~ ^[0-9]+$ ]] || (( DUO_BOOTED_AT > now || now - DUO_BOOTED_AT > 3600 )); then
+            echo "::error::bad boot time '${DUO_BOOTED_AT:-}' (now $now)"
+            exit 1
+          fi
+          started=$now
+          while :; do
+            now=$(date +%s)
+            age=$(( now - DUO_BOOTED_AT ))
+            echo "booted ${age}s ago, load $(sysctl -n vm.loadavg)"
+            if (( age >= SETTLE_SECONDS || now - started >= SETTLE_SECONDS )); then break; fi
+            sleep 30
+          done
       # No paired Mac is ever reachable here, so the live-Mac tests in DemoModeSmokeTests skip
       # at once (MEOW_NO_LIVE_MAC) instead of first waiting out their connection timeouts.
-      - name: UI tests on iPhone Duo
+      # The name carries the apple-builds attempt whose products this runs: ios-duo reads it.
+      - name: UI tests on iPhone Duo (products of attempt ${{ steps.build.outputs.attempt }})
+        if: steps.select.outputs.empty == 'false'
         env:
           TEST_RUNNER_MEOW_NO_LIVE_MAC: "1"
-          CLASSES: ${{ steps.select.outputs.classes }}
-          ONLY: ${{ steps.select.outputs.only }}
+          ARGS: ${{ steps.select.outputs.args }}
+          EXPECT_CLASSES: ${{ steps.select.outputs.expect_classes }}
+          EXPECT_TESTS: ${{ steps.select.outputs.expect_tests }}
+          MAY_SKIP: ${{ steps.select.outputs.may_skip }}
+          XCTESTRUN: ${{ steps.products.outputs.xctestrun }}
         run: |
-          set -uo pipefail
+          # The step works out its own status: no -e, so a failed run still reaches the checks below.
+          set +e -uo pipefail
           log="$RUNNER_TEMP/ui-tests.log"
-          # shellcheck disable=SC2086 # ONLY is one -only-testing argument per class
+          # shellcheck disable=SC2086 # ARGS is one -only-testing/-skip-testing argument per word
           xcodebuild test-without-building \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -project MeowDisplay.xcodeproj \
-            -scheme OpenSidecariOS \
+            -xctestrun "$XCTESTRUN" \
             -destination "id=${{ steps.duo.outputs.udid }}" \
-            -derivedDataPath "$RUNNER_TEMP/ios-duo" \
-            $ONLY \
+            $ARGS \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 300 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
-          # A class that ran nothing (renamed, removed, filtered out) fails, never passes.
-          for class in $CLASSES; do
+          # A class or listed test that ran nothing (renamed, removed, filtered out) fails, never
+          # passes.
+          for class in $EXPECT_CLASSES; do
             if ! grep -q "Test Suite '$class' started" "$log" \
                 || ! grep -Eq "Test Case '-\[OpenSidecariOSUITests\.$class test[^]]*\]' passed" "$log"; then
               echo "::error::$class ran no passing test"
               status=1
             fi
           done
+          # Each listed test passed. A skip counts only for the few duo_shards.py ALLOWED_SKIPS
+          # names (MAY_SKIP), each for a stated reason; any other skip is no evidence and fails.
+          for test in $EXPECT_TESTS; do
+            case_line="Test Case '-\[OpenSidecariOSUITests\.${test%%/*} ${test#*/}\]'"
+            if grep -Eq "$case_line passed" "$log"; then
+              continue
+            elif grep -Eq "$case_line skipped" "$log"; then
+              if [[ " $MAY_SKIP " == *" $test "* ]]; then
+                echo "::notice::$test skipped (allowed: see ALLOWED_SKIPS in scripts/ci/duo_shards.py)"
+              else
+                echo "::error::$test skipped; only ALLOWED_SKIPS may (a skip is not a pass)"
+                status=1
+              fi
+            else
+              echo "::error::$test did not run"
+              status=1
+            fi
+          done
+          uptime
+          # wakeUntilSettingsReachable touches again only when the app never received a touch
+          # (an infrastructure failure, D-011); a received touch that left Settings asleep fails
+          # the test. Keep the repeats visible.
+          retries=$(grep -c "AdaptiveLayout: Settings not reachable, touch" "$log" || true)
+          if (( retries > 0 )); then
+            echo "::warning::the simulator dropped $retries wake touch(es) before they reached the app; see 'Settings not reachable' in the log"
+          fi
           exit "$status"
+
+  # The Duo verdict (the `ios-duo` name the promotion gate, release publication and the dev
+  # anchors read): both shards passed, each on the products of apple-builds' latest attempt.
+  # It runs and is skipped exactly when the shards are, so a skipped Duo never reads as a pass.
+  # It needs apple-builds too, so a re-run that rebuilds the products also re-runs this check.
+  ios-duo:
+    needs: [changes, apple-builds, duo-tests]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: read lists this run's jobs.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      # The classes the shards ran: promotion-gate requires the complete suite.
+      classes: ${{ steps.select.outputs.classes }}
+      # The apple-builds attempt whose products they tested (see apple-builds' products_attempt).
+      products_attempt: ${{ steps.verify.outputs.products_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Both shards passed
+        env:
+          RESULT: ${{ needs.duo-tests.result }}
+        run: |
+          [[ "$RESULT" == success ]] || { echo "::error::duo-tests is $RESULT"; exit 1; }
+      - name: Choose the UI tests
+        id: select
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
+          BASE: ${{ github.base_ref }}
+          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
+        run: python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"
+      # dev_anchors.py reads the suite from this name: keep "(complete suite)"/"(platform suite)".
+      - name: Every shard tested this run's products (${{ steps.select.outputs.classes == 'platform-suite' && 'platform suite' || 'complete suite' }})
+        id: verify
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
+          BASE: ${{ github.base_ref }}
+          SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/duo_shards.py verify "$GITHUB_OUTPUT"
 
   # The integration gate's verdict, where people see it: a push to dev whose jobs failed
   # opens (or adds to) one issue, and the first push on which they all pass again closes it.
@@ -484,7 +781,7 @@ jobs:
   # every later push to dev runs it again until it passes. Runs that were cancelled for a
   # newer push say nothing either way.
   integration-report:
-    needs: [changes, release-tooling, press-kit, android, mac, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -530,7 +827,7 @@ jobs:
   # name on that commit: a "not a promotion" pass there must never answer for main.
   promotion-gate:
     name: ${{ ((github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/'))) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && 'promotion-gate' || 'promotion-gate (not a promotion)' }}
-    needs: [changes, release-tooling, press-kit, android, mac, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

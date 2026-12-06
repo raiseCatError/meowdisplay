@@ -28,8 +28,12 @@ final class ReceiverControlStore: ObservableObject {
             isPad: isPad, layout: effectivePadLayout)
     }
     @Published private(set) var workspaceMenuOpen = false
+    /// The countdown's rules (host-tested in ControlAutoHideCountdownTests); this store only
+    /// supplies the clock, the holds and the timer.
+    private var autoHideCountdown = ControlAutoHideCountdown()
     private var autoHideTask: Task<Void, Never>?
-    private static let autoHideDelay: Duration = .seconds(9)
+    private let autoHideClock = ContinuousClock()
+    private lazy var autoHideOrigin = autoHideClock.now
     private let repository: ReceiverControlPreferencesRepository
     var onInputResetRequested: (() -> Void)?
     /// iPads can switch to the roomy presentation as their window grows.
@@ -69,6 +73,9 @@ final class ReceiverControlStore: ObservableObject {
     /// A touch began on the remote surface: the keypad closes. Purely a
     /// notification; the touch itself still goes to the Mac.
     func noteSurfaceTouch() {
+        #if DEBUG
+        if UITestTouchProbe.isEnabled { UITestTouchProbe.shared.noteTouch() }
+        #endif
         guard arrowKeypadOpen else { return }
         arrowKeypadOpen = false
     }
@@ -179,19 +186,36 @@ final class ReceiverControlStore: ObservableObject {
     /// the interaction is fully over.
     func beginAutoHideActivity() {
         autoHideTask?.cancel()
-        if autoHideIdle { autoHideIdle = false }
+        autoHideTask = nil
+        autoHideCountdown.activityBegan()
+        publishAutoHideIdle()
     }
 
     /// The tray and focused app menus share the idle timer. The tray's
     /// visibility rules remain independent of the app menu bar.
     func scheduleAutoHide(interactionIdle: Bool = true) {
         autoHideTask?.cancel()
-        guard canCountDownToAutoHide, interactionIdle else { return }
+        autoHideTask = nil
+        autoHideCountdown.activityEnded(at: autoHideNow(), mayCountDown: canCountDownToAutoHide && interactionIdle)
+        guard let deadline = autoHideCountdown.deadline else { return }
+        let wake = autoHideOrigin.advanced(by: .seconds(deadline))
         autoHideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.autoHideDelay)
-            guard let self, !Task.isCancelled, self.canCountDownToAutoHide else { return }
-            self.autoHideIdle = true
+            try? await Task.sleep(until: wake, clock: .continuous)
+            guard let self, !Task.isCancelled else { return }
+            // The sleep ended at or after the deadline; don't let rounding put it before.
+            self.autoHideCountdown.advance(to: max(self.autoHideNow(), deadline),
+                                           mayCountDown: self.canCountDownToAutoHide)
+            self.publishAutoHideIdle()
         }
+    }
+
+    private func autoHideNow() -> TimeInterval {
+        let elapsed = autoHideOrigin.duration(to: autoHideClock.now).components
+        return TimeInterval(elapsed.seconds) + TimeInterval(elapsed.attoseconds) / 1e18
+    }
+
+    private func publishAutoHideIdle() {
+        if autoHideIdle != autoHideCountdown.idle { autoHideIdle = autoHideCountdown.idle }
     }
 
     private var canCountDownToAutoHide: Bool {
@@ -202,7 +226,7 @@ final class ReceiverControlStore: ObservableObject {
     #if DEBUG
     /// The inputs of Auto-hide, for the UI-test fixture's readout.
     var autoHideDebugState: String {
-        "idle=\(autoHideIdle) hidden=\(autoHidden) countdown=\(autoHideTask != nil) "
+        "idle=\(autoHideIdle) hidden=\(autoHidden) countdown=\(autoHideCountdown.deadline != nil) "
             + "enabled=\(preferences.autoHideEnabled) trayCanBeShown=\(preferences.trayCanBeShown) "
             + "trayCollapsed=\(preferences.trayCollapsed) moveView=\(moveViewActive) "
             + "sessionActions=\(sessionActionsOpen) menuOpen=\(workspaceMenuOpen) arrows=\(arrowKeypadOpen) "

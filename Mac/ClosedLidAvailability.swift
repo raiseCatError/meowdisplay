@@ -362,19 +362,38 @@ enum PmsetSettingsParser {
     }
 }
 
-/// Runs `/usr/bin/pmset -g` (read-only, no privileges) with fixed arguments.
-struct PmsetSleepDisabledReader: SleepDisabledReading {
-    func readSleepDisabled() -> Bool? {
+/// Runs a fixed executable to completion and returns its exit status and standard output,
+/// without running the calling thread's run loop while it waits.
+///
+/// `Process.waitUntilExit()` spins the caller's run loop until the child exits. The pmset
+/// read runs on the main thread from `SenderController.init` (inside SwiftUI's scene
+/// construction at launch) and from `.onAppear`; spinning there let Sparkle show a window
+/// in the middle of that update, and AttributeGraph aborted the app on every launch
+/// (#370). WakeInspector hit the same class of bug and moved its processes to a queue.
+enum RunLoopFreeSubprocess {
+    static func run(_ executable: String, arguments: [String]) -> (status: Int32, output: Data)? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        process.arguments = ["-g"]
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        // Foundation calls the handler on a queue of its own, never through this run loop.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
+        exited.wait()
+        return (process.terminationStatus, data)
+    }
+}
+
+/// Runs `/usr/bin/pmset -g` (read-only, no privileges) with fixed arguments.
+struct PmsetSleepDisabledReader: SleepDisabledReading {
+    func readSleepDisabled() -> Bool? {
+        guard let result = RunLoopFreeSubprocess.run("/usr/bin/pmset", arguments: ["-g"]),
+              result.status == 0,
+              let text = String(data: result.output, encoding: .utf8) else { return nil }
         return PmsetSettingsParser.sleepDisabled(fromPmsetOutput: text)
     }
 }
