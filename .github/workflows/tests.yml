@@ -69,6 +69,8 @@ jobs:
       # "false" only when the classifier chose the jobs; "true" when it fell back to full CI
       # (the Duo then runs its complete suite even on dev: duo_shards.is_platform).
       full: ${{ steps.classify.outputs.full }}
+      # "false" only when no complete Duo failure on dev is outstanding (dev_anchors.py).
+      duo_complete_owed: ${{ steps.classify.outputs.duo_complete_owed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -127,7 +129,8 @@ jobs:
               full_ci "the base branch's classifier predates batched dev pushes"
               exit 0
             fi
-            if ! python3 -I "$anchors_script" "$RUNNER_TEMP/anchors.json"; then
+            # dev's copy may predate the owed file: then it is missing, and the complete suite runs.
+            if ! python3 -I "$anchors_script" "$RUNNER_TEMP/anchors.json" "$RUNNER_TEMP/duo-owed"; then
               echo "::warning::the earlier dev runs could not be read: running full CI"
               full_ci "the anchors could not be read"
               exit 0
@@ -137,6 +140,9 @@ jobs:
           if python3 -I "$classifier" "${args[@]}"; then
             cat "$selection" >> "$GITHUB_OUTPUT"
             echo "full=false" >> "$GITHUB_OUTPUT"
+            owed=$(cat "$RUNNER_TEMP/duo-owed" 2>/dev/null || true)
+            [[ "$owed" == false ]] || owed=true
+            echo "duo_complete_owed=$owed" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::the base branch's classifier failed: running full CI"
             full_ci "the classifier failed"
@@ -578,6 +584,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan "${{ matrix.shard }}" "$GITHUB_OUTPUT"
@@ -665,6 +672,7 @@ jobs:
           ARGS: ${{ steps.select.outputs.args }}
           EXPECT_CLASSES: ${{ steps.select.outputs.expect_classes }}
           EXPECT_TESTS: ${{ steps.select.outputs.expect_tests }}
+          MAY_SKIP: ${{ steps.select.outputs.may_skip }}
           XCTESTRUN: ${{ steps.products.outputs.xctestrun }}
         run: |
           # The step works out its own status: no -e, so a failed run still reaches the checks below.
@@ -687,8 +695,20 @@ jobs:
               status=1
             fi
           done
+          # Each listed test passed. A skip counts only for the few duo_shards.py ALLOWED_SKIPS
+          # names (MAY_SKIP), each for a stated reason; any other skip is no evidence and fails.
           for test in $EXPECT_TESTS; do
-            if ! grep -Eq "Test Case '-\[OpenSidecariOSUITests\.${test%%/*} ${test#*/}\]' (passed|skipped)" "$log"; then
+            case_line="Test Case '-\[OpenSidecariOSUITests\.${test%%/*} ${test#*/}\]'"
+            if grep -Eq "$case_line passed" "$log"; then
+              continue
+            elif grep -Eq "$case_line skipped" "$log"; then
+              if [[ " $MAY_SKIP " == *" $test "* ]]; then
+                echo "::notice::$test skipped (allowed: see ALLOWED_SKIPS in scripts/ci/duo_shards.py)"
+              else
+                echo "::error::$test skipped; only ALLOWED_SKIPS may (a skip is not a pass)"
+                status=1
+              fi
+            else
               echo "::error::$test did not run"
               status=1
             fi
@@ -737,16 +757,19 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
         run: python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"
-      - name: Every shard tested this run's products
+      # dev_anchors.py reads the suite from this name: keep "(complete suite)"/"(platform suite)".
+      - name: Every shard tested this run's products (${{ steps.select.outputs.classes == 'platform-suite' && 'platform suite' || 'complete suite' }})
         id: verify
         env:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           FULL: ${{ needs.changes.outputs.full }}
+          DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}
           BASE: ${{ github.base_ref }}
           SELECTED: ${{ needs.changes.outputs.ios_ui_tests }}
           GH_TOKEN: ${{ github.token }}

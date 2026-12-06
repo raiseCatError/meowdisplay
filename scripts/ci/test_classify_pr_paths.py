@@ -249,8 +249,9 @@ class Workflows(Base):
         self.assertEqual([a for a, b in outputs if a == b], [a for a, _ in outputs])
         # Every job key, the UI test classes (not a job: the ios-duo job reads it, and runs every
         # class when it is empty, unknown or the changes job failed) and `full` (whether the
-        # classifier fell back to full CI: the Duo's platform suite needs an explicit "false").
-        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests", "full"})
+        # classifier fell back to full CI: the Duo's platform suite needs an explicit "false"), and
+        # `duo_complete_owed` (written by the workflow beside `full`; also an explicit "false").
+        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests", "full", "duo_complete_owed"})
         full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"; done\n"
                             r"\s+echo \"reason=\$1\"\n\s+echo \"full=true\"", text)
         self.assertEqual(full_ci.group(1).split(), list(JOBS))

@@ -173,6 +173,57 @@ def mac_jobs(builds_steps=None, tests="success", builds="success"):
     return [job("mac-tests", tests), job("apple-builds", builds, steps=steps)]
 
 
+def duo(conclusion="success", suite="complete", status="completed"):
+    """ios-duo with its verify step named for the suite it ran (None: no such step)."""
+    steps = [] if suite is None else [{"name": f"{dev_anchors.DUO_VERIFY_STEP} ({suite} suite)",
+                                       "conclusion": conclusion}]
+    return job("ios-duo", conclusion, status, steps)
+
+
+class CompleteOwed(unittest.TestCase):
+    """dev_anchors.complete_owed: a platform pass never clears a complete-suite failure."""
+
+    def owed(self, *duo_jobs, current=999):
+        runs = [run(i, f"{i:040x}") for i in range(len(duo_jobs), 0, -1)]  # newest first
+        jobs = {i: [j] for i, j in zip(range(len(duo_jobs), 0, -1), duo_jobs)}
+        return dev_anchors.complete_owed(runs, lambda r: jobs.get(r["id"], []), REPO, current)
+
+    def test_a_platform_pass_after_a_complete_failure_still_owes_the_complete_suite(self):
+        self.assertTrue(self.owed(duo("success", "platform"), duo("failure", "complete")))
+        self.assertTrue(self.owed(duo("success", "platform"), duo("success", "platform"),
+                                  duo("failure", "complete")))
+
+    def test_a_complete_pass_clears_it(self):
+        self.assertFalse(self.owed(duo("success", "complete"), duo("failure", "complete")))
+        self.assertFalse(self.owed(duo("success", "platform"), duo("success", "complete"),
+                                   duo("failure", "complete")))
+
+    def test_a_failure_whose_suite_is_unknown_counts_as_complete(self):
+        self.assertTrue(self.owed(duo("failure", None)))
+        self.assertTrue(self.owed(duo("success", "platform"), duo("failure", None)))
+
+    def test_platform_failures_and_non_results_say_nothing_about_the_complete_suite(self):
+        self.assertFalse(self.owed(duo("failure", "platform")))
+        self.assertFalse(self.owed(duo("cancelled", "complete"), duo("skipped", None)))
+        self.assertFalse(self.owed(duo(None, "complete", status="in_progress")))
+        # ...so an older complete failure behind them is still owed.
+        self.assertTrue(self.owed(duo("cancelled", "complete"), duo("failure", "platform"),
+                                  duo("failure", "complete")))
+
+    def test_a_suite_named_differently_is_not_taken_for_complete(self):
+        lookalike = job("ios-duo", "success", steps=[{"name": f"{dev_anchors.DUO_VERIFY_STEP}",
+                                                       "conclusion": "success"}])
+        self.assertTrue(self.owed(lookalike, duo("failure", "complete")))
+
+    def test_only_dev_pushes_of_this_repository_count(self):
+        failed = {1: [duo("failure", "complete")]}
+        for overrides in ({"head_branch": "main"}, {"event": "pull_request"}, {"path": "other.yml"}):
+            with self.subTest(overrides=overrides):
+                runs = [run(1, "a" * 40, **overrides)]
+                self.assertFalse(dev_anchors.complete_owed(runs, lambda r: failed[r["id"]], REPO, 999))
+        self.assertFalse(dev_anchors.complete_owed([run(1, "a" * 40)], lambda r: failed[r["id"]], REPO, 1))
+
+
 class Anchors(unittest.TestCase):
     """dev_anchors.anchors_from: which earlier jobs count as passes."""
 
@@ -250,6 +301,16 @@ class Workflow(unittest.TestCase):
         # Every job the classifier can skip is one dev_anchors can anchor.
         keys = {key for keys in dev_anchors.JOB_KEYS.values() for key in keys} | {"mac", "ios_build"}
         self.assertEqual(keys, set(JOBS))
+
+    def test_the_duo_suite_is_in_the_verify_step_name_and_owed_reaches_every_plan(self):
+        duo_job = self.text[self.text.index("\n  ios-duo:\n"):self.text.index("\n  integration-report:\n")]
+        self.assertIn(f"- name: {dev_anchors.DUO_VERIFY_STEP} (${{{{ steps.select.outputs.classes == "
+                      "'platform-suite' && 'platform suite' || 'complete suite' }})\n", duo_job)
+        # Every plan (both shards, ios-duo's choice and its verify) sees the same owed value.
+        self.assertEqual(self.text.count("DUO_COMPLETE_OWED: ${{ needs.changes.outputs.duo_complete_owed }}"),
+                         self.text.count("python3 -I scripts/ci/duo_shards.py "))
+        self.assertIn('[[ "$owed" == false ]] || owed=true', self.text)
+        self.assertIn('"$RUNNER_TEMP/anchors.json" "$RUNNER_TEMP/duo-owed"', self.text)
 
     def test_dev_pushes_use_dev_copies_and_fall_back_to_full_ci(self):
         self.assertIn("git show 'HEAD^1:scripts/ci/dev_anchors.py'", self.text)

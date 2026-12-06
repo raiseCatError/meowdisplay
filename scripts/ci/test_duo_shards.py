@@ -136,9 +136,35 @@ class Plan(unittest.TestCase):
             self.assertEqual(sum(1 for line in lines if line.startswith("classes=")), 2)
 
 
+class Skips(unittest.TestCase):
+    def test_only_the_named_tests_may_skip_each_with_a_reason_and_no_platform_test(self):
+        methods = duo_shards.test_methods(duo_shards.read_sources())
+        for test, why in duo_shards.ALLOWED_SKIPS.items():
+            with self.subTest(test=test):
+                self.assertIn(test, methods, "a stale entry would hide a renamed test's skip")
+                self.assertTrue(why.strip())
+                self.assertNotIn(test, duo_shards.PLATFORM_SUITE)
+
+    def test_plans_carry_the_allowed_skips_of_their_own_tests_only(self):
+        methods = duo_shards.test_methods(duo_shards.read_sources())
+        classes = duo_shards.ci_classes()
+        one, two = (duo_shards.plan(n, list(classes), methods) for n in (1, 2))
+        for p in (one, two):
+            self.assertLessEqual(set(p["may_skip"].split()), set(p["expect_tests"].split()))
+        self.assertEqual(set(one["may_skip"].split()) | set(two["may_skip"].split()),
+                         set(duo_shards.ALLOWED_SKIPS) & set(one["expect_tests"].split() + two["expect_tests"].split()))
+        self.assertEqual(duo_shards.plan(1, list(classes), methods, platform=True)["may_skip"], "")
+
+    def test_the_shard_step_fails_any_other_skip(self):
+        text = (Path(__file__).resolve().parents[2] / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+        self.assertIn("MAY_SKIP: ${{ steps.select.outputs.may_skip }}", text)
+        self.assertIn('if [[ " $MAY_SKIP " == *" $test "* ]]; then', text)
+        self.assertNotIn("(passed|skipped)", text)
+
+
 class Platform(unittest.TestCase):
     def test_only_a_push_to_dev_whose_changes_job_succeeded_runs_the_platform_suite(self):
-        self.assertTrue(duo_shards.is_platform("success", "false", "push", "refs/heads/dev"))
+        self.assertTrue(duo_shards.is_platform("success", "false", "push", "refs/heads/dev", "false"))
         for changes, full, event, ref in [
             ("failure", "false", "push", "refs/heads/dev"),   # unsure: the complete suite
             ("", "false", "push", "refs/heads/dev"),
@@ -151,7 +177,14 @@ class Platform(unittest.TestCase):
             ("success", "false", "push", "refs/heads/dev-x"),
         ]:
             with self.subTest(changes=changes, full=full, event=event, ref=ref):
-                self.assertFalse(duo_shards.is_platform(changes, full, event, ref))
+                self.assertFalse(duo_shards.is_platform(changes, full, event, ref, "false"))
+
+    def test_an_outstanding_complete_failure_runs_the_complete_suite(self):
+        # Only a complete pass clears a complete failure: "true", and anything unsure (an older
+        # changes job or dev_anchors.py without the owed file), runs the complete suite.
+        for owed in ("true", "", "False", "no"):
+            with self.subTest(owed=owed):
+                self.assertFalse(duo_shards.is_platform("success", "false", "push", "refs/heads/dev", owed))
 
     def test_the_platform_suite_runs_in_the_first_shard_and_the_second_runs_nothing(self):
         one = duo_shards.plan(1, FULL, METHODS, platform=True)
@@ -180,8 +213,8 @@ class Platform(unittest.TestCase):
         import promotion_gate
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
-            env = {"CHANGES": "success", "FULL": "false", "EVENT": "push", "REF": "refs/heads/dev", "BASE": "",
-                   "SELECTED": ""}
+            env = {"CHANGES": "success", "FULL": "false", "DUO_COMPLETE_OWED": "false", "EVENT": "push",
+                   "REF": "refs/heads/dev", "BASE": "", "SELECTED": ""}
             saved = {k: os.environ.get(k) for k in env}
             os.environ.update(env)
             try:
