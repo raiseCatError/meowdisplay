@@ -156,6 +156,29 @@ final class TailnetRelayTests: XCTestCase {
         XCTAssertTrue(eventually { bridge.relayCount == 0 })
     }
 
+    func testNeitherSideSeesTheEndBeforeTheRelaysRecordsAreGone() throws {
+        let (relayEnd, tailnet) = try tailnetPair()
+        let (relayApp, app) = try tailnetPair()
+        defer { close(app) }
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let closed = DispatchSemaphore(value: 0)
+        // `onEnding` holds the relay's end open: until it returns, the app must not see the end.
+        let relay = TailnetFDRelay(relayEnd, relayApp, onEnding: { entered.signal(); release.wait() },
+                                   afterClose: { closed.signal() })
+        relay.start()
+
+        close(tailnet)   // the tailnet peer goes away
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        var timeout = timeval(tv_sec: 0, tv_usec: 300_000)
+        setsockopt(app, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var byte: UInt8 = 0
+        XCTAssertEqual(Darwin.read(app, &byte, 1), -1, "the app saw the end while the records were still there")
+        release.signal()
+        XCTAssertTrue(seesEOF(app))
+        XCTAssertEqual(closed.wait(timeout: .now() + 5), .success)
+    }
+
     func testAConnectionForAPortTheAppIsNotListeningOnIsRefusedAndNeverReachesThePort() throws {
         // Another process holds the port while the app's own listener is down (ADR-003).
         let other = try LoopbackServer()
