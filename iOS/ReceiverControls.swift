@@ -74,7 +74,7 @@ final class ReceiverControlStore: ObservableObject {
     /// notification; the touch itself still goes to the Mac.
     func noteSurfaceTouch() {
         #if DEBUG
-        UITestTouchProbe.shared.noteTouch()
+        if UITestTouchProbe.isEnabled { UITestTouchProbe.shared.noteTouch() }
         #endif
         guard arrowKeypadOpen else { return }
         arrowKeypadOpen = false
