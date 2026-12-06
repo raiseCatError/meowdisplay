@@ -1,0 +1,60 @@
+// Test-only hooks for meow_fd_ownership_test.go. Built only with the meow_fdtest tag
+// (scripts/tailscale/test-libtailscale-patches.sh); never part of an app build.
+
+//go:build meow_fdtest
+
+package main
+
+import "C"
+
+import (
+	"net"
+	"os"
+)
+
+func meowTestNewConn(s *server, c net.Conn) (int, error) {
+	fd, err := newConn(s, c)
+	return int(fd), err
+}
+
+// meowTestGoSide returns the Go-owned socket of the connection whose tailnet side is c.
+func meowTestGoSide(c net.Conn) *os.File {
+	conns.mu.Lock()
+	defer conns.mu.Unlock()
+	for _, tc := range conns.m {
+		if tc.c == c {
+			return tc.r
+		}
+	}
+	return nil
+}
+
+// meowTestListener registers fd as a listener's C side, as TsnetListen does.
+func meowTestListener(fd int) func() {
+	listeners.mu.Lock()
+	if listeners.m == nil {
+		listeners.m = map[C.int]*listener{}
+	}
+	listeners.m[C.int(fd)] = &listener{s: &server{}, m: map[C.int]string{}}
+	listeners.mu.Unlock()
+	return func() {
+		listeners.mu.Lock()
+		delete(listeners.m, C.int(fd))
+		listeners.mu.Unlock()
+	}
+}
+
+func meowTestAccept(listenerFd int) (rc int, conn int, remote string) {
+	var out C.int
+	rc = int(TsnetAccept(C.int(listenerFd), &out))
+	if rc != 0 {
+		return rc, -1, ""
+	}
+	listeners.mu.Lock()
+	ln := listeners.m[C.int(listenerFd)]
+	listeners.mu.Unlock()
+	ln.mu.Lock()
+	remote = ln.m[out]
+	ln.mu.Unlock()
+	return 0, int(out), remote
+}

@@ -4,12 +4,21 @@
 # code: this script is run on purpose (by a developer or a CI job) and its output is an input
 # to the Xcode build.
 #
-#   scripts/tailscale/build-libtailscale.sh OUT_DIR [macos|ios|ios-sim]...
+#   scripts/tailscale/build-libtailscale.sh OUT_DIR [macos|ios|ios-sim|xcframework]...
+#
+# macos is universal (arm64 + x86_64: the Mac apps still support Intel). xcframework packages
+# the platforms built in the same run as MeowTailnet.xcframework: a dynamic framework the apps
+# embed but never link, and load with dlopen only when integrated Tailscale is turned on, so
+# with the option off no Go runtime starts and nothing of tsnet runs (ADR-003).
 #
 # Pins (change them together, after reading the upstream changes):
 #   - Go GO_VERSION, its official darwin-arm64 archive checked against GO_SHA256 (go.dev/dl).
 #   - libtailscale LIBTAILSCALE_COMMIT; its go.sum pins every Go module, and `go mod verify`
 #     checks the module cache against it (GOFLAGS=-mod=readonly: nothing is upgraded).
+#
+# Downstream patches (patches/, each pinned by SHA256 below) are applied to an export of the
+# pinned commit; the verified checkout itself is never modified. Each names the upstream change
+# that retires it.
 #
 # Built without features MeowDisplay never uses (OMIT below). `ts_omit_logtail` matters for
 # privacy, not size: without it a tsnet node uploads its logs to log.tailscale.com. One file is
@@ -26,8 +35,14 @@ GO_VERSION=1.27.4
 GO_SHA256=91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4
 LIBTAILSCALE_REPO=https://github.com/tailscale/libtailscale.git
 LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
-# The oldest systems the apps support (project.yml): the Mac sender and the iOS receiver.
-MACOS_TARGET=14.0
+# name=sha256. 0001: tailscale/libtailscale#69 (cleanup keyed by a reused fd number, R-007 A2)
+# and #76 (descriptor lost or leaked on a split accept record, R-007 A7), both open upstream on
+# 2026-12-06; drop it when the pin includes both.
+PATCHES=(
+  0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
+)
+# The oldest systems the framework runs on: Go 1.27 needs macOS 13; the iOS apps need 16.4.
+MACOS_TARGET=13.0   # the Go 1.27 floor; the sender needs 14.0, the Mac receiver 12.0 (gated at run time)
 IOS_TARGET=16.4
 OMIT=(
   logtail                     # no log upload to Tailscale (privacy)
@@ -45,6 +60,7 @@ fi
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 shift
 [[ "$(uname -s)/$(uname -m)" == "Darwin/arm64" ]] || { echo "needs an Apple silicon Mac" >&2; exit 1; }
+[[ " $* " != *" xcframework "* || "${@: -1}" == xcframework ]] || { echo "xcframework must come last" >&2; exit 2; }
 
 work="$out/.work"
 mkdir -p "$work"
@@ -77,37 +93,125 @@ fi
 [[ -z "$(git -C "$src" status --porcelain --ignored)" ]] || { echo "$src has local changes" >&2; exit 1; }
 (cd "$src" && go mod download && go mod verify)
 
-# The overlay adds our files to libtailscale's package main without touching the checkout.
 here=$(cd "$(dirname "$0")" && pwd)
-overlay="$work/overlay.json"
-printf '{"Replace":{"%s":"%s"}}\n' "$src/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" > "$overlay"
 
-build() {   # PLATFORM GOOS SDK CLANG_TARGET
-  local platform=$1 goos=$2 sdk=$3 target=$4 sdk_path clang
+# The pinned tree, exported fresh and patched. Builds run here; $src stays as verified.
+patched="$work/patched"
+rm -rf "$patched"
+mkdir -p "$patched"
+git -C "$src" archive "$LIBTAILSCALE_COMMIT" | tar -x -C "$patched"
+patch_info=()
+for entry in "${PATCHES[@]}"; do
+  name=${entry%%=*} sum=${entry#*=}
+  echo "$sum  $here/patches/$name" | shasum -a 256 -c - >/dev/null
+  (cd "$patched" && git apply --whitespace=nowarn "$here/patches/$name")
+  patch_info+=("patch $name $sum")
+done
+
+# The overlay adds our files to libtailscale's package main.
+overlay="$work/overlay.json"
+printf '{"Replace":{"%s":"%s"}}\n' "$patched/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" > "$overlay"
+
+build() {   # NAME GOOS GOARCH SDK CLANG_TARGET -> $work/arch/NAME/libtailscale.a
+  local name=$1 goos=$2 arch=$3 sdk=$4 target=$5 sdk_path clang
   sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
   clang=$(xcrun --sdk "$sdk" --find clang)
-  mkdir -p "$out/$platform"
-  (cd "$src" && CGO_ENABLED=1 GOOS=$goos GOARCH=arm64 CC="$clang" \
+  mkdir -p "$work/arch/$name"
+  (cd "$patched" && CGO_ENABLED=1 GOOS=$goos GOARCH=$arch CC="$clang" \
       CGO_CFLAGS="-isysroot $sdk_path -target $target" CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
-      go build -overlay "$overlay" -ldflags=-w -buildmode=c-archive -o "$out/$platform/libtailscale.a")
-  echo "$platform: $(stat -f %z "$out/$platform/libtailscale.a") bytes"
+      go build -overlay "$overlay" -ldflags=-w -buildmode=c-archive -o "$work/arch/$name/libtailscale.a")
 }
 
+# PLATFORM SDK MIN_FLAG ARCH... : the static archive (interop, tests) and the dynamic framework.
+package() {
+  local platform=$1 sdk=$2 minflag=$3; shift 3
+  local archs=("$@") archives=() a
+  for a in "${archs[@]}"; do archives+=("$work/arch/$platform-$a/libtailscale.a"); done
+  mkdir -p "$out/$platform"
+  lipo -create "${archives[@]}" -output "$out/$platform/libtailscale.a"
+  # Only the C API is exported; the Go runtime starts when the framework is loaded.
+  local fw="$out/$platform/MeowTailnet.framework" sdk_path arch_flags=()
+  sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
+  for a in "${archs[@]}"; do arch_flags+=(-arch "$a"); done
+  rm -rf "$fw"
+  mkdir -p "$fw/Headers" "$fw/Modules"
+  printf '_tailscale_*\n' > "$work/exports.txt"
+  xcrun --sdk "$sdk" clang -dynamiclib "${arch_flags[@]}" -isysroot "$sdk_path" "$minflag" \
+    -install_name @rpath/MeowTailnet.framework/MeowTailnet \
+    -Wl,-all_load "$out/$platform/libtailscale.a" -Wl,-exported_symbols_list,"$work/exports.txt" \
+    -framework CoreFoundation -framework Security -framework SystemConfiguration -framework IOKit -lresolv \
+    -o "$fw/MeowTailnet"
+  # Fail closed if a slice links the real log uploader (ts_omit_logtail leaves one no-op
+  # method) or exports more than the C API. Checked before stripping the local symbols.
+  for a in "${archs[@]}"; do
+    local leak extra
+    leak=$(nm -arch "$a" "$fw/MeowTailnet" | grep 'tailscale\.com/logtail\.' | grep -v 'logtail\.(\*Logger)\.Write$' || true)
+    extra=$(nm -arch "$a" -gU "$fw/MeowTailnet" | grep -v ' _tailscale_' || true)
+    [[ -z "$leak" ]] || { echo "$platform/$a links logtail:" >&2; echo "$leak" >&2; exit 1; }
+    [[ -z "$extra" ]] || { echo "$platform/$a exports more than the C API:" >&2; echo "$extra" >&2; exit 1; }
+  done
+  strip -x "$fw/MeowTailnet"
+  cp "$patched/tailscale.h" "$fw/Headers/"
+  printf 'framework module MeowTailnet {\n  header "tailscale.h"\n  export *\n}\n' > "$fw/Modules/module.modulemap"
+  cp "$here/framework/PrivacyInfo.xcprivacy" "$fw/"
+  notices "$NOTICES_GOOS" arm64 > "$fw/NOTICES.txt"
+  sed -e "s/@MIN@/${minflag#*=}/" -e "s/@PLATFORM@/$platform/" "$here/framework/Info.plist.in" > "$fw/Info.plist"
+  echo "$platform: $(stat -f %z "$fw/MeowTailnet") bytes ($(lipo -archs "$fw/MeowTailnet"))"
+}
+
+# Third-party notices for everything linked into the framework: the Go runtime and standard
+# library, libtailscale, and each module in the build graph (license, plus NOTICE where a module
+# has one). A linked module without a license file stops the build.
+notices() {   # GOOS GOARCH -> stdout
+  local goos=$1 arch=$2 path version dir lic
+  printf 'MeowTailnet third-party notices (libtailscale %s, Go %s)\n\n' "$LIBTAILSCALE_COMMIT" "$GO_VERSION"
+  printf '==== Go (runtime and standard library) %s\n\n' "$GO_VERSION"
+  cat "$(go env GOROOT)/LICENSE"
+  printf '\n==== github.com/tailscale/libtailscale %s\n\n' "$LIBTAILSCALE_COMMIT"
+  cat "$patched/LICENSE"
+  (cd "$patched" && GOOS=$goos GOARCH=$arch CGO_ENABLED=1 go list -deps \
+      -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .) | sort -u |
+  while read -r path version dir; do
+    lic=$(find "$dir" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) | sort | head -1)
+    [[ -n "$lic" ]] || { echo "no license file for $path $version" >&2; return 1; }
+    printf '\n==== %s %s\n\n' "$path" "$version"
+    cat "$lic"
+    [[ ! -f "$dir/NOTICE" ]] || { printf '\n---- NOTICE\n\n'; cat "$dir/NOTICE"; }
+  done
+}
+
+frameworks=()
 for platform in "$@"; do
   case "$platform" in
-    macos)   build macos darwin macosx "arm64-apple-macos$MACOS_TARGET" ;;
-    ios)     build ios ios iphoneos "arm64-apple-ios$IOS_TARGET" ;;
-    ios-sim) build ios-sim ios iphonesimulator "arm64-apple-ios$IOS_TARGET-simulator" ;;
+    macos)
+      build macos-arm64 darwin arm64 macosx "arm64-apple-macos$MACOS_TARGET"
+      build macos-x86_64 darwin amd64 macosx "x86_64-apple-macos$MACOS_TARGET"
+      NOTICES_GOOS=darwin package macos macosx "-mmacosx-version-min=$MACOS_TARGET" arm64 x86_64
+      frameworks+=(-framework "$out/macos/MeowTailnet.framework") ;;
+    ios)
+      build ios-arm64 ios arm64 iphoneos "arm64-apple-ios$IOS_TARGET"
+      NOTICES_GOOS=ios package ios iphoneos "-miphoneos-version-min=$IOS_TARGET" arm64
+      frameworks+=(-framework "$out/ios/MeowTailnet.framework") ;;
+    ios-sim)
+      build ios-sim-arm64 ios arm64 iphonesimulator "arm64-apple-ios$IOS_TARGET-simulator"
+      NOTICES_GOOS=ios package ios-sim iphonesimulator "-mios-simulator-version-min=$IOS_TARGET" arm64
+      frameworks+=(-framework "$out/ios-sim/MeowTailnet.framework") ;;
+    xcframework)
+      rm -rf "$out/MeowTailnet.xcframework"
+      xcodebuild -create-xcframework "${frameworks[@]}" -output "$out/MeowTailnet.xcframework" >/dev/null
+      echo "xcframework: $out/MeowTailnet.xcframework" ;;
     *) echo "unknown platform $platform" >&2; exit 2 ;;
   esac
 done
 
-cp "$src/tailscale.h" "$out/tailscale.h"
+cp "$patched/tailscale.h" "$out/tailscale.h"
 {
   echo "go $GO_VERSION ($GO_SHA256)"
   echo "libtailscale $LIBTAILSCALE_COMMIT"
   echo "tags $tags"
+  printf '%s\n' "${patch_info[@]}"
   echo "overlay meow_quiet_logs.go $(shasum -a 256 "$here/overlay/meow_quiet_logs.go" | cut -d' ' -f1)"
-  (cd "$src" && go list -m all)
+  echo "macos $MACOS_TARGET, ios $IOS_TARGET (the Go 1.27 linker itself requires macOS 13.0)"
+  (cd "$patched" && go list -m all)
 } > "$out/BUILD-INFO.txt"
 echo "built into $out"
