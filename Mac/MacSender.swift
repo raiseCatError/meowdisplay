@@ -519,7 +519,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// all of which have their own default initializers); `delegate` is
     /// wired to `self` right after `super.init()`.
     private let transportController: MacSenderTransportController
-    private static let startCode: [UInt8] = [0, 0, 0, 1]
 
     // The dial target. Written on `queue` only (after init): the controller
     // can migrate a live session between transports via switchTransport.
@@ -7859,16 +7858,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // it must never be published as if the current session made it.
             guard let sessionCodec else { return noteOutput(.stale) }
             let keyframe = MacSender.isKeyframe(buffer)
-            guard let data = MacSender.annexB(from: buffer, codec: sessionCodec) else { return noteOutput(.failed) }
-            noteOutput(.sent, bytes: data.count, keyframe: keyframe)
+            let sndMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let telemetry = Data("{\"cap\":\(capturedAtMs),\"snd\":\(sndMs)}".utf8)
+            guard let packaged = MacSender.package(buffer, codec: sessionCodec, keyframe: keyframe, prefix: telemetry)
+            else { return noteOutput(.failed) }
+            noteOutput(.sent, bytes: packaged.annexBByteCount, keyframe: keyframe)
             // Colour metadata (#241), read-only: keyframes only, once per generation / format description.
             if diagnosticsOn, keyframe, let fmt = CMSampleBufferGetFormatDescription(buffer) {
                 diagnostics.sampleColourEncoderOutput(fmt, generation: generation)
             }
-            let sndMs = Int64(Date().timeIntervalSince1970 * 1000)
-            var framed = Data("{\"cap\":\(capturedAtMs),\"snd\":\(sndMs)}".utf8)
-            framed.append(data)
-            let framedForSend = framed
+            let wireFrame = packaged.wireFrame
             // The encode above ran asynchronously on VideoToolbox's own
             // callback thread. `activeConnectionGeneration` and `connection`
             // are `queue`-confined, so hop back before touching either — and
@@ -7884,7 +7883,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // Locked: only the lock screen view's own frames (encoded after it began, keyframe first).
                 let lockScreenFrame = !self.privacyGate.allowsContent && self.lockScreenLive
                     && self.lockScreenFrames.accepts(encodedAtMs: capturedAtMs, keyframe: keyframe)
-                self.sendFramed(framedForSend, lockScreenFrame: lockScreenFrame)
+                self.sendWireFrame(wireFrame, lockScreenFrame: lockScreenFrame)
             }
         }
         if submitStatus == noErr {
@@ -8054,7 +8053,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// was configured for — passed in rather than read from `activeCodec`,
     /// which is `queue`-confined while this runs on VideoToolbox's output
     /// thread, and which by then may already describe a newer session.
-    private static func annexB(from sample: CMSampleBuffer, codec: StreamCodec) -> Data? {
+    ///
+    /// The whole wire frame (length prefix, `prefix`, the sample in Annex B) in one buffer
+    /// (`EncodedVideoFramePackager`). The sample's bytes are read in place when its block buffer is
+    /// contiguous; otherwise they are copied out first (reading `totalLength` bytes from the first
+    /// segment's pointer, as this did before, would run past that segment).
+    static func package(_ sample: CMSampleBuffer, codec: StreamCodec, keyframe: Bool,
+                                prefix: Data) -> EncodedVideoFramePackager.Packaged? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
         var len = 0, total = 0
         var ptr: UnsafeMutablePointer<Int8>?
@@ -8062,15 +8067,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 lengthAtOffsetOut: &len, totalLengthOut: &total,
                 dataPointerOut: &ptr) == noErr, let ptr else { return nil }
 
-        var out = Data(capacity: total + 128)
-        // On keyframes, prepend the codec's parameter sets (they live in the
-        // format description): SPS/PPS for H.264, VPS/SPS/PPS for HEVC.
+        // On keyframes, the codec's parameter sets (they live in the format
+        // description) go first: SPS/PPS for H.264, VPS/SPS/PPS for HEVC.
         // Deliberately codec-specific APIs, not shared logic — HEVC's
         // parameter sets are a different count and a different NAL-type
         // space (32/33/34) than H.264's (7/8), and the SUBMITTING session's
         // codec is the authoritative, non-heuristic source of which one this
-        // sample is.
-        if isKeyframe(sample), let fmt = CMSampleBufferGetFormatDescription(sample) {
+        // sample is. The pointers stay valid while `sample` holds the description.
+        var parameterSets: [UnsafeRawBufferPointer] = []
+        if keyframe, let fmt = CMSampleBufferGetFormatDescription(sample) {
             // CoreMedia reports the ACTUAL parameter-set count on
             // `parameterSetCountOut` from the very same call used to fetch
             // each set — query it once at index 0 rather than hardcoding
@@ -8109,25 +8114,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                         parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
                 }
                 if status == noErr, let psPtr {
-                    out.append(contentsOf: startCode)
-                    out.append(Data(bytes: psPtr, count: psLen))
+                    parameterSets.append(UnsafeRawBufferPointer(start: psPtr, count: psLen))
                 }
             }
         }
-        // Convert AVCC (4-byte length-prefixed NALUs) to Annex B start codes.
-        let raw = UnsafeRawPointer(ptr)
-        var offset = 0
-        while offset + 4 <= total {
-            var nalLen: UInt32 = 0
-            memcpy(&nalLen, raw + offset, 4)
-            nalLen = CFSwapInt32BigToHost(nalLen)
-            offset += 4
-            guard offset + Int(nalLen) <= total else { break }
-            out.append(contentsOf: startCode)
-            out.append(Data(bytes: raw + offset, count: Int(nalLen)))
-            offset += Int(nalLen)
+        // The sample is AVCC (4-byte length-prefixed NAL units); the packager writes start codes.
+        if len >= total {
+            return EncodedVideoFramePackager.package(prefix: prefix, parameterSets: parameterSets,
+                                                     avcc: UnsafeRawBufferPointer(start: ptr, count: total))
         }
-        return out
+        var contiguous = [UInt8](repeating: 0, count: total)
+        let copied = contiguous.withUnsafeMutableBytes {
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: total, destination: $0.baseAddress!)
+        }
+        guard copied == noErr else { return nil }
+        return contiguous.withUnsafeBytes {
+            EncodedVideoFramePackager.package(prefix: prefix, parameterSets: parameterSets, avcc: $0)
+        }
     }
 
     private static func isKeyframe(_ sample: CMSampleBuffer) -> Bool {
@@ -8440,6 +8443,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// inside a `queue.async`/on-queue callback, so reading `currentConnection`/
     /// `isReady` directly here is safe — no change needed.
     private func sendFramed(_ payload: Data, kind: String = "video", lockScreenFrame: Bool = false) {
+        sendWireFrame(QUICFrameAssembler.frame(payload), kind: kind, lockScreenFrame: lockScreenFrame)
+    }
+
+    /// `frame` is already framed (its 4-byte length prefix included): `QUICFrameAssembler.frame`,
+    /// or `EncodedVideoFramePackager` for video, which builds it without copying the frame again.
+    private func sendWireFrame(_ frame: Data, kind: String = "video", lockScreenFrame: Bool = false) {
         // Last line for every media frame, video and audio alike: only the
         // live admitted connection receives any.
         guard transportController.currentConnection != nil, transportController.isReady,
@@ -8454,7 +8463,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // completion from a retired connection never touches the new one's
         // counters).
         let channel: TransportChannel = kind == "audio" ? .audio : .video
-        let frame = QUICFrameAssembler.frame(payload)
         let frameByteCount = frame.count
         let (pendingSendsAfterIncrement, sendEpoch) = pipelineState.beginMediaSend(channel: channel)
         let diagnostics = self.diagnostics
