@@ -316,7 +316,7 @@ jobs:
           if-no-files-found: error
 
   verify-artifacts:
-    needs: package
+    needs: [package, tailnet-framework]
     runs-on: xcode-27
     permissions:
       contents: read
@@ -335,6 +335,32 @@ jobs:
           pattern: dmg-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.tailnet-framework.outputs.ships == 'true' }}
+        with:
+          name: ${{ needs.tailnet-framework.outputs.artifact }}
+          path: ${{ runner.temp }}/meowtailnet
+      # The DMG is what ships: its MeowTailnet must be the build tailnet-framework made and tested,
+      # compared with a copy taken here from that archive by its SHA-256, not with anything an
+      # earlier job's build could have written. Fail closed, as in sign.
+      - name: Stage the verified MeowTailnet reference
+        env:
+          SHIPS: ${{ needs.tailnet-framework.outputs.ships }}
+          SHA256: ${{ needs.tailnet-framework.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! -e Shared/TailnetLibrary.swift && ! -e scripts/tailscale/pins.sh ]]; then
+            [[ "$SHIPS" == false ]] || { echo "::error::a framework was built for a source without integrated Tailscale"; exit 1; }
+            echo "This source has no integrated Tailscale."
+            exit 0
+          fi
+          [[ "$SHIPS" == true && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::this source has integrated Tailscale but tailnet-framework built nothing"; exit 1; }
+          echo "$SHA256  $RUNNER_TEMP/meowtailnet/meowtailnet.tgz" | shasum -a 256 -c -
+          reference="$RUNNER_TEMP/meowtailnet-reference"
+          rm -rf "$reference" && mkdir -p "$reference"
+          tar -xzf "$RUNNER_TEMP/meowtailnet/meowtailnet.tgz" -C "$reference"
+          scripts/tailscale/verify-framework.sh "$reference"
+          echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"
       - name: Verify both DMGs against the published baseline
         id: verify
         env:

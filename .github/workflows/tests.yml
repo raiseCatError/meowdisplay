@@ -539,8 +539,16 @@ jobs:
       - name: libtailscale tests with the carried patches
         if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
         run: scripts/tailscale/test-libtailscale-patches.sh build/tailscale
-      - name: Verify the framework against the pins
-        run: scripts/tailscale/verify-framework.sh build/tailscale
+      # The apps are compared with a copy the builds can't write (review R-009 High 2), as release does.
+      - name: Verify the framework against the pins and keep a reference copy
+        run: |
+          set -euo pipefail
+          scripts/tailscale/verify-framework.sh build/tailscale
+          reference="$RUNNER_TEMP/meowtailnet-reference"
+          rm -rf "$reference" && mkdir -p "$reference"
+          cp -R build/tailscale/MeowTailnet.xcframework build/tailscale/BUILD-INFO.txt "$reference/"
+          scripts/tailscale/verify-framework.sh "$reference"
+          echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"
       - name: The packaging checks catch damaged builds
         run: scripts/tailscale/test-packaging-checks.sh build/tailscale
       - name: Install XcodeGen
@@ -600,7 +608,7 @@ jobs:
               { echo "::error::$a is not built for arm64 and x86_64"; exit 1; }
           done
           for a in "$sender" "$receiver" "$ios"; do
-            scripts/tailscale/verify-app-bundle.sh present "$a" build/tailscale
+            scripts/tailscale/verify-app-bundle.sh present "$a" "$MEOW_TAILNET_REFERENCE"
           done
           {
             echo "sender=$sender"

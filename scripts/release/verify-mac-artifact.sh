@@ -11,7 +11,14 @@
 #  - continuity: satisfies the published app's designated requirement (what
 #    TCC, the Keychain and Sparkle evaluate) and has its exact entitlements;
 #    ships the published SUPublicEDKey and the live feed URL; signed feeds
-#    and pre-extraction verification stay required.
+#    and pre-extraction verification stay required;
+#  - integrated Tailscale (ADR-003): with MEOW_TAILNET_REFERENCE (a verified
+#    MeowTailnet build kept outside any build directory, from the candidate's
+#    tailnet-framework archive), the framework in THIS DMG's app must be that
+#    build's macOS slice (scripts/tailscale/verify-shipped-app.sh). An app
+#    that carries MeowTailnet with no reference fails, unless the caller
+#    proved the DMG is byte-identical to a candidate DMG verified that way
+#    (MEOW_TAILNET_CHECKED_BY_DIGEST=1, release-publish.yml).
 # Usage: verify-mac-artifact.sh <dmg> <sender|receiver> <version> <build> <baseline dir>
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -72,6 +79,15 @@ while IFS= read -r -d '' f; do
   if codesign -d --entitlements - --xml "$f" 2>/dev/null | grep -q get-task-allow; then echo "::error::$rel: get-task-allow"; failures=$((failures + 1)); fi
 done < <(find "$app" -type f -print0)
 echo "ok   checked $machos Mach-O files"
+
+# Integrated Tailscale: MeowTailnet in THIS DMG's app against the verified build (or the digest
+# proof); a source without the script must not ship it.
+if [ -x "$here/../tailscale/verify-shipped-app.sh" ]; then
+  if tailnet=$("$here/../tailscale/verify-shipped-app.sh" "$app"); then echo "ok   ${tailnet#ok }"
+  else echo "::error::MeowTailnet check failed (see above)"; failures=$((failures + 1)); fi
+elif [ -n "$(find "$app" -iname '*MeowTailnet*' -print -quit)" ]; then
+  echo "::error::the app carries MeowTailnet, but this source cannot verify it"; failures=$((failures + 1))
+fi
 echo "sha256 $(shasum -a 256 "$dmg" | cut -c1-64)  $(basename "$dmg")"
 [ "$failures" = 0 ] || { echo "::error::$failures check(s) failed for $dmg"; exit 1; }
 echo "verify-mac-artifact: PASS"

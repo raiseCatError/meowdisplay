@@ -194,6 +194,19 @@ class WorkflowChecksTest < Minitest::Test
                                         "          name: feeds\n          path: feeds/\n          retention-days: 3"])
   end
 
+  def test_the_shipped_dmgs_meowtailnet_is_checked_against_the_verified_build
+    msg = "verify-artifacts must stage the verified MeowTailnet reference"
+    assert_caught(msg, "release-mac.yml" => ["needs: [package, tailnet-framework]", "needs: [package]"])
+    assert_caught(msg, "release-mac.yml" => ['echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"' + "\n      - name: Verify both DMGs", "true\n      - name: Verify both DMGs"])
+    assert_caught(msg, "release-mac.yml" => ['echo "$SHA256  $RUNNER_TEMP/meowtailnet/meowtailnet.tgz" | shasum -a 256 -c -' + "\n          reference=\"$RUNNER_TEMP/meowtailnet-reference\"\n          rm -rf \"$reference\" && mkdir -p \"$reference\"\n          tar -xzf \"$RUNNER_TEMP/meowtailnet/meowtailnet.tgz\" -C \"$reference\"\n          scripts/tailscale/verify-framework.sh \"$reference\"\n          echo \"MEOW_TAILNET_REFERENCE", "reference=x\n          echo \"MEOW_TAILNET_REFERENCE"])
+    skip = "skips the MeowTailnet identity check without first proving the DMGs are the verified candidate's"
+    assert_caught("release-publish.yml: job publish-mac #{skip}",
+                  "release-publish.yml" => ["shasum -a 256 -c expected.sha256\n", "true\n"])
+    assert_caught("release-mac.yml: job verify-artifacts #{skip}",
+                  "release-mac.yml" => ["set -euo pipefail\n          . scripts/release/baseline.env\n          scripts/release/published-baseline.sh",
+                                        "set -euo pipefail\n          export MEOW_TAILNET_CHECKED_BY_DIGEST=1\n          . scripts/release/baseline.env\n          scripts/release/published-baseline.sh"])
+  end
+
   def test_secrets_outside_a_checked_environment_are_caught
     assert_caught("uses secrets outside an allowed environment",
                   "release-pr.yml" => ["    environment: release-pr\n", ""])
