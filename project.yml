@@ -443,6 +443,8 @@ targets:
       - Shared/ControlTrayGeometry.swift
       - Shared/ControlFoldGeometry.swift
       - Shared/PadControlLayout.swift
+      # Auto-hide's countdown (ReceiverControlStore drives it; host-tested on a simulated clock).
+      - Shared/ControlAutoHideCountdown.swift
       - Shared/ReceiverLayoutClass.swift
       - Shared/CustomControlLayout.swift
       - Shared/LocalCalculator.swift

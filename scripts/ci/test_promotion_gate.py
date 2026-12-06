@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import duo_shards  # noqa: E402
 import promotion_gate as gate  # noqa: E402
 from ui_selection import CI_CLASSES  # noqa: E402
 
@@ -21,7 +22,8 @@ FULL = " ".join(gate.FULL_SUITE)
 
 def needs(**overrides):
     results = {job: {"result": "success", "outputs": {}} for job in gate.REQUIRED_JOBS if job != "promotion-gate"}
-    results["ios-duo"]["outputs"] = {"classes": FULL}
+    results["ios-duo"]["outputs"] = {"classes": FULL, "products_attempt": "1"}
+    results["apple-builds"]["outputs"] = {"products_attempt": "1"}
     for job, value in overrides.items():
         job = job.replace("_", "-")
         if value is None:
@@ -55,10 +57,23 @@ class Job(unittest.TestCase):
                     self.assertIn(job, why)
 
     def test_a_narrowed_or_unknown_duo_run_fails(self):
-        for classes in ("AdaptiveLayoutTests", "", "DemoModeSmokeTests AdaptiveLayoutTests", FULL + " Extra"):
+        for classes in ("AdaptiveLayoutTests", "", "DemoModeSmokeTests", FULL + " LocalCalculatorTourTests"):
             with self.subTest(classes=classes):
                 results = needs(ios_duo={"result": "success", "outputs": {"classes": classes}})
                 self.assertFalse(gate.judge(results, "push", "refs/heads/release/2.2.0", "")[0])
+
+    def test_duo_must_have_tested_this_runs_simulator_products(self):
+        for duo_attempt, built in (("1", "2"), ("", "1"), ("1", ""), ("", ""), ("2", "1")):
+            with self.subTest(duo=duo_attempt, built=built):
+                results = needs(ios_duo={"result": "success",
+                                         "outputs": {"classes": FULL, "products_attempt": duo_attempt}},
+                                apple_builds={"result": "success", "outputs": {"products_attempt": built}})
+                passed, why = gate.judge(results, "push", "refs/heads/main", "")
+                self.assertFalse(passed)
+                self.assertIn("re-run ios-duo", why)
+        same = needs(ios_duo={"result": "success", "outputs": {"classes": FULL, "products_attempt": "3"}},
+                     apple_builds={"result": "success", "outputs": {"products_attempt": "3"}})
+        self.assertTrue(gate.judge(same, "push", "refs/heads/main", "")[0])
 
     def test_elsewhere_the_complete_suite_is_not_required(self):
         broken = needs(ios_duo={"result": "skipped", "outputs": {}})
@@ -93,11 +108,17 @@ def run(run_id=1, sha=SHA, branch=BRANCH, event="push", status="completed", conc
             "repository": {"full_name": repo}, "head_repository": {"full_name": head_repo}}
 
 
+def legs(job):
+    """The names the jobs API lists for a job (one per leg of a matrix job)."""
+    return [f"{job} ({value})" for value in gate.MATRIX_JOBS[job]] if job in gate.MATRIX_JOBS else [job]
+
+
 def jobs(sha=SHA, **overrides):
     out = [{"name": name, "status": "completed", "conclusion": "success", "head_sha": sha}
-           for name in gate.REQUIRED_JOBS]
+           for job in gate.REQUIRED_JOBS for name in legs(job)]
     for name, change in overrides.items():
         name = name.replace("_", "-")
+        name = legs(name)[-1]  # a matrix job: its last leg
         out = [j for j in out if j["name"] != name] + ([{**next(j for j in jobs(sha) if j["name"] == name), **change}]
                                                        if change is not None else [])
     return out
@@ -165,6 +186,23 @@ class Verify(unittest.TestCase):
                     self.assertFalse(passed)
                     self.assertIn(job, why)
 
+    def test_every_leg_of_a_matrix_job_must_pass(self):
+        for job, values in gate.MATRIX_JOBS.items():
+            for value in values:
+                leg = f"{job} ({value})"
+                with self.subTest(leg=leg):
+                    broken = [j if j["name"] != leg else {**j, "conclusion": "failure"} for j in jobs()]
+                    (passed, why), _ = verify([run()], {1: broken})
+                    self.assertFalse(passed)
+                    self.assertIn(leg, why)
+                    (passed, why), _ = verify([run()], {1: [j for j in jobs() if j["name"] != leg]})
+                    self.assertFalse(passed)
+                    self.assertIn(f"{leg} is missing", why)
+        # A plain name for a matrix job (no leg) doesn't stand in for its legs.
+        plain = [j for j in jobs() if not j["name"].startswith("duo-tests (")] + [
+            {"name": "duo-tests", "status": "completed", "conclusion": "success", "head_sha": SHA}]
+        self.assertFalse(verify([run()], {1: plain})[0][0])
+
     def test_a_job_from_another_commit_fails(self):
         (passed, why), _ = verify([run()], {1: jobs(ios_duo={"head_sha": OTHER})})
         self.assertFalse(passed)
@@ -219,10 +257,27 @@ class Workflows(unittest.TestCase):
                 expected = "promotion-gate" if gate.is_promotion(event, ref, base) else "promotion-gate (not a promotion)"
                 self.assertEqual(name, expected)
 
+    def test_both_jobs_report_the_products_attempt(self):
+        builds = self.tests[self.tests.index("\n  apple-builds:\n"):self.tests.index("\n  duo-tests:\n")]
+        shards = self.tests[self.tests.index("\n  duo-tests:\n"):self.tests.index("\n  ios-duo:\n")]
+        duo = self.tests[self.tests.index("\n  ios-duo:\n"):self.tests.index("\n  integration-report:\n")]
+        self.assertIn("products_attempt: ${{ steps.package.outputs.attempt }}", builds)
+        self.assertIn('echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', builds)
+        self.assertIn("name: ios-sim-products-${{ github.run_attempt }}", builds)
+        self.assertIn("name: ios-sim-products-${{ steps.build.outputs.attempt }}", shards)
+        # The verdict job reports apple-builds' attempt only after checking every shard against it.
+        self.assertIn("products_attempt: ${{ steps.verify.outputs.products_attempt }}", duo)
+        self.assertIn('python3 -I scripts/ci/duo_shards.py verify "$GITHUB_OUTPUT"', duo)
+
     def test_the_duo_job_reports_its_classes_and_never_narrows_a_promotion(self):
         duo = self.tests[self.tests.index("\n  ios-duo:\n"):self.tests.index("\n  integration-report:\n")]
         self.assertIn("classes: ${{ steps.select.outputs.classes }}", duo)
-        self.assertIn('"$EVENT" == pull_request && "$BASE" != main && "$BASE" != release/*', duo)
+        self.assertIn('python3 -I scripts/ci/duo_shards.py plan 0 "$GITHUB_OUTPUT"', duo)
+        for event, base in (("push", ""), ("pull_request", "main"), ("pull_request", "release/2.3.0"),
+                            ("workflow_dispatch", "")):
+            with self.subTest(event=event, base=base):
+                self.assertEqual(duo_shards.classes("success", event, base, "AdaptiveLayoutTests", CI_CLASSES),
+                                 list(gate.FULL_SUITE))
         self.assertEqual(list(gate.FULL_SUITE), list(CI_CLASSES))
 
     def test_publication_checks_tests_on_the_candidate_first(self):

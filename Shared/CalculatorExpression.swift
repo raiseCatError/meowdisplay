@@ -43,16 +43,97 @@ struct CalculatorContext: Equatable {
     var angle: CalculatorAngleUnit = .degrees
     /// The last committed result, read by `ans`.
     var answer: Decimal?
-    var variables: [String: Decimal] = [:]
+    /// The sheet's defined names and their values. Set them with `define(_:as:)`, which keeps
+    /// `names` (the index each line's evaluation reads) in step.
+    private(set) var variables: [String: Decimal] = [:]
+    private(set) var names = CalculatorNames()
     /// Results of the lines above since the last blank one (`sum`, `total`).
     var runningTotal: Decimal?
+
+    init(angle: CalculatorAngleUnit = .degrees, answer: Decimal? = nil, variables: [String: Decimal] = [:],
+         runningTotal: Decimal? = nil) {
+        self.angle = angle
+        self.answer = answer
+        self.variables = variables
+        names = CalculatorNames(variables.keys)
+        self.runningTotal = runningTotal
+    }
+
+    mutating func define(_ name: String, as value: Decimal) {
+        if variables.updateValue(value, forKey: name) == nil { names.insert(name) }
+    }
+
+    /// `names` is derived from `variables`.
+    static func == (lhs: CalculatorContext, rhs: CalculatorContext) -> Bool {
+        lhs.angle == rhs.angle && lhs.answer == rhs.answer && lhs.variables == rhs.variables
+            && lhs.runningTotal == rhs.runningTotal
+    }
+}
+
+/// A sheet's defined names, indexed so each line's evaluation costs what the line holds rather
+/// than what the sheet defined: a sheet of n assignments used to cost O(n²) (every line
+/// searched every name, and rebuilt a set of them twice).
+///
+/// `candidates(in:)` returns every name the text could hold as a whole word (what
+/// `CalculatorLanguage.normalize` protects), and perhaps a few more; the caller still applies its
+/// own exact test. The index key is a name's leading run of `[\p{L}\p{N}_]` code points, found by
+/// the same ICU pattern classes `normalize` matches with: a name that matches the text as a whole
+/// word starts where a run of those code points starts in the text, and that run is exactly the
+/// name's leading run (the name either ends there or continues with a code point outside the
+/// class, a combining mark for example, which the text then has too).
+struct CalculatorNames: Equatable {
+    private var all: Set<String> = []
+    private var byLeadingRun: [String: [String]] = [:]
+    /// Names with no leading run (they don't start with a letter or digit code point); checked
+    /// on every line, as before. Assignments only make names that start with a letter, so this
+    /// stays empty in practice.
+    private var unkeyed: [String] = []
+
+    init() {}
+
+    init<Names: Sequence>(_ names: Names) where Names.Element == String {
+        for name in names { insert(name) }
+    }
+
+    var isEmpty: Bool { all.isEmpty }
+
+    func contains(_ name: String) -> Bool { all.contains(name) }
+
+    mutating func insert(_ name: String) {
+        guard all.insert(name).inserted else { return }
+        if let run = Self.leadingRun(of: name) {
+            byLeadingRun[run, default: []].append(name)
+        } else {
+            unkeyed.append(name)
+        }
+    }
+
+    /// Every name `text` could hold as a whole word, and perhaps a few more.
+    func candidates(in text: String) -> [String] {
+        guard !all.isEmpty else { return [] }
+        var found = Set(unkeyed)
+        let range = NSRange(text.startIndex..., in: text)
+        for match in Self.runStart.matches(in: text, range: range) {
+            guard let run = Range(match.range, in: text) else { continue }
+            found.formUnion(byLeadingRun[String(text[run])] ?? [])
+        }
+        return Array(found)
+    }
+
+    private static let runStart = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_])[\p{L}\p{N}_]+"#)
+    private static let leading = try! NSRegularExpression(pattern: #"^[\p{L}\p{N}_]+"#)
+
+    private static func leadingRun(of name: String) -> String? {
+        guard let match = leading.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+              let range = Range(match.range, in: name) else { return nil }
+        return String(name[range])
+    }
 }
 
 enum CalculatorExpression {
     /// The value of `text`, or why it has none.
     static func evaluate(_ text: String, context: CalculatorContext = CalculatorContext()) -> Result<Decimal, CalculatorError> {
-        let names = Set(context.variables.keys)
-        let prepared = CalculatorLanguage.normalize(text, variables: names)
+        let prepared = CalculatorLanguage.normalize(text, names: context.names)
         guard !prepared.trimmingCharacters(in: .whitespaces).isEmpty else { return .failure(.empty) }
         let first = parse(prepared, context: context)
         guard case .failure(.unknownWord) = first, let stripped = withoutLabels(prepared, context: context) else {
@@ -66,7 +147,7 @@ enum CalculatorExpression {
 
     private static func parse(_ text: String, context: CalculatorContext) -> Result<Decimal, CalculatorError> {
         do {
-            let tokens = try CalculatorLexer.tokens(text, variables: Set(context.variables.keys))
+            let tokens = try CalculatorLexer.tokens(text, isName: context.names.contains)
             guard !tokens.isEmpty else { return .failure(.empty) }
             var parser = CalculatorParser(tokens: tokens, context: context)
             let value = try parser.parse()
@@ -156,6 +237,10 @@ enum CalculatorNumber {
 /// ("twenty five", "a dozen") become digits; phrases become operators.
 enum CalculatorLanguage {
     static func normalize(_ text: String, variables: Set<String> = []) -> String {
+        normalize(text, names: CalculatorNames(variables))
+    }
+
+    static func normalize(_ text: String, names: CalculatorNames) -> String {
         var s = " " + text.lowercased()
             .replacingOccurrences(of: "\u{2212}", with: "-")
             .replacingOccurrences(of: "\u{00D7}", with: "*")
@@ -169,7 +254,10 @@ enum CalculatorLanguage {
             .replacingOccurrences(of: "\n", with: " ") + " "
         // A defined name means itself: "one = 5" then "one + 1" is 6, so
         // names sit out the word rewriting below behind placeholders.
-        let protected = variables.filter { s.contains($0) }.sorted { $0.count > $1.count }
+        // The longest first, so a name inside a longer one waits for it; ties in a fixed order.
+        let protected = names.candidates(in: s).filter { s.contains($0) }.sorted {
+            ($0.count, $0.unicodeScalars.count, $1) > ($1.count, $1.unicodeScalars.count, $0)
+        }
         for (index, name) in protected.enumerated() {
             s = s.replacingOccurrences(of: #"(?<![\p{L}\p{N}_])"# + NSRegularExpression.escapedPattern(for: name)
                                         + #"(?![\p{L}\p{N}_])"#,
@@ -208,7 +296,7 @@ enum CalculatorLanguage {
         s = replaceNumberWords(s)
         for phrase in compiledPhrases {
             // x is a variable here: it no longer means times.
-            if variables.contains("x"), phrase.pattern.contains(#"\s*x\s*"#) { continue }
+            if names.contains("x"), phrase.pattern.contains(#"\s*x\s*"#) { continue }
             s = phrase.regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s),
                                                       withTemplate: phrase.template)
         }
@@ -407,6 +495,10 @@ enum CalculatorLexer {
     static var reservedWords: Set<String> { functions.union(constants).union(["mod", "x"]) }
 
     static func tokens(_ text: String, variables: Set<String> = []) throws -> [CalculatorToken] {
+        try tokens(text, isName: variables.contains)
+    }
+
+    static func tokens(_ text: String, isName: (String) -> Bool) throws -> [CalculatorToken] {
         var tokens: [CalculatorToken] = []
         let characters = Array(text)
         var index = 0
@@ -452,13 +544,13 @@ enum CalculatorLexer {
                 }
                 var word = String(characters[index..<end])
                 // A defined name is itself, whatever it looks like ("x2", "ans1").
-                if variables.contains(word) {
+                if isName(word) {
                     tokens.append(.identifier(word))
                     index = end
                     continue
                 }
                 // "log2" is a function; "x2" is multiply by 2.
-                if !variables.contains("x"),
+                if !isName("x"),
                    word == "x" || (word.hasPrefix("x") && word.dropFirst().allSatisfy(\.isNumber)) {
                     tokens.append(.times)
                     index += 1
@@ -974,7 +1066,7 @@ enum CalculatorSheet {
             source = assignment.expression
         }
         func record(_ value: Decimal) {
-            if let assigns { context.variables[assigns] = value }
+            if let assigns { context.define(assigns, as: value) }
             context.answer = value
             // A line that reads the running total isn't added to it;
             // "subtotal" and other names that merely contain the word are.
