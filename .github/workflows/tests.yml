@@ -532,7 +532,7 @@ jobs:
           path: |
             build/tailscale/MeowTailnet.xcframework
             build/tailscale/BUILD-INFO.txt
-          key: meowtailnet-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.xcode-version', 'scripts/tailscale/pins.sh', 'scripts/tailscale/build-libtailscale.sh', 'scripts/tailscale/patches/**', 'scripts/tailscale/overlay/**', 'scripts/tailscale/framework/**') }}
+          key: meowtailnet-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.xcode-version', 'scripts/tailscale/pins.sh', 'scripts/tailscale/build-libtailscale.sh', 'scripts/tailscale/test-libtailscale-patches.sh', 'scripts/tailscale/patches/**', 'scripts/tailscale/overlay/**', 'scripts/tailscale/framework/**') }}
       - name: Build MeowTailnet.xcframework from the pins
         if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
         run: scripts/tailscale/build-libtailscale.sh build/tailscale macos ios ios-sim xcframework

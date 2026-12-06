@@ -9,6 +9,9 @@
 # slice's (code signature aside); headers and module map are gone; its privacy manifest and notices
 # are there; no binary in the app links it (it is only ever loaded with dlopen); and when the app
 # is signed, the whole bundle verifies. Prints the sizes. Run verify-framework.sh on OUT_DIR first.
+#
+# Release checks set MEOW_TAILNET_REQUIRE_SIGNED=YES (an unsigned app fails) and
+# MEOW_TAILNET_PLATFORM=macos|iphoneos (the app must be built for that platform).
 set -euo pipefail
 fail() { echo "error: verify-app-bundle: $*" >&2; exit 1; }
 mode=${1:-}
@@ -31,6 +34,10 @@ else
     *) fail "unknown platform in $info" ;;
   esac
 fi
+if [[ -n "${MEOW_TAILNET_PLATFORM:-}" ]]; then
+  built=$platform; [[ $platform == ios ]] && built=$(plutil -extract DTPlatformName raw "$info")
+  [[ "$built" == "$MEOW_TAILNET_PLATFORM" ]] || fail "$app is built for $built, expected $MEOW_TAILNET_PLATFORM"
+fi
 main="$(dirname "$info")/$([[ $platform == macos ]] && echo MacOS/)$(plutil -extract CFBundleExecutable raw "$info")"
 [[ -f "$main" ]] || fail "no main executable at $main"
 name=$(basename "$app")
@@ -39,11 +46,13 @@ name=$(basename "$app")
 others=()
 while IFS= read -r -d '' file; do
   [[ "$file" == "$frameworks/MeowTailnet.framework/"* ]] && continue
-  file -b "$file" | grep 'Mach-O' >/dev/null && others+=("$file")
+  kind=$(file -b "$file") || fail "file failed on $file"
+  [[ "$kind" == *Mach-O* ]] && others+=("$file")
 done < <(find "$app" -type f -perm -u+x -print0)
 (( ${#others[@]} > 0 )) || fail "found no executables in $app"
 for file in "${others[@]}"; do
-  if otool -L "$file" | grep 'MeowTailnet' >/dev/null; then fail "${file#"$app"/} links MeowTailnet (it must only be loaded with dlopen)"; fi
+  links=$(otool -L "$file") || fail "otool failed on ${file#"$app"/}"
+  if grep -q 'MeowTailnet' <<<"$links"; then fail "${file#"$app"/} links MeowTailnet (it must only be loaded with dlopen)"; fi
 done
 
 if [[ "$mode" == absent ]]; then
@@ -96,6 +105,7 @@ if [[ -f "$(dirname "$info")/_CodeSignature/CodeResources" || -f "$app/_CodeSign
   fi
   signed="signed ($(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p;s/^TeamIdentifier=/team /p' | paste -sd' ' -))"
 else
+  [[ "${MEOW_TAILNET_REQUIRE_SIGNED:-}" != YES ]] || fail "$app is not signed"
   signed=unsigned
 fi
 min_key=$([[ $platform == macos ]] && echo LSMinimumSystemVersion || echo MinimumOSVersion)

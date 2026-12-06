@@ -67,6 +67,10 @@ app="$work/products/Fake.app"
 caught "a required framework that is missing" embed Plain.app "$work/empty" MEOW_REQUIRE_TAILNET=YES
 caught "the framework in an app built without it" "$here/verify-app-bundle.sh" absent "$app"
 caught "an app without the framework" "$here/verify-app-bundle.sh" present "$work/products/Plain.app" "$work/b"
+caught "an unsigned app in a signed release check" env MEOW_TAILNET_REQUIRE_SIGNED=YES \
+  "$here/verify-app-bundle.sh" present "$app" "$work/b"
+caught "an app built for another platform" env MEOW_TAILNET_PLATFORM=iphoneos \
+  "$here/verify-app-bundle.sh" present "$app" "$work/b"
 cp -R "$app" "$work/headers.app"; mkdir -p "$work/headers.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/Headers"
 caught "headers left in the embedded framework" "$here/verify-app-bundle.sh" present "$work/headers.app" "$work/b"
 cp -R "$app" "$work/swapped.app"

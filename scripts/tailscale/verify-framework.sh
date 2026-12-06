@@ -75,7 +75,8 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
     [[ "$(otool -arch "$a" -D "$binary" | tail -1)" == "@rpath/MeowTailnet.framework/MeowTailnet" ]] || fail "$id/$a: install name"
   done
   # Only the system: nothing else to embed, find or load.
-  deps=$(otool -L "$binary" | grep -E '^[[:space:]]' | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' |
+  linked=$(otool -L "$binary") || fail "$id: otool failed"
+  deps=$(grep -E '^[[:space:]]' <<<"$linked" | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' |
     grep -v '^@rpath/MeowTailnet.framework/MeowTailnet$' || true)
   [[ -z "$deps" ]] || fail "$id: non-system dependencies: $deps"
   for a in $archs; do
@@ -86,7 +87,11 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
   done
   # Read per architecture: the patched functions are in each, the log uploader in none.
   for a in $archs; do
-    lipo "$binary" -thin "$a" -output "$thin/$a" 2>/dev/null || cp "$binary" "$thin/$a"
+    if [[ "$archs" == *" "* ]]; then
+      lipo "$binary" -thin "$a" -output "$thin/$a" || fail "$id: could not extract $a"
+    else
+      cp "$binary" "$thin/$a"
+    fi
     strings -a "$thin/$a" >"$thin/$a.strings"   # to a file: grep -q would end the pipe early (pipefail)
     for symbol in "${patch_symbols[@]}"; do
       grep -qF "$symbol" "$thin/$a.strings" || fail "$id/$a lacks $symbol: a pinned patch is not in this build"

@@ -32,10 +32,14 @@ def tailnet_required?
 end
 
 # With MEOW_REQUIRE_TAILNET=YES, the built app (a .app, or an .ipa's) must carry exactly the
-# verified framework from build/tailscale, signed with the app (scripts/tailscale/verify-app-bundle.sh).
-# Runs before anything is notarized or uploaded.
-def check_tailnet(path)
+# verified framework, signed with the app (scripts/tailscale/verify-app-bundle.sh). The reference is
+# the release job's copy outside the checkout (MEOW_TAILNET_REFERENCE), which the build cannot
+# change. Runs before anything is notarized or uploaded.
+def check_tailnet(path, platform:)
   return unless tailnet_required?
+
+  reference = ENV["MEOW_TAILNET_REFERENCE"].to_s
+  UI.user_error!("MEOW_REQUIRE_TAILNET=YES needs MEOW_TAILNET_REFERENCE (the verified framework)") if reference.empty?
 
   sh(<<~BASH)
     set -euo pipefail
@@ -48,7 +52,8 @@ def check_tailnet(path)
       [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || { echo "error: expected one app in $target" >&2; exit 1; }
       target=${apps[0]}
     fi
-    scripts/tailscale/verify-app-bundle.sh present "$target" build/tailscale
+    MEOW_TAILNET_REQUIRE_SIGNED=YES MEOW_TAILNET_PLATFORM=#{platform.shellescape} \
+      scripts/tailscale/verify-app-bundle.sh present "$target" #{reference.shellescape}
   BASH
 end
 
@@ -118,7 +123,7 @@ platform :mac do
       output_name:      app[:name],
       xcargs:           version_xcargs
     )
-    check_tailnet("build/export/#{app[:name]}.app")
+    check_tailnet("build/export/#{app[:name]}.app", platform: "macos")
   end
 
   desc "Stage 2: notarize and staple the signed app from sign_app"
@@ -251,7 +256,7 @@ platform :ios do
       output_name:      "OpenSidecariOS",
       xcargs:           version_xcargs
     )
-    check_tailnet(ipa)
+    check_tailnet(ipa, platform: "iphoneos")
     ipa
   end
 end

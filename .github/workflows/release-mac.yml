@@ -67,7 +67,7 @@ jobs:
           {
             echo "ships=true"
             echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/meowtailnet.tgz" | cut -c1-64)"
-            echo "artifact=meowtailnet-$GITHUB_RUN_ATTEMPT"
+            echo "artifact=meowtailnet-mac-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ steps.build.outputs.ships == 'true' }}
@@ -167,7 +167,13 @@ jobs:
           rm -rf build/tailscale && mkdir -p build/tailscale
           tar -xzf "$RUNNER_TEMP/meowtailnet/meowtailnet.tgz" -C build/tailscale
           scripts/tailscale/verify-framework.sh build/tailscale
-          echo "MEOW_REQUIRE_TAILNET=YES" >> "$GITHUB_ENV"
+          # A second copy outside the checkout, which the build never writes: the post-build check
+          # (fastlane check_tailnet) compares the app against this one, not build/tailscale.
+          reference="$RUNNER_TEMP/meowtailnet-reference"
+          rm -rf "$reference" && mkdir -p "$reference"
+          tar -xzf "$RUNNER_TEMP/meowtailnet/meowtailnet.tgz" -C "$reference"
+          scripts/tailscale/verify-framework.sh "$reference"
+          { echo "MEOW_REQUIRE_TAILNET=YES"; echo "MEOW_TAILNET_REFERENCE=$reference"; } >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1
         with:
           ruby-version: '3.3'

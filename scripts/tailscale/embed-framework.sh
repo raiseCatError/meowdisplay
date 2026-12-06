@@ -52,7 +52,9 @@ fi
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" == YES && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
   timestamp=--timestamp=none
   [[ "${ACTION:-build}" == install ]] && timestamp=--timestamp
-  codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" $timestamp "$destination"
+  # The hardened runtime flag, as on every Mach-O of a notarized Mac app (verify-mac-artifact.sh).
+  runtime=(); [[ "$PLATFORM_NAME" == macosx ]] && runtime=(--options runtime)
+  codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" $timestamp ${runtime[@]+"${runtime[@]}"} "$destination"
 else
   codesign --force --sign - --timestamp=none "$destination"
 fi
