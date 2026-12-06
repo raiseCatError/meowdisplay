@@ -280,6 +280,8 @@ targets:
       - Shared/CableCandidateSelection.swift
       - Shared/RemoteEndpointStore.swift
       - Shared/RemoteEndpointValidation.swift
+      - Shared/TailnetNode.swift
+      - Shared/TailnetRelay.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift
       - Shared/MacSessionDiscovery.swift
