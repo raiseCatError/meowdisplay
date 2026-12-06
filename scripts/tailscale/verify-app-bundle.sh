@@ -8,7 +8,8 @@
 # macOS, Frameworks on iOS), as the bundle layout the platform needs; its binary is the verified
 # slice's (code signature aside); headers and module map are gone; its privacy manifest and notices
 # are there; no binary in the app links it (it is only ever loaded with dlopen); and when the app
-# is signed, the whole bundle verifies. Prints the sizes. Run verify-framework.sh on OUT_DIR first.
+# is signed, the whole bundle verifies, the framework carries the app's team and, on macOS, the
+# hardened runtime. Prints the sizes. Run verify-framework.sh on OUT_DIR first.
 #
 # Release checks set MEOW_TAILNET_REQUIRE_SIGNED=YES (an unsigned app fails) and
 # MEOW_TAILNET_PLATFORM=macos|iphoneos (the app must be built for that platform).
@@ -102,6 +103,13 @@ if [[ -f "$(dirname "$info")/_CodeSignature/CodeResources" || -f "$app/_CodeSign
   app_team=$(team "$app")
   if [[ -n "$app_team" && "$app_team" != "not set" ]]; then
     [[ "$(team "$fw")" == "$app_team" ]] || fail "the framework is signed by team '$(team "$fw")', the app by '$app_team'"
+  fi
+  # A notarized Mac app needs the hardened runtime on every Mach-O (scripts/release/verify-mac-artifact.sh).
+  # embed-framework.sh asks for it; checked here too because the Developer ID export re-signs nested
+  # code, so the release's export check (fastlane check_tailnet) catches a lost flag before notarizing.
+  if [[ $platform == macos ]]; then
+    flags=$(codesign -dvvv "$fw" 2>&1 | sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\(.*\)).*/\1/p')
+    [[ ",$flags," == *,runtime,* ]] || fail "the framework is signed without the hardened runtime (${flags:-no flags})"
   fi
   signed="signed ($(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p;s/^TeamIdentifier=/team /p' | paste -sd' ' -))"
 else

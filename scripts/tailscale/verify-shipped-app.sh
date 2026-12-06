@@ -24,9 +24,6 @@ if [[ -n "${MEOW_TAILNET_REFERENCE:-}" ]]; then
     { echo "error: verify-shipped-app: the reference $MEOW_TAILNET_REFERENCE does not verify" >&2; exit 1; }
   result=$(MEOW_TAILNET_REQUIRE_SIGNED=YES MEOW_TAILNET_PLATFORM=macos \
     "$here/verify-app-bundle.sh" present "$app" "$MEOW_TAILNET_REFERENCE")
-  fw="$app/Contents/Frameworks/MeowTailnet.framework"
-  flags=$(codesign -dvvv "$fw" 2>&1 | sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\(.*\)).*/\1/p')
-  [[ ",$flags," == *,runtime,* ]] || { echo "error: verify-shipped-app: MeowTailnet is signed without the hardened runtime ($flags)" >&2; exit 1; }
   echo "ok MeowTailnet is the verified build: ${result#ok }"
 elif [[ -n "$found" ]]; then
   [[ "${MEOW_TAILNET_CHECKED_BY_DIGEST:-}" == 1 ]] ||
