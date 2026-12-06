@@ -649,10 +649,12 @@ jobs:
             fi
           done
           uptime
-          # openSettings touches again when one touch left Settings asleep; keep that visible.
+          # wakeUntilSettingsReachable touches again only when the app never received a touch
+          # (an infrastructure failure, D-011); a received touch that left Settings asleep fails
+          # the test. Keep the repeats visible.
           retries=$(grep -c "AdaptiveLayout: Settings not reachable, touch" "$log" || true)
           if (( retries > 0 )); then
-            echo "::warning::Settings needed more than one touch to wake $retries time(s); see 'Settings not reachable' in the log"
+            echo "::warning::the simulator dropped $retries wake touch(es) before they reached the app; see 'Settings not reachable' in the log"
           fi
           exit "$status"
 

@@ -483,6 +483,7 @@ final class AdaptiveLayoutTests: XCTestCase {
     @MainActor
     func testDemoStreamControlsStayInsideTheWindowInBothOrientations() {
         let app = XCUIApplication()
+        app.launchEnvironment["MEOW_UITEST_TOUCH_PROBE"] = "1"
         app.launch()
         if app.buttons["Close"].waitForExistence(timeout: 3) { app.buttons["Close"].tap() }
         sleep(1)
@@ -550,6 +551,7 @@ final class AdaptiveLayoutTests: XCTestCase {
     @MainActor
     private func launchIntoDemo(environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment["MEOW_UITEST_TOUCH_PROBE"] = "1"
         app.launchEnvironment.merge(environment) { _, new in new }
         app.launch()
         if app.buttons["Close"].waitForExistence(timeout: 3) { app.buttons["Close"].tap() }
@@ -761,23 +763,40 @@ final class AdaptiveLayoutTests: XCTestCase {
         window.coordinate(withNormalizedOffset: offset).tap()
     }
 
-    /// Touches the stream until Settings can be tapped: up to three touches, 5 s each. On a slow
-    /// hosted Duo a touch that lands while a rotation or a Settings dismissal is still settling
-    /// can leave the tray asleep (runs 47511597459, 47516883726, 47520521125); a person would
-    /// touch again. Each extra touch is logged, and the Duo shard step turns them into a warning.
-    /// One-touch wake is asserted by testAppMenuBarCanCollapseAndFollowsControlInactivity.
+    /// Touches the stream and waits for Settings to be reachable (5 s). The receiver counts the
+    /// touches that reach its surface (`MEOW_UITEST_TOUCH_PROBE`, iOS/UITestTouchProbe.swift),
+    /// which tells the two ways this can fail apart (D-011):
+    /// - the app received the touch and Settings did not become reachable: a product failure,
+    ///   since one touch always shows the controls (ControlAutoHideCountdownTests). It fails at
+    ///   once; touching again would hide the regression.
+    /// - the app never received the touch: the simulator dropped it while a rotation or a Settings
+    ///   dismissal settled (runs 47511597459, 47516883726, 47520521125). Only then does it touch
+    ///   again, at most twice, and each repeat is logged (the shard step turns them into a warning).
     @MainActor @discardableResult
     private func wakeUntilSettingsReachable(_ app: XCUIApplication) -> XCTWaiter.Result {
         let settings = app.descendants(matching: .any)["Settings"].firstMatch
-        var woke = XCTWaiter.Result.timedOut
-        for attempt in 1...3 where woke != .completed {
-            if attempt > 1 { print("AdaptiveLayout: Settings not reachable, touch \(attempt)") }
+        let probe = app.descendants(matching: .any)["uitestSurfaceTouches"].firstMatch
+        guard probe.waitForExistence(timeout: 5) else {
+            XCTFail("No touch probe: launch the app with MEOW_UITEST_TOUCH_PROBE=1")
+            return .timedOut
+        }
+        // An unreadable count reads as -1 after the touch: a received touch, never a retry.
+        func touches() -> Int { (probe.value as? String).flatMap(Int.init) ?? -1 }
+        for attempt in 1...3 {
+            let before = touches()
             wakeControls(app)
             let reachable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
                                                       object: settings)
-            woke = XCTWaiter.wait(for: [reachable], timeout: 5)
+            if XCTWaiter.wait(for: [reachable], timeout: 5) == .completed { return .completed }
+            let after = touches()
+            guard before >= 0, after == before else {
+                print("AdaptiveLayout: touch \(attempt) reached the app (surface touches \(before) -> \(after)) "
+                      + "and Settings is not reachable")
+                return .timedOut
+            }
+            print("AdaptiveLayout: Settings not reachable, touch \(attempt) never reached the app (surface touches \(before))")
         }
-        return woke
+        return .timedOut
     }
 
     /// On a failure to reach Settings: which controls can be reached, and a kept screenshot.
