@@ -1,6 +1,6 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-05, end of session 1 (about 18:35Z). **Read FINAL-REPORT.md next.**
+Last updated: 2026-12-06, end of session 2. **Read SESSION-2-REPORT.md next** (then FINAL-REPORT.md for session 1).
 
 ## State
 
@@ -12,7 +12,23 @@ Last updated: 2026-12-05, end of session 1 (about 18:35Z). **Read FINAL-REPORT.m
   and #298 (Android clipboard bound).
 - Nothing of this mission is merged. Merging into dev is the owner's call (no auto-merge).
 
-## Branches (all pushed to origin, worktree `/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-ci`)
+## Session 2 additions (2026-12-06)
+
+| Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) |
+| --- | --- | --- | --- |
+| `ci/23-validation-redesign` | 23e34f9a | #363 | `23-ci` |
+| `test/23-host-behavior` | 43edac96 | #371 (draft) | `23-host` |
+| `ci/23-android-20-fixture-guard` (local name `android/23-sender-messages`) | 06e42b4d | #368 | `23-android` |
+| `perf/23-streaming-bench` | 39eb325f | none | `23-perf` |
+| `feature/23-embedded-tailscale` | b159b540 | none | `23-tailscale` |
+
+Tailscale scratch (not in git): build output and Go toolchain/module cache at
+`/Volumes/T7Tmp/ai-dev/scratch/23-mission/tailscale/out` (rebuild with
+`scripts/tailscale/build-libtailscale.sh OUT macos ios ios-sim`; the iOS slices there predate the quiet-logs
+overlay, rebuild before linking them). Interop: `scripts/tailscale/interop.sh OUT WORK` (about 70 s).
+Codex briefs and logs: `/Volumes/T7Tmp/ai-dev/scratch/23-mission/reviews/s2-round{1,2}-*`.
+
+## Session 1 branches (all pushed to origin, worktree `/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-ci`)
 
 | Branch | Head | PR | What |
 | --- | --- | --- | --- |
@@ -34,10 +50,12 @@ comprehensive target and the 60 % cut are not met (FINAL-REPORT.md section 1).
 
 ## Next actionable tasks
 
-1. Owner decisions in FINAL-REPORT.md section 9 (merges, D-010, Duo runner, ADR-001, issue closures).
+1. Owner decisions in SESSION-2-REPORT.md section 5 (they replace FINAL-REPORT.md section 9's D-010 and
+   ADR-001 items).
 2. If `dev` moves: merge `origin/dev` into each draft branch (no force-push), rerun CI, record the run.
-3. Android control-message fixtures (COMPATIBILITY.md gap): design first.
-4. Tailscale boundary and fake, only if the owner approves ADR-001.
+3. Android: extend the sender-message recording to window workspace, audio, clipboard and file messages.
+4. Tailscale, if the owner approves shipping it: app wiring (setting, observed-source and per-host limits,
+   remoteEndpoints discovery), xcframework + PrivacyInfo, x86_64 slice, then a manual check on the owner's tailnet.
 
 ## Rules that bit this session
 
