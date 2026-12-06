@@ -71,3 +71,18 @@ timestamp, shell-exit and zero-test cases.
 | 3 | Low | A bad `DUO_BOOTED_AT` (empty, future, clock jump) could skip the settle or sleep out the job | **Fixed** in 602a4b24: validated (digits, not future, under an hour old), and the loop is bounded by its own clock. Five cases tested under bash |
 | 4 | Low, pre-existing | GitHub runs the step with `-e`, so a failed xcodebuild exited before the checks and the warning | **Fixed** in 602a4b24: `set +e`; the step computes its status |
 | - | Confirmed | Shard plans 26/7 unchanged; a non-empty shard with zero tests fails; 600 s overrides the 300 s default and no maximum clamps it | - |
+
+## R-006 (2026-12-06, session 2): Codex, tiers, touch probe, countdown, calculator `602a4b24..02dc8fc4`
+
+Brief and output: T7 `scratch/23-mission/reviews/s2-round1-{brief,codex}.log/.md`. Static review (the
+reviewer's sandbox could not write the T7 temp folder, so it did not run the Python suite).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | A dev push whose `changes` job fell back to full CI still succeeds, so the planner chose the 7-test platform suite | **Fixed** in be0033f4: `changes` outputs `full=false` only after the classifier's own selection, `full=true` from every fallback; the platform suite needs `false` (empty, as from an older job, is unsure). Tested, including the empty case |
+| 2 | Medium | The probe counted only surface touches: a touch an overlay wrongly took (window got it, surface did not) still read as dropped and was retried | **Fixed** in 43edac96 + 23e34f9a: the probe also counts window touches (a recognizer that fails at once, never delays or cancels); a retry needs both counts unchanged; an unreadable probe fails without claiming a cause. Runtime behavior of the window recognizer is verified by the next Duo run only |
+| 3 | Medium | A platform pass on dev can close the integration issue a complete-suite failure opened, without re-running the failed test | **Accepted, documented**: complete runs on dev happen only when classification is unsure; the promotion gate still requires the complete suite before main or a release. Owner decision if the issue should stay open until a complete run passes |
+| 4 | Medium, pre-existing | `@available(...) func testX()` on one line was invisible to the shard planner: in neither shard nor any expected list | **Fixed** in be0033f4: attributes with arguments parse; tested |
+| 5 | Low | With `qzq` and `n` defined, typing the internal placeholder `qzqvaqzq` gives a different (equally wrong) answer than before | **Rejected**: input that spells a placeholder collided before as well (with a different name); the old tie order came from Dictionary order and was not stable either. Recorded; a placeholder alphabet users can't type would close it |
+| 6 | Low | A disabled DEBUG probe was still created on the first touch | **Fixed** in 43edac96: callers check `isEnabled` first |
+| - | Confirmed | No stale-task race in the countdown (cancellation, clock origin and hold check on the MainActor); promotion rejects `platform-suite`; a missing platform test fails the plan; calculator equality and lexer unchanged | - |
