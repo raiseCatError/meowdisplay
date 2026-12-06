@@ -1,19 +1,34 @@
 diff --git a/tailscale.go b/tailscale.go
-index 83eb247..20cc4cb 100644
+index 83eb247..b9457c0 100644
 --- a/tailscale.go
 +++ b/tailscale.go
-@@ -10,6 +10,7 @@ import "C"
+@@ -10,7 +10,9 @@ import "C"
  import (
  	"bytes"
  	"context"
 +	"encoding/binary"
  	"encoding/json"
++	"errors"
  	"fmt"
  	"io"
-@@ -43,6 +44,11 @@ type server struct {
- 	s       *tsnet.Server
+ 	"net"
+@@ -40,9 +42,22 @@ var servers struct {
+ }
+ 
+ type server struct {
+-	s       *tsnet.Server
++	s *tsnet.Server
++	// mu guards lastErr, started and stopping: accepts on several listeners
++	// of one server can fail at once, and a listen can start the server
++	// while TsnetClose runs.
++	mu      sync.Mutex
  	lastErr string
- 	started bool
+-	started bool
++	// started: a start was requested (TsnetStart, TsnetUp, or the implicit
++	// one in TsnetListen and TsnetDial), set before it begins. stopping:
++	// TsnetClose has begun; no start begins after it.
++	started  bool
++	stopping bool
 +	// closed is set by TsnetClose under listeners.mu, in the same critical
 +	// section that collects the server's listeners to shut down; TsnetListen
 +	// publishes a listener under listeners.mu only while it is false, so
@@ -22,7 +37,7 @@ index 83eb247..20cc4cb 100644
  }
  
  func getServer(sd C.int) *server {
-@@ -65,32 +71,210 @@ type listener struct {
+@@ -65,32 +80,210 @@ type listener struct {
  	// m maps the fd number C holds for an accepted connection (not our
  	// sender-side number; recvmsg installs a new one) to its remote IP.
  	m map[C.int]string
@@ -241,7 +256,81 @@ index 83eb247..20cc4cb 100644
  // conns tracks all the pipe(2)s allocated via tsnet_dial.
  var conns struct {
  	mu sync.Mutex
-@@ -170,8 +354,23 @@ func TsnetClose(sd C.int) C.int {
+@@ -104,6 +297,8 @@ type conn struct {
+ }
+ 
+ func (s *server) recErr(err error) C.int {
++	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	if err == nil {
+ 		s.lastErr = ""
+ 		return 0
+@@ -112,6 +307,35 @@ func (s *server) recErr(err error) C.int {
+ 	return -1
+ }
+ 
++func (s *server) setErr(msg string) {
++	s.mu.Lock()
++	s.lastErr = msg
++	s.mu.Unlock()
++}
++
++// beginStart records that a call may start the server, before it does;
++// false once TsnetClose has begun, so it then never starts.
++func (s *server) beginStart() bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.stopping {
++		return false
++	}
++	s.started = true
++	return true
++}
++
++// beginStop marks the server stopping and reports whether a start was ever
++// requested, so whether there is anything to close.
++func (s *server) beginStop() (started bool) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.stopping = true
++	return s.started
++}
++
++var errServerClosed = errors.New("libtailscale: the server is closed")
++
+ //export TsnetNewServer
+ func TsnetNewServer() C.int {
+ 	servers.mu.Lock()
+@@ -137,11 +361,10 @@ func TsnetStart(sd C.int) C.int {
+ 	if s == nil {
+ 		return C.EBADF
+ 	}
+-	err := s.s.Start()
+-	if err == nil {
+-		s.started = true
++	if !s.beginStart() {
++		return s.recErr(errServerClosed)
+ 	}
+-	return s.recErr(err)
++	return s.recErr(s.s.Start())
+ }
+ 
+ //export TsnetUp
+@@ -150,10 +373,10 @@ func TsnetUp(sd C.int) C.int {
+ 	if s == nil {
+ 		return C.EBADF
+ 	}
+-	_, err := s.s.Up(context.Background()) // cancellation is via TsnetClose
+-	if err == nil {
+-		s.started = true
++	if !s.beginStart() {
++		return s.recErr(errServerClosed)
+ 	}
++	_, err := s.s.Up(context.Background()) // cancellation is via TsnetClose
+ 	return s.recErr(err)
+ }
+ 
+@@ -170,12 +393,31 @@ func TsnetClose(sd C.int) C.int {
  		return C.EBADF
  	}
  
@@ -262,11 +351,50 @@ index 83eb247..20cc4cb 100644
 +
  	// TODO: cancel Up
 -	// TODO: close related listeners / conns.
+-	if !s.started {
 +	// TODO: close related conns.
- 	if !s.started {
++	if !s.beginStop() {
  		// Server was never started, nothing to close.
  		return 0
-@@ -266,17 +465,25 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 	}
++	// A start may still be under way (a listen or dial starts the server):
++	// Start returns once that init is done, starting nothing new, and Close
++	// then stops what it made.
++	s.s.Start()
+ 	if err := s.s.Close(); err != nil {
+ 		s.s.Logf("tailscale_close: failed with %v", err)
+ 		return -1
+@@ -231,7 +473,9 @@ func TsnetErrmsg(sd C.int, buf *C.char, buflen C.size_t) C.int {
+ 		out[0] = '\x00'
+ 		return C.EBADF
+ 	}
++	s.mu.Lock()
+ 	n := copy(out, s.lastErr)
++	s.mu.Unlock()
+ 	if n >= len(out) {
+ 		out[len(out)-1] = '\x00' // always NUL-terminate
+ 		return C.ERANGE
+@@ -247,11 +491,13 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 		return C.EBADF
+ 	}
+ 
++	if !s.beginStart() {
++		return s.recErr(errServerClosed)
++	}
+ 	ln, err := s.s.Listen(C.GoString(network), C.GoString(addr))
+ 	if err != nil {
+ 		return s.recErr(err)
+ 	}
+-	s.started = true
+ 
+ 	// The tailscale_listener we return to C is one side of a socketpair(2).
+ 	// We do this so we can proactively call ln.Accept in a goroutine and
+@@ -262,21 +508,30 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 	// them.
+ 	fds, err := socketpair()
+ 	if err != nil {
++		ln.Close()
+ 		return s.recErr(err)
  	}
  	sp := fds[1]
  	fdC := C.int(fds[0])
@@ -300,7 +428,7 @@ index 83eb247..20cc4cb 100644
  	cleanup := func() { listener.cleanup(fdC) }
  	go func() {
  		// fdC is never written to, so trying to read from sp blocks
-@@ -304,29 +511,22 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -304,29 +559,22 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  				continue
  			}
  			ip := extractIP(netConn.RemoteAddr().String())
@@ -335,7 +463,7 @@ index 83eb247..20cc4cb 100644
  		}
  	}()
  
-@@ -334,30 +534,45 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -334,30 +582,45 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  	return 0
  }
  
@@ -385,7 +513,7 @@ index 83eb247..20cc4cb 100644
  	for n < len(data) {
  		nn, oobn, _, _, err := recv(listenerFd, data[n:], cbuf, recvFlags)
  		if err == syscall.EINTR {
-@@ -366,43 +581,70 @@ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd i
+@@ -366,43 +629,70 @@ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd i
  			continue
  		}
  		if err != nil {
@@ -465,7 +593,7 @@ index 83eb247..20cc4cb 100644
  	listeners.mu.Unlock()
  
  	if ln == nil {
-@@ -416,13 +658,14 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+@@ -416,13 +706,14 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
  	//
  	// The socketpair is a stream socket, so records are framed here:
  	// each read asks for the remaining bytes of the head record, with
@@ -484,21 +612,48 @@ index 83eb247..20cc4cb 100644
  	closeOnExec(fd)
  
  	// the entry must exist before C can learn this fd number
+@@ -525,7 +816,7 @@ func TsnetGetRemoteAddr(listener C.int, conn C.int, buf *C.char, buflen C.size_t
+ 	ip, ok := l.m[conn]
+ 	if !ok {
+ 		// set errmsg too: EBADF with an empty message is not debuggable
+-		l.s.lastErr = fmt.Sprintf("libtailscale: getremoteaddr: no remote address recorded for conn %d on listener %d", conn, listener)
++		l.s.setErr(fmt.Sprintf("libtailscale: getremoteaddr: no remote address recorded for conn %d on listener %d", conn, listener))
+ 		out[0] = '\x00'
+ 		return C.EBADF
+ 	}
+@@ -552,11 +843,13 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
+ 	if s == nil {
+ 		return C.EBADF
+ 	}
++	if !s.beginStart() {
++		return s.recErr(errServerClosed)
++	}
+ 	netConn, err := s.s.Dial(context.Background(), C.GoString(network), C.GoString(addr))
+ 	if err != nil {
+ 		return s.recErr(err)
+ 	}
+-	s.started = true
+ 	fd, err := newConn(s, netConn)
+ 	if err != nil {
+ 		return s.recErr(err)
 diff --git a/tailscale.h b/tailscale.h
-index 9bc8e7c..e309ed2 100644
+index 9bc8e7c..713d351 100644
 --- a/tailscale.h
 +++ b/tailscale.h
-@@ -116,6 +116,13 @@ extern int tailscale_dial(tailscale sd, const char* network, const char* addr, t
+@@ -116,6 +116,16 @@ extern int tailscale_dial(tailscale sd, const char* network, const char* addr, t
  // used to move the connection fd from Go to C. This means you can use epoll
  // or its equivalent on a tailscale_listener to know if there is a connection
  // read to accept.
 +//
 +// A listener stops accepting once its server is closed, or once
-+// tailscale_accept fails after reading part of a connection's record (that
-+// call and every later one return -1): close it then, or connections that
-+// were queued for it stay open until it is closed. Close it only when no
-+// tailscale_accept on it is under way: a call reads the descriptor number it
-+// was given, which close frees for reuse.
++// tailscale_accept fails after reading part of a connection's record or
++// with EMSGSIZE (that call and every later one return -1; once the listener
++// is torn down, tailscale_accept and tailscale_getremoteaddr return EBADF):
++// close it then, or connections that were queued for it stay open until it
++// is closed. An accept on a non-blocking listener that finds nothing (EAGAIN)
++// leaves it usable. Close it only when no tailscale_accept on it is under
++// way: a call reads the descriptor number it was given, which close frees
++// for reuse.
  typedef int tailscale_listener;
  
  // tailscale_listen listens for a connection on the tailnet.

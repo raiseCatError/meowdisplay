@@ -278,7 +278,19 @@ func TestASendBlockedOnAFullQueueIsWokenByShutdown(t *testing.T) {
 			last, stable = n, 0
 		}
 	}
-	meowTestShutdown(tl.l)
+	shut := make(chan struct{})
+	go func() { meowTestShutdown(tl.l); close(shut) }()
+	select {
+	case <-shut:
+	case <-time.After(5 * time.Second):
+		// Unblock the send (C stops receiving) so that teardown can finish, then report.
+		syscall.Shutdown(tl.cSide, syscall.SHUT_RDWR)
+		select {
+		case <-shut:
+		case <-time.After(5 * time.Second):
+		}
+		t.Fatal("shutdown waited for a blocked send: the send holds a lock that shutdown needs")
+	}
 	select {
 	case err := <-done:
 		if err == nil {
@@ -587,4 +599,51 @@ func TestAListenerIsNotPublishedAfterItsServerClosed(t *testing.T) {
 	if meowTestListenerAt(pair[0]) != nil {
 		t.Fatal("the late listener is in the map")
 	}
+}
+
+// Deterministic: once TsnetClose has begun, a listen or dial starts nothing, so no server runs
+// behind a handle C can no longer close (round 3, finding 2).
+func TestAClosedServerStartsNothing(t *testing.T) {
+	tl := newTestListener(t)
+	if rc := meowTestCloseServer(tl.l); rc != 0 {
+		t.Fatalf("TsnetClose: %d", rc)
+	}
+	if meowTestBeginStart(tl.l) {
+		t.Fatal("a start began after its server was closed")
+	}
+}
+
+// Accepts that fail at once on several listeners of one server each record their error. Under
+// the race detector (the script's race step), unguarded lastErr writes fail this test (round 3,
+// finding 3).
+func TestConcurrentFailedAcceptsOnOneServer(t *testing.T) {
+	tl := newTestListener(t)
+	syscall.SetNonblock(tl.cSide, true)
+	pair, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pair[1])
+	sibling := meowTestSibling(tl.l, pair[1])
+	if !meowTestPublish(sibling, pair[0]) {
+		t.Fatal("publish refused")
+	}
+	defer meowTestSetListener(pair[0], nil)
+	defer syscall.Close(pair[0])
+	syscall.SetNonblock(pair[0], true)
+	var wg sync.WaitGroup
+	for _, number := range []int{tl.number, pair[0], tl.number, pair[0]} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				if rc, fd, _ := meowTestAccept(number); rc == 0 {
+					syscall.Close(fd)
+					t.Error("an accept with nothing queued succeeded")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

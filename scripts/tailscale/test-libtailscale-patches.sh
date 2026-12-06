@@ -17,13 +17,14 @@
 # the listener down, an empty non-blocking accept (EAGAIN) leaves it up, a record whose descriptor
 # was dropped still releases our copy by its sequence number, teardown keeps in-flight copies
 # until a receive under way ends (also through a real TsnetAccept), closing the server shuts its
-# listeners down and publishes no new one, two accepts at once each read a whole record, and no
-# accept reads after a damaged record. Each of twelve mutations of the patched source makes its
-# own test fail (its "--- FAIL" line, not just any failure): a lock held across the send, a
-# partial record not terminal, every accept error terminal, a lost descriptor's copy not released,
-# a drain during a receive, TsnetClose leaving listeners up, the sender closing its copy at once,
-# unserialized reads, a damaged stream read again, an accept not registered, and a listener
-# published after its server closed (two ways).
+# listeners down, publishes no new one and starts nothing, two accepts at once each read a whole
+# record, no accept reads after a damaged record, and accepts failing at once on one server record
+# their errors without a data race. Each of fourteen mutations of the patched source makes its own
+# test print "--- FAIL" (a timeout does not count): a lock held across the send, a partial record
+# not terminal, every accept error terminal, a lost descriptor's copy not released, a drain during
+# a receive, TsnetClose leaving listeners up, the sender closing its copy at once, unserialized
+# reads, a damaged stream read again, an accept not registered, a listener published after its
+# server closed (two ways), a start after close, and an unguarded lastErr (under -race).
 #
 # Upstream's end-to-end TestGetRemoteAddr (three tsnet nodes, 200 connections each run) failed
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
@@ -68,7 +69,8 @@ for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRe
   TestAnEmptyNonBlockingAcceptLeavesTheListenerUp TestARecordWithoutItsDescriptorReleasesOurCopy \
   TestTeardownKeepsInFlightCopiesUntilAReceiveUnderWayEnds TestClosingTheServerShutsItsListenersDown \
   TestConcurrentAcceptsEachReadAWholeRecord TestNoAcceptReadsAfterADamagedRecord \
-  TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed; do
+  TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed \
+  TestAClosedServerStartsNothing TestConcurrentFailedAcceptsOnOneServer; do
   grep -q "^--- PASS: $t " "$log" || { echo "$t did not pass (skipped or missing; $log)" >&2; exit 1; }
 done
 passed=$(grep -c '^--- PASS' "$log")

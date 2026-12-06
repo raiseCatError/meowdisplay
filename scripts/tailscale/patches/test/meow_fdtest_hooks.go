@@ -168,3 +168,6 @@ func meowTestSibling(l *listener, goSide int) *listener {
 
 // meowTestPublish publishes l under number, as TsnetListen does; false if its server was closed.
 func meowTestPublish(l *listener, number int) bool { return l.publish(C.int(number)) }
+
+// meowTestBeginStart asks to start l's server, as TsnetListen does before it listens.
+func meowTestBeginStart(l *listener) bool { return l.s.beginStart() }
