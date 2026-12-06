@@ -1,5 +1,5 @@
 diff --git a/tailscale.go b/tailscale.go
-index 83eb247..b9457c0 100644
+index 83eb247..ac99d39 100644
 --- a/tailscale.go
 +++ b/tailscale.go
 @@ -10,7 +10,9 @@ import "C"
@@ -12,7 +12,7 @@ index 83eb247..b9457c0 100644
  	"fmt"
  	"io"
  	"net"
-@@ -40,9 +42,22 @@ var servers struct {
+@@ -40,9 +42,30 @@ var servers struct {
  }
  
  type server struct {
@@ -25,10 +25,18 @@ index 83eb247..b9457c0 100644
  	lastErr string
 -	started bool
 +	// started: a start was requested (TsnetStart, TsnetUp, or the implicit
-+	// one in TsnetListen and TsnetDial), set before it begins. stopping:
-+	// TsnetClose has begun; no start begins after it.
++	// one in a listen, dial, loopback, status or funnel call), set before it
++	// begins. stopping: TsnetClose has begun; no start begins after it.
++	// starting counts the calls inside the start gate; idle (on mu) wakes
++	// TsnetClose when the last leaves it.
 +	started  bool
 +	stopping bool
++	starting int
++	idle     *sync.Cond
++	// ctx is TsnetUp's: TsnetClose cancels it, so an Up waiting for a
++	// login or approval returns.
++	ctx    context.Context
++	cancel context.CancelFunc
 +	// closed is set by TsnetClose under listeners.mu, in the same critical
 +	// section that collects the server's listeners to shut down; TsnetListen
 +	// publishes a listener under listeners.mu only while it is false, so
@@ -37,7 +45,7 @@ index 83eb247..b9457c0 100644
  }
  
  func getServer(sd C.int) *server {
-@@ -65,32 +80,210 @@ type listener struct {
+@@ -65,32 +88,210 @@ type listener struct {
  	// m maps the fd number C holds for an accepted connection (not our
  	// sender-side number; recvmsg installs a new one) to its remote IP.
  	m map[C.int]string
@@ -256,7 +264,7 @@ index 83eb247..b9457c0 100644
  // conns tracks all the pipe(2)s allocated via tsnet_dial.
  var conns struct {
  	mu sync.Mutex
-@@ -104,6 +297,8 @@ type conn struct {
+@@ -104,6 +305,8 @@ type conn struct {
  }
  
  func (s *server) recErr(err error) C.int {
@@ -265,7 +273,7 @@ index 83eb247..b9457c0 100644
  	if err == nil {
  		s.lastErr = ""
  		return 0
-@@ -112,6 +307,35 @@ func (s *server) recErr(err error) C.int {
+@@ -112,6 +315,63 @@ func (s *server) recErr(err error) C.int {
  	return -1
  }
  
@@ -275,8 +283,10 @@ index 83eb247..b9457c0 100644
 +	s.mu.Unlock()
 +}
 +
-+// beginStart records that a call may start the server, before it does;
-+// false once TsnetClose has begun, so it then never starts.
++// beginStart enters the start gate: a call that may start the server
++// (initialize tsnet) does so between beginStart and endStart. It is false
++// once TsnetClose has begun, so nothing starts after it. The gate spans only
++// the start, never a wait for the tailnet (a dial, Up's login).
 +func (s *server) beginStart() bool {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
@@ -284,15 +294,41 @@ index 83eb247..b9457c0 100644
 +		return false
 +	}
 +	s.started = true
++	s.starting++
 +	return true
 +}
 +
-+// beginStop marks the server stopping and reports whether a start was ever
-+// requested, so whether there is anything to close.
++func (s *server) endStart() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.starting--
++	if s.starting == 0 && s.idle != nil {
++		s.idle.Broadcast()
++	}
++}
++
++// start runs the gated start for a call about to use the server.
++func (s *server) start() error {
++	if !s.beginStart() {
++		return errServerClosed
++	}
++	defer s.endStart()
++	return s.s.Start()
++}
++
++// beginStop marks the server stopping, waits until no call is inside the
++// start gate, and reports whether a start was ever requested, so whether
++// there is anything to close.
 +func (s *server) beginStop() (started bool) {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
 +	s.stopping = true
++	if s.idle == nil {
++		s.idle = sync.NewCond(&s.mu)
++	}
++	for s.starting > 0 {
++		s.idle.Wait()
++	}
 +	return s.started
 +}
 +
@@ -301,36 +337,43 @@ index 83eb247..b9457c0 100644
  //export TsnetNewServer
  func TsnetNewServer() C.int {
  	servers.mu.Lock()
-@@ -137,11 +361,10 @@ func TsnetStart(sd C.int) C.int {
+@@ -127,6 +387,8 @@ func TsnetNewServer() C.int {
+ 	sd := servers.next
+ 	servers.next++
+ 	s := &server{s: &tsnet.Server{}}
++	s.idle = sync.NewCond(&s.mu)
++	s.ctx, s.cancel = context.WithCancel(context.Background())
+ 	servers.m[sd] = s
+ 	return (C.int)(sd)
+ }
+@@ -137,11 +399,7 @@ func TsnetStart(sd C.int) C.int {
  	if s == nil {
  		return C.EBADF
  	}
 -	err := s.s.Start()
 -	if err == nil {
 -		s.started = true
-+	if !s.beginStart() {
-+		return s.recErr(errServerClosed)
- 	}
+-	}
 -	return s.recErr(err)
-+	return s.recErr(s.s.Start())
++	return s.recErr(s.start())
  }
  
  //export TsnetUp
-@@ -150,10 +373,10 @@ func TsnetUp(sd C.int) C.int {
+@@ -150,10 +408,10 @@ func TsnetUp(sd C.int) C.int {
  	if s == nil {
  		return C.EBADF
  	}
 -	_, err := s.s.Up(context.Background()) // cancellation is via TsnetClose
 -	if err == nil {
 -		s.started = true
-+	if !s.beginStart() {
-+		return s.recErr(errServerClosed)
++	if err := s.start(); err != nil {
++		return s.recErr(err)
  	}
-+	_, err := s.s.Up(context.Background()) // cancellation is via TsnetClose
++	_, err := s.s.Up(s.ctx) // TsnetClose cancels s.ctx
  	return s.recErr(err)
  }
  
-@@ -170,12 +393,31 @@ func TsnetClose(sd C.int) C.int {
+@@ -170,12 +428,32 @@ func TsnetClose(sd C.int) C.int {
  		return C.EBADF
  	}
  
@@ -353,18 +396,19 @@ index 83eb247..b9457c0 100644
 -	// TODO: close related listeners / conns.
 -	if !s.started {
 +	// TODO: close related conns.
++	if s.cancel != nil {
++		s.cancel() // an Up waiting for the tailnet returns
++	}
 +	if !s.beginStop() {
  		// Server was never started, nothing to close.
  		return 0
  	}
-+	// A start may still be under way (a listen or dial starts the server):
-+	// Start returns once that init is done, starting nothing new, and Close
-+	// then stops what it made.
-+	s.s.Start()
++	// No start is under way now, and none begins: Close stops what was
++	// started (it also handles a server whose start failed or never ran).
  	if err := s.s.Close(); err != nil {
  		s.s.Logf("tailscale_close: failed with %v", err)
  		return -1
-@@ -231,7 +473,9 @@ func TsnetErrmsg(sd C.int, buf *C.char, buflen C.size_t) C.int {
+@@ -231,7 +509,9 @@ func TsnetErrmsg(sd C.int, buf *C.char, buflen C.size_t) C.int {
  		out[0] = '\x00'
  		return C.EBADF
  	}
@@ -374,14 +418,16 @@ index 83eb247..b9457c0 100644
  	if n >= len(out) {
  		out[len(out)-1] = '\x00' // always NUL-terminate
  		return C.ERANGE
-@@ -247,11 +491,13 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -247,11 +527,15 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  		return C.EBADF
  	}
  
 +	if !s.beginStart() {
 +		return s.recErr(errServerClosed)
 +	}
++	// tsnet checks the arguments before it starts the server.
  	ln, err := s.s.Listen(C.GoString(network), C.GoString(addr))
++	s.endStart()
  	if err != nil {
  		return s.recErr(err)
  	}
@@ -389,7 +435,7 @@ index 83eb247..b9457c0 100644
  
  	// The tailscale_listener we return to C is one side of a socketpair(2).
  	// We do this so we can proactively call ln.Accept in a goroutine and
-@@ -262,21 +508,30 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -262,21 +546,30 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  	// them.
  	fds, err := socketpair()
  	if err != nil {
@@ -428,7 +474,7 @@ index 83eb247..b9457c0 100644
  	cleanup := func() { listener.cleanup(fdC) }
  	go func() {
  		// fdC is never written to, so trying to read from sp blocks
-@@ -304,29 +559,22 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -304,29 +597,22 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  				continue
  			}
  			ip := extractIP(netConn.RemoteAddr().String())
@@ -463,7 +509,7 @@ index 83eb247..b9457c0 100644
  		}
  	}()
  
-@@ -334,30 +582,45 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+@@ -334,30 +620,45 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
  	return 0
  }
  
@@ -513,7 +559,7 @@ index 83eb247..b9457c0 100644
  	for n < len(data) {
  		nn, oobn, _, _, err := recv(listenerFd, data[n:], cbuf, recvFlags)
  		if err == syscall.EINTR {
-@@ -366,43 +629,70 @@ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd i
+@@ -366,43 +667,70 @@ func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd i
  			continue
  		}
  		if err != nil {
@@ -593,7 +639,7 @@ index 83eb247..b9457c0 100644
  	listeners.mu.Unlock()
  
  	if ln == nil {
-@@ -416,13 +706,14 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+@@ -416,13 +744,14 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
  	//
  	// The socketpair is a stream socket, so records are framed here:
  	// each read asks for the remaining bytes of the head record, with
@@ -612,7 +658,7 @@ index 83eb247..b9457c0 100644
  	closeOnExec(fd)
  
  	// the entry must exist before C can learn this fd number
-@@ -525,7 +816,7 @@ func TsnetGetRemoteAddr(listener C.int, conn C.int, buf *C.char, buflen C.size_t
+@@ -525,7 +854,7 @@ func TsnetGetRemoteAddr(listener C.int, conn C.int, buf *C.char, buflen C.size_t
  	ip, ok := l.m[conn]
  	if !ok {
  		// set errmsg too: EBADF with an empty message is not debuggable
@@ -621,12 +667,12 @@ index 83eb247..b9457c0 100644
  		out[0] = '\x00'
  		return C.EBADF
  	}
-@@ -552,11 +843,13 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
+@@ -552,11 +881,13 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
  	if s == nil {
  		return C.EBADF
  	}
-+	if !s.beginStart() {
-+		return s.recErr(errServerClosed)
++	if err := s.start(); err != nil {
++		return s.recErr(err)
 +	}
  	netConn, err := s.s.Dial(context.Background(), C.GoString(network), C.GoString(addr))
  	if err != nil {
@@ -634,6 +680,38 @@ index 83eb247..b9457c0 100644
  	}
 -	s.started = true
  	fd, err := newConn(s, netConn)
+ 	if err != nil {
+ 		return s.recErr(err)
+@@ -659,7 +990,11 @@ func TsnetLoopback(sd C.int, addrOut *C.char, addrLen C.size_t, proxyOut *C.char
+ 	if s == nil {
+ 		return C.EBADF
+ 	}
++	if !s.beginStart() {
++		return s.recErr(errServerClosed)
++	}
+ 	addr, proxyCred, localAPICred, err := s.s.Loopback()
++	s.endStart()
+ 	if err != nil {
+ 		return s.recErr(err)
+ 	}
+@@ -704,6 +1039,9 @@ func TsnetStatusJSON(sd C.int, jsonOut **C.char) C.int {
+ 	// Loopback()'s TCP listener it cannot be reclaimed by the OS while
+ 	// the process is suspended (iOS), so status reads keep working on
+ 	// long-lived nodes.
++	if err := s.start(); err != nil {
++		return s.recErr(err)
++	}
+ 	lc, err := s.s.LocalClient()
+ 	if err != nil {
+ 		return s.recErr(err)
+@@ -730,6 +1068,9 @@ func TsnetEnableFunnelToLocalhostPlaintextHttp1(sd C.int, localhostPort C.int) C
+ 	}
+ 
+ 	ctx := context.Background()
++	if err := s.start(); err != nil {
++		return s.recErr(err)
++	}
+ 	lc, err := s.s.LocalClient()
  	if err != nil {
  		return s.recErr(err)
 diff --git a/tailscale.h b/tailscale.h

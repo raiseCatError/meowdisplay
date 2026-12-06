@@ -8,8 +8,12 @@ package main
 import "C"
 
 import (
+	"context"
 	"net"
 	"os"
+	"sync"
+
+	"tailscale.com/tsnet"
 )
 
 func meowTestNewConn(s *server, c net.Conn) (int, error) {
@@ -171,3 +175,37 @@ func meowTestPublish(l *listener, number int) bool { return l.publish(C.int(numb
 
 // meowTestBeginStart asks to start l's server, as TsnetListen does before it listens.
 func meowTestBeginStart(l *listener) bool { return l.s.beginStart() }
+
+// meowTestNewServer makes a server with TsnetNewServer, its state in dir; never started here.
+func meowTestNewServer(dir string) int {
+	sd := TsnetNewServer()
+	TsnetSetDir(sd, C.CString(dir))
+	return int(sd)
+}
+
+func meowTestListen(sd int, network, addr string) int {
+	var out C.int
+	return int(TsnetListen(C.int(sd), C.CString(network), C.CString(addr), &out))
+}
+
+func meowTestClose(sd int) int { return int(TsnetClose(C.int(sd))) }
+
+// meowTestUpContext returns the context TsnetUp would wait with.
+func meowTestUpContext(sd int) context.Context { return getServer(C.int(sd)).ctx }
+
+// meowTestGatedServer returns a registered server (never started) and its number.
+func meowTestGatedServer() (*server, int) {
+	s := &server{s: &tsnet.Server{}}
+	s.idle = sync.NewCond(&s.mu)
+	servers.mu.Lock()
+	defer servers.mu.Unlock()
+	if servers.m == nil {
+		servers.m = map[C.int]*server{}
+	}
+	sd := C.int(1<<20 + 1)
+	servers.m[sd] = s
+	return s, int(sd)
+}
+
+func meowTestEnterStart(s *server) bool { return s.beginStart() }
+func meowTestLeaveStart(s *server)      { s.endStart() }

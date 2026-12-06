@@ -13,6 +13,7 @@ package main
 
 import (
 	"encoding/binary"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -646,4 +647,54 @@ func TestConcurrentFailedAcceptsOnOneServer(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Deterministic: a first listen that tsnet rejects before starting leaves nothing to start at
+// close (round 4, finding 2), and closing cancels the context a TsnetUp waits with (round 4,
+// finding 3). Offline: the server is never started, so nothing contacts a control server.
+func TestClosingAfterARejectedListenStartsNothing(t *testing.T) {
+	dir := t.TempDir()
+	sd := meowTestNewServer(dir)
+	if rc := meowTestListen(sd, "bogus", ":9003"); rc == 0 {
+		t.Fatal("a listen on an unknown network succeeded")
+	}
+	ctx := meowTestUpContext(sd)
+	if rc := meowTestClose(sd); rc != 0 {
+		t.Fatalf("TsnetClose: %d", rc)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("TsnetClose left TsnetUp's context live")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("closing started the server: its state directory has %d entries", len(entries))
+	}
+}
+
+// TsnetClose waits while a call is inside the start gate, then closes. Correct code never fails
+// this; the 200 ms only bounds how long a close that does not wait has to show itself.
+func TestCloseWaitsForAStartUnderWay(t *testing.T) {
+	s, sd := meowTestGatedServer()
+	if !meowTestEnterStart(s) {
+		t.Fatal("the start gate refused before any close")
+	}
+	closed := make(chan int, 1)
+	go func() { closed <- meowTestClose(sd) }()
+	select {
+	case <-closed:
+		meowTestLeaveStart(s)
+		t.Fatal("TsnetClose returned while a start was under way")
+	case <-time.After(200 * time.Millisecond):
+	}
+	meowTestLeaveStart(s)
+	select {
+	case rc := <-closed:
+		if rc != 0 {
+			t.Fatalf("TsnetClose: %d", rc)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("TsnetClose did not finish after the start left the gate")
+	}
+	if meowTestEnterStart(s) {
+		t.Fatal("a start entered the gate after close")
+	}
 }

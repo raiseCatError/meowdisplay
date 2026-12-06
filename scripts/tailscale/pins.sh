@@ -16,12 +16,13 @@ LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # listener socket is closed only by its last user and no send holds a lock, so a shutdown
 # (TsnetClose's, or after a record that could not be read whole) wakes a blocked send; a receive
 # under way keeps the in-flight copies until it ends; one accept reads at a time, and none after a
-# damaged record; a closed server publishes no new listener and starts nothing (TsnetClose waits
-# for a start under way, then closes it); lastErr is guarded. Not filed upstream yet.
+# damaged record; a closed server publishes no new listener and starts nothing (every call that
+# can start it passes a gate that TsnetClose closes and waits for, and TsnetClose cancels TsnetUp);
+# lastErr is guarded. Not filed upstream yet.
 PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
-  0003-accept-in-flight.patch=987d47f44d89058675c0c86cf2819d5e86e490618ff0478362aa2331fc76db1d
+  0003-accept-in-flight.patch=3fd48b379a6929e0944e968a8db44642ae738dd6687993c73685ebaedc8642a8
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
 # so a build that recorded a patch it did not apply fails there. build-libtailscale.sh refuses a

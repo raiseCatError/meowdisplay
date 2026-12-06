@@ -17,19 +17,22 @@
 # the listener down, an empty non-blocking accept (EAGAIN) leaves it up, a record whose descriptor
 # was dropped still releases our copy by its sequence number, teardown keeps in-flight copies
 # until a receive under way ends (also through a real TsnetAccept), closing the server shuts its
-# listeners down, publishes no new one and starts nothing, two accepts at once each read a whole
-# record, no accept reads after a damaged record, and accepts failing at once on one server record
-# their errors without a data race. Each of fourteen mutations of the patched source makes its own
-# test print "--- FAIL" (a timeout does not count): a lock held across the send, a partial record
-# not terminal, every accept error terminal, a lost descriptor's copy not released, a drain during
-# a receive, TsnetClose leaving listeners up, the sender closing its copy at once, unserialized
-# reads, a damaged stream read again, an accept not registered, a listener published after its
-# server closed (two ways), a start after close, and an unguarded lastErr (under -race).
+# listeners down, publishes no new one and starts nothing, waits for a start under way, starts
+# nothing after a rejected first listen and cancels a waiting TsnetUp, two accepts at once each
+# read a whole record, no accept reads after a damaged record, and accepts failing at once on one
+# server record their errors without a data race. Each of sixteen mutations of the patched source
+# makes its own test print "--- FAIL" (a timeout does not count): a lock held across the send, a
+# partial record not terminal, every accept error terminal, a lost descriptor's copy not released,
+# a drain during a receive, TsnetClose leaving listeners up, the sender closing its copy at once,
+# unserialized reads, a damaged stream read again, an accept not registered, a listener published
+# after its server closed (two ways), a start after close, a close that does not wait for a start,
+# an Up close does not cancel, and an unguarded lastErr (under -race).
 #
 # Upstream's end-to-end TestGetRemoteAddr (three tsnet nodes, 200 connections each run) failed
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
-# with 0001 and 0002, 0 of 100 with 0003 too (round-robin, 2026-12-06), and 0 of 100 with the
-# first rework of 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails the step.
+# with 0001 and 0002, 0 of 100 with 0003 too (round-robin, 2026-12-06), and 0 of 100 with each of
+# the three reworks of 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails
+# the step.
 #
 # Then the whole package runs once more under the race detector (TestGetRemoteAddr included); a
 # data race fails the step.
@@ -70,7 +73,8 @@ for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRe
   TestTeardownKeepsInFlightCopiesUntilAReceiveUnderWayEnds TestClosingTheServerShutsItsListenersDown \
   TestConcurrentAcceptsEachReadAWholeRecord TestNoAcceptReadsAfterADamagedRecord \
   TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed \
-  TestAClosedServerStartsNothing TestConcurrentFailedAcceptsOnOneServer; do
+  TestAClosedServerStartsNothing TestConcurrentFailedAcceptsOnOneServer \
+  TestClosingAfterARejectedListenStartsNothing TestCloseWaitsForAStartUnderWay; do
   grep -q "^--- PASS: $t " "$log" || { echo "$t did not pass (skipped or missing; $log)" >&2; exit 1; }
 done
 passed=$(grep -c '^--- PASS' "$log")
