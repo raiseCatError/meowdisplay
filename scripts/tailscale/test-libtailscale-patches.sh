@@ -30,7 +30,9 @@ printf '{"Replace":{"%s":"%s","%s":"%s"}}\n' \
 # The regression tests must run, not skip: -v output is checked for each by name.
 log="$work/patch-tests.log"
 (cd "$patched" && CGO_ENABLED=1 go test -overlay "$overlay" -tags meow_fdtest,ts_omit_logtail -count=1 -v . ) >"$log" 2>&1 ||
-  { grep -E '^(--- FAIL|FAIL)|_test\.go:[0-9]+:' "$log" >&2; echo "libtailscale tests failed ($log)" >&2; exit 1; }
+  { grep -E '^(--- FAIL|FAIL)|_test\.go:[0-9]+:|\.go:[0-9]+:[0-9]+: ' "$log" | head -40 >&2
+    grep -q '\[build failed\]' "$log" && tail -40 "$log" >&2
+    echo "libtailscale tests failed ($log)" >&2; exit 1; }
 for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRecordIsAcceptedWithItsDescriptor \
   TestTruncatedRecordClosesTheReceivedDescriptor TestConnCleanupAfterFDReuse TestRecvAcceptRecordSplitRead \
   TestRecvAcceptRecordEINTR TestRecvAcceptRecordClosesFdsOnError TestConn TestGetRemoteAddr \

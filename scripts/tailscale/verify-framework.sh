@@ -40,6 +40,17 @@ for file in "$here"/patches/*.patch; do
     fail "$(basename "$file") is not in BUILD-INFO with its current checksum"
 done
 
+# Each pinned patch names a function it adds (a build can record a patch it never applied).
+patch_symbols=()
+for entry in "${PATCHES[@]}"; do
+  symbol=""
+  for marker in "${PATCH_SYMBOLS[@]}"; do [[ "${marker%%=*}" == "${entry%%=*}" ]] && symbol=${marker#*=}; done
+  [[ -n "$symbol" ]] || fail "pins.sh gives no PATCH_SYMBOLS entry for ${entry%%=*}"
+  patch_symbols+=("$symbol")
+done
+thin=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-framework.XXXXXX")
+trap 'rm -rf "$thin"' EXIT
+
 # The symbols the apps resolve with dlsym, read from the loader itself so the two can't drift.
 required=$(grep -oE 'symbol\("tailscale_[a-z_]+"' "$root/Shared/TailnetLibrary.swift" | sed -E 's/symbol\("(.*)"/_\1/' | sort -u)
 [[ $(wc -l <<<"$required") -ge 10 ]] || fail "could not read the required symbols from Shared/TailnetLibrary.swift"
@@ -73,8 +84,20 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
     missing=$(comm -23 <(echo "$required") <(echo "$exports"))
     [[ -z "$missing" ]] || fail "$id/$a lacks symbols the apps resolve: $missing"
   done
-  # ts_omit_logtail leaves no upload endpoint behind.
-  if strings -a "$binary" | grep -q 'log\.tailscale\.com'; then fail "$id: contains log.tailscale.com"; fi
+  # Read per architecture: the patched functions are in each, the log uploader in none.
+  for a in $archs; do
+    lipo "$binary" -thin "$a" -output "$thin/$a" 2>/dev/null || cp "$binary" "$thin/$a"
+    strings -a "$thin/$a" >"$thin/$a.strings"   # to a file: grep -q would end the pipe early (pipefail)
+    for symbol in "${patch_symbols[@]}"; do
+      grep -qF "$symbol" "$thin/$a.strings" || fail "$id/$a lacks $symbol: a pinned patch is not in this build"
+    done
+    # ts_omit_logtail builds logtail's stub instead of its uploader (logtail.go), so none of the
+    # uploader's functions is linked. (The host name alone proves nothing: net/tlsdial compares
+    # against it, and only some architectures keep that string.)
+    if grep -qE 'tailscale\.com/logtail\.\(\*Logger\)\.(upload|sendLocked|drainPending)' "$thin/$a.strings"; then
+      fail "$id/$a: contains logtail's log uploader"
+    fi
+  done
   [[ "$(plutil -extract CFBundleExecutable raw "$fw/$res/Info.plist")" == MeowTailnet ]] || fail "$id: CFBundleExecutable"
   [[ "$(plutil -extract "$minkey" raw "$fw/$res/Info.plist")" == "$minos" ]] || fail "$id: $minkey is not $minos"
   plutil -lint "$fw/$res/PrivacyInfo.xcprivacy" >/dev/null || fail "$id: privacy manifest does not parse"

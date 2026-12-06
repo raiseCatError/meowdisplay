@@ -29,6 +29,12 @@ fresh
 "$here/verify-framework.sh" "$work/b" >/dev/null || { echo "error: the intact copy does not verify" >&2; exit 1; }
 sed -i '' 's/^patch 0002-listener-cleanup.patch .*/patch 0002-listener-cleanup.patch 0000/' "$work/b/BUILD-INFO.txt"
 caught "a build without the pinned listener patch" "$here/verify-framework.sh" "$work/b"
+# Same length, so the Mach-O stays well formed and only the patched function's name is gone.
+fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$mac_fw/MeowTailnet"
+caught "a build that records the fd patch without its code" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/tailscale\.com\/logtail\/filch\.\(\*Filch\)\.Close/tailscale.com\/logtail.(*Logger).sendLocked/' \
+  "$xcf/ios-arm64/MeowTailnet.framework/MeowTailnet"
+caught "a build with logtail's uploader" "$here/verify-framework.sh" "$work/b"
 fresh; sed -i '' 's/ts_omit_logtail,//' "$work/b/BUILD-INFO.txt"
 caught "a build with log upload" "$here/verify-framework.sh" "$work/b"
 fresh; printf '\n' >> "$xcf/ios-arm64/MeowTailnet.framework/PrivacyInfo.xcprivacy"

@@ -14,6 +14,12 @@ PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
 )
+# A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
+# so a build that recorded a patch it did not apply fails there.
+PATCH_SYMBOLS=(
+  0001-fd-ownership.patch=main.recvAcceptRecord
+  0002-listener-cleanup.patch='main.(*listener).cleanup'
+)
 # The oldest systems the framework runs on: Go 1.27 needs macOS 13; the iOS apps need 16.4.
 MACOS_TARGET=13.0   # the Go 1.27 floor; the sender needs 14.0, the Mac receiver 12.0 (gated at run time)
 IOS_TARGET=16.4

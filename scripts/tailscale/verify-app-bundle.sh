@@ -39,11 +39,11 @@ name=$(basename "$app")
 others=()
 while IFS= read -r -d '' file; do
   [[ "$file" == "$frameworks/MeowTailnet.framework/"* ]] && continue
-  file -b "$file" | grep -q 'Mach-O' && others+=("$file")
+  file -b "$file" | grep 'Mach-O' >/dev/null && others+=("$file")
 done < <(find "$app" -type f -perm -u+x -print0)
 (( ${#others[@]} > 0 )) || fail "found no executables in $app"
 for file in "${others[@]}"; do
-  if otool -L "$file" | grep -q 'MeowTailnet'; then fail "${file#"$app"/} links MeowTailnet (it must only be loaded with dlopen)"; fi
+  if otool -L "$file" | grep 'MeowTailnet' >/dev/null; then fail "${file#"$app"/} links MeowTailnet (it must only be loaded with dlopen)"; fi
 done
 
 if [[ "$mode" == absent ]]; then

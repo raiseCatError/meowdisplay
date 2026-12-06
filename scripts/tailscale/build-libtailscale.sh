@@ -84,7 +84,12 @@ patch_info=()
 for entry in "${PATCHES[@]}"; do
   name=${entry%%=*} sum=${entry#*=}
   echo "$sum  $here/patches/$name" | shasum -a 256 -c - >/dev/null
-  (cd "$patched" && git apply --whitespace=nowarn "$here/patches/$name")
+  # git apply inside another repository's tree (this checkout, when OUT_DIR is in it) skips every
+  # path it considers outside the current directory and still exits 0, so discovery stops at the
+  # export, and each patch must then reverse-apply cleanly: applied, all of it.
+  (cd "$patched" && GIT_CEILING_DIRECTORIES=$(dirname "$patched") git apply --whitespace=nowarn "$here/patches/$name")
+  (cd "$patched" && GIT_CEILING_DIRECTORIES=$(dirname "$patched") git apply --check --reverse "$here/patches/$name") ||
+    { echo "error: $name did not apply to $LIBTAILSCALE_COMMIT" >&2; exit 1; }
   patch_info+=("patch $name $sum")
 done
 

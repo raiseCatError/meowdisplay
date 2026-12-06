@@ -35,7 +35,7 @@ trap 'touch "$control_dir/stop"; wait $control_pid 2>/dev/null || true' EXIT
 xcrun swiftc -O -swift-version 6 -parse-as-library -module-cache-path "$work/module-cache" \
   "$repo/Shared/TailnetNode.swift" "$repo/Shared/TailnetRelay.swift" "$repo/Shared/TailnetLibrary.swift" \
   "$repo/Shared/LibTailscaleNode.swift" "$repo/scripts/tailscale/interop/main.swift" -o "$work/interop"
-if otool -L "$work/interop" | grep -q MeowTailnet; then
+if otool -L "$work/interop" | grep MeowTailnet >/dev/null; then
   echo "FAIL the interop binary links MeowTailnet: it must load it only when needed" >&2; exit 1
 fi
 
