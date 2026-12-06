@@ -117,20 +117,48 @@ check_slice() {   # ID BINARY_RELATIVE RESOURCES_RELATIVE ARCHS PLATFORM MINOS M
   echo "ok $id: $archs, $platform $minos, $(stat -f %z "$binary") bytes"
 }
 
-# The modules a Go binary records it was built from ("path version", one per line), read from its
-# build info without a Go toolchain. Fails if there is none.
+# The modules a Go binary records it was built from ("path version", one per line), parsed from its
+# build info as debug/buildinfo does, without a Go toolchain: exactly one header, the inline
+# (flags & 2) format, the module record between Go's sentinels. Fails on anything else, and on a
+# replaced module (=>), which the notices would not describe.
 embedded_modules() {   # THIN_BINARY -> stdout
-  python3 -I - "$1" <<'PY'
-import re, sys
+  python3 -I - "$1" "$GO_VERSION" <<'PY'
+import sys
 data = open(sys.argv[1], "rb").read()
-at = data.find(b"\xff Go buildinf:")
-if at < 0:
-    sys.exit("no Go build info")
-mods = re.findall(rb"\ndep\t([^\t\n]+)\t([^\t\n]+)", data[at:at + (1 << 20)])
-if not mods:
+magic = b"\xff Go buildinf:"
+if data.count(magic) != 1:
+    sys.exit(f"{data.count(magic)} Go build info headers, expected 1")
+at = data.find(magic)
+if at % 16 or data[at + 15] & 2 == 0:
+    sys.exit("Go build info is not in the inline format")
+def uvarint(pos):
+    value = shift = 0
+    while True:
+        byte = data[pos]; pos += 1
+        value |= (byte & 0x7F) << shift; shift += 7
+        if byte < 0x80:
+            return value, pos
+n, pos = uvarint(at + 32)
+version = data[pos:pos + n].decode(); pos += n
+if version != "go" + sys.argv[2]:
+    sys.exit(f"built with {version}, expected go{sys.argv[2]}")
+n, pos = uvarint(pos)
+mod = data[pos:pos + n]
+start = b"0w\xaf\x0c\x92t\x08\x02A\xe1\xc1\x07\xe6\xd6\x18\xe6"
+end = b"\xf92C1\x86\x18 r\x00\x82B\x10A\x16\xd8\xf2"
+if len(mod) < 33 or not mod.startswith(start) or not mod.endswith(b"\n" + end):
+    sys.exit("the module record lacks Go's sentinels")
+deps = 0
+for line in mod[16:-16].decode().splitlines():
+    fields = line.split("\t")
+    if fields[0] == "=>":
+        sys.exit(f"a replaced module: {line}")
+    if fields[0] == "dep":
+        if len(fields) < 3:
+            sys.exit(f"a malformed module line: {line}")
+        print(fields[1], fields[2]); deps += 1
+if deps == 0:
     sys.exit("no modules in the Go build info")
-for path, version in mods:
-    print(path.decode(), version.decode())
 PY
 }
 

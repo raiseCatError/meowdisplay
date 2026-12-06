@@ -107,9 +107,13 @@ if [[ -f "$(dirname "$info")/_CodeSignature/CodeResources" || -f "$app/_CodeSign
   # A notarized Mac app needs the hardened runtime on every Mach-O (scripts/release/verify-mac-artifact.sh).
   # embed-framework.sh asks for it; checked here too because the Developer ID export re-signs nested
   # code, so the release's export check (fastlane check_tailnet) catches a lost flag before notarizing.
+  # Per architecture: codesign shows only the host's by default.
   if [[ $platform == macos ]]; then
-    flags=$(codesign -dvvv "$fw" 2>&1 | sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\(.*\)).*/\1/p')
-    [[ ",$flags," == *,runtime,* ]] || fail "the framework is signed without the hardened runtime (${flags:-no flags})"
+    archs=$(lipo -archs "$fw/$binary_rel") || fail "lipo cannot read the framework's architectures"
+    for arch in $archs; do
+      flags=$(codesign -dvvv --architecture "$arch" "$fw" 2>&1 | sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\(.*\)).*/\1/p')
+      [[ ",$flags," == *,runtime,* ]] || fail "the framework's $arch code is signed without the hardened runtime (${flags:-no flags})"
+    done
   fi
   signed="signed ($(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p;s/^TeamIdentifier=/team /p' | paste -sd' ' -))"
 else

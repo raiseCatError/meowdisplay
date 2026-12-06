@@ -9,6 +9,8 @@ set -euo pipefail
 [[ $# -eq 1 ]] || { sed -n '7p' "$0" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(cd "$1" && pwd)
+# The cases set these themselves; a caller's (CI exports MEOW_TAILNET_REFERENCE) would change them.
+unset MEOW_TAILNET_REFERENCE MEOW_TAILNET_CHECKED_BY_DIGEST
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/packaging-checks.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 passed=0
@@ -17,6 +19,13 @@ caught() {   # NAME COMMAND...: the command must fail
   local reason
   if reason=$("$@" 2>&1 >/dev/null); then echo "error: not caught: $name" >&2; exit 1; fi
   passed=$((passed + 1)); echo "caught: $name: $(grep -m1 'error' <<<"$reason" | cut -c1-140)"
+}
+caught_with() {   # NAME PATTERN COMMAND...: the command must fail with a message matching PATTERN
+  local name=$1 pattern=$2; shift 2
+  local reason
+  if reason=$("$@" 2>&1 >/dev/null); then echo "error: not caught: $name" >&2; exit 1; fi
+  grep -qE "$pattern" <<<"$reason" || { echo "error: $name failed for another reason: $reason" >&2; exit 1; }
+  passed=$((passed + 1)); echo "caught: $name: $(grep -m1 -E "$pattern" <<<"$reason" | cut -c1-140)"
 }
 fresh() {   # a copy of the build in $work/b
   rm -rf "$work/b"; mkdir -p "$work/b"
@@ -55,13 +64,15 @@ fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/
 caught "a macOS slice without x86_64" "$here/verify-framework.sh" "$work/b"
 # BUILD-INFO.txt from one run beside a slice from another (a platform-only rebuild, a stale cache).
 fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"
-caught "a slice changed after BUILD-INFO.txt was written" "$here/verify-framework.sh" "$work/b"
+caught_with "a slice changed after BUILD-INFO.txt was written" "not the one BUILD-INFO.txt records" "$here/verify-framework.sh" "$work/b"
 fresh; sed -i '' '/^slice ios-arm64 /d' "$work/b/BUILD-INFO.txt"
-caught "a BUILD-INFO.txt without a slice's digest" "$here/verify-framework.sh" "$work/b"
+caught_with "a BUILD-INFO.txt without a slice's digest" "ios-arm64: the binary is not the one" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\377 Go buildinf:\010\002' >> "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"; redigest
+caught_with "a slice with a second Go build info header" "2 Go build info headers" "$here/verify-framework.sh" "$work/b"
 fresh; perl -0777 -pi -e 's/\n==== filippo\.io\/edwards25519 .*?(?=\n==== )//s' "$mac_fw/Resources/NOTICES.txt"
-caught "notices without a module the binary links" "$here/verify-framework.sh" "$work/b"
+caught_with "notices without a module the binary links" "links filippo.io/edwards25519 v1.2.0, which NOTICES.txt doesn't cover" "$here/verify-framework.sh" "$work/b"
 fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"
-caught "notices with an empty license" "$here/verify-framework.sh" "$work/b"
+caught_with "notices with an empty license" "NOTICES.txt has an empty section" "$here/verify-framework.sh" "$work/b"
 
 # An app with the build embedded, as Xcode's build phase does it.
 fresh
@@ -186,6 +197,14 @@ codesign -f -s - --timestamp=none "$work/noruntime.app/Contents/Frameworks/MeowT
 codesign -f -s - --options runtime --timestamp=none "$work/noruntime.app" >/dev/null 2>&1
 dmg_app noruntime "$work/noruntime.app"
 caught "a DMG whose framework lacks the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+# The runtime on the host's architecture only: the x86_64 slice from the copy signed without it.
+cp -R "$work/signed.app" "$work/mixed.app"
+lipo -thin arm64 "$work/signed.app/$fw_bin" -output "$work/mixed-arm64"
+lipo -thin x86_64 "$work/noruntime.app/$fw_bin" -output "$work/mixed-x86_64"
+lipo -create "$work/mixed-arm64" "$work/mixed-x86_64" -output "$work/mixed.app/$fw_bin"
+codesign -f -s - --options runtime --timestamp=none "$work/mixed.app" >/dev/null 2>&1
+dmg_app mixed "$work/mixed.app"
+caught_with "a DMG whose framework lacks the hardened runtime on x86_64 only" "x86_64 code is signed without the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
 dmg_app unsigned "$app"
 caught "an unsigned app in a DMG" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
 ok_digest=$(MEOW_TAILNET_CHECKED_BY_DIGEST=1 "$here/verify-shipped-app.sh" "$good") ||
