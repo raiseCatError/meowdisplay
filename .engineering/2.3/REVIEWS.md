@@ -86,3 +86,27 @@ reviewer's sandbox could not write the T7 temp folder, so it did not run the Pyt
 | 5 | Low | With `qzq` and `n` defined, typing the internal placeholder `qzqvaqzq` gives a different (equally wrong) answer than before | **Rejected**: input that spells a placeholder collided before as well (with a different name); the old tie order came from Dictionary order and was not stable either. Recorded; a placeholder alphabet users can't type would close it |
 | 6 | Low | A disabled DEBUG probe was still created on the first touch | **Fixed** in 43edac96: callers check `isEnabled` first |
 | - | Confirmed | No stale-task race in the countdown (cancellation, clock origin and hold check on the MainActor); promotion rejects `platform-suite`; a missing platform test fails the plan; calculator equality and lexer unchanged | - |
+
+## R-007 (2026-12-06, session 2): Codex round 2, Tailscale, Android guard, Annex-B
+
+Ranges from 83d3b467: `feature/23-embedded-tailscale` ..b159b540, #368 ..06e42b4d, `perf/23-streaming-bench`
+..39eb325f. Brief and output: T7 `scratch/23-mission/reviews/s2-round2-{brief,codex}.md`. Static review, plus
+the reviewer's own model check of the Annex-B scan (88,573 short inputs).
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| A1 | High | Closing a tsnet listener could act on a recycled descriptor number while an accept still held it | **Fixed** a30417af: closed once, only after every accept has returned; `close()` only shuts it down |
+| A2 | High, upstream | libtailscale keys accepted-connection cleanup by a descriptor it already closed; a reused number skips cleanup of an earlier connection (Go-side socket and tailnet conn leak) | **Open, upstream** (the #21934 family). Not fixable from Swift. Blocks shipping: patch the pinned commit through the build overlay or wait for upstream |
+| A3 | High | Two starts, or start and logout, could race (two nodes on one state dir, erased state under a start); cancellation could leave a node running | **Fixed** a30417af: start, close and logout run serialized in unstructured tasks, in call order |
+| A4 | High | A peer record outlived its loopback socket, so a reused port could name the old peer; a literal loopback remote was accepted | **Fixed** a30417af: the record goes before the descriptors close (test checks it is gone when the app sees EOF); loopback addresses refused (test). Contract: look the peer up while the connection is open |
+| A5 | Medium | `closeAll` left outbound ports waiting; a negative timeout could wait forever; the timeout path freed its slot before closing | **Fixed** a30417af: 100 ms polls check `closed` (test: ends in < 2 s), timeout clamped, close before unreserve |
+| A6 | Medium | Start, status and listen ran blocking C calls on the caller's executor | **Fixed** for the adapter (a30417af). `deliverInbound` still connects synchronously to 127.0.0.1: callers use the accept thread; recorded |
+| A7 | Medium, upstream | A partial `recvmsg` in libtailscale's accept can leak a received descriptor | **Open, upstream**, as A2 |
+| A8 | Medium | The build script moved an existing checkout to the pin before checking it | **Fixed** a30417af: only a fresh clone is checked out; another commit or any change (ignored files too) is refused (both checked) |
+| A9 | Medium | The interop harness could print a live test login URL in a failure message, and its leak check did not run when a check failed | **Fixed** a30417af: URLs withheld from messages; the leak check always runs |
+| A10 | Low | A relay whose sockets could not get SO_NOSIGPIPE still relayed | **Fixed** a30417af: it ends at once |
+| B1 | Medium | The fixture recorded an already-admitted sender with `newConnection: true`; the live first hello passes false before the invitation is answered | **Fixed** 208c1275: first-connection hello, then the real `sessionInviteResponse` path, then admission |
+| B2 | Medium | Video Off was never recorded (the app's handler was missing), and the replay's collapsed state lists could pass without the lock or Video Off messages; `Other` was accepted blindly | **Fixed** 208c1275: the app handler is stood in by `setVideoEnabled`; the replay checks each step's events; types 2.0 ignores are an explicit list after `StreamSettingsWire`. Three fixture mutations caught |
+| B3 | Medium | `wakeInfo`'s install ID, IPv4 and subnet had no stand-ins | **Fixed** 208c1275 |
+| B4 | Medium | Deleting the fixture turned the CI step into a skip | **Fixed** 208c1275: the step fails if the recording or the replay test is missing |
+| C | - | Annex-B splitter: no findings | - |
