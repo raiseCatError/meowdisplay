@@ -18,6 +18,9 @@
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
 # with 0001 and 0002, 0 of 100 with 0003 too (round-robin, 2026-12-06). It runs 10 times here,
 # with no retry: any failure fails the step.
+#
+# Then the whole package runs once more under the race detector (TestGetRemoteAddr included); a
+# data race fails the step.
 set -euo pipefail
 [[ $# -eq 1 ]] || { sed -n '2,8p' "$0" >&2; exit 2; }
 out=$(cd "$1" && pwd)
@@ -61,4 +64,12 @@ if ! (cd "$patched" && CGO_ENABLED=1 go test -overlay "$overlay" -tags meow_fdte
 fi
 runs=$(grep -c '^--- PASS: TestGetRemoteAddr ' "$remote_log" || true)
 [[ $runs -eq 10 ]] || { echo "TestGetRemoteAddr passed $runs of 10 runs ($remote_log)" >&2; exit 1; }
-echo "ok libtailscale tests with the patches: $passed passed, TestGetRemoteAddr 10 of 10"
+race_log="$log.race"
+if ! (cd "$patched" && CGO_ENABLED=1 go test -race -overlay "$overlay" -tags meow_fdtest,ts_omit_logtail -count=1 -v . ) \
+    >"$race_log" 2>&1; then
+  grep -E -A12 '^WARNING: DATA RACE' "$race_log" | head -40 >&2 || true
+  grep -E '^(--- FAIL|FAIL)' "$race_log" | head -20 >&2 || true
+  echo "libtailscale tests failed under the race detector ($race_log)" >&2; exit 1
+fi
+! grep -q 'WARNING: DATA RACE' "$race_log" || { echo "data race reported ($race_log)" >&2; exit 1; }
+echo "ok libtailscale tests with the patches: $passed passed, TestGetRemoteAddr 10 of 10, race detector clean"
