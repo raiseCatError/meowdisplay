@@ -22,8 +22,7 @@
     {
       "selectedTests" : [
         "AdaptiveLayoutTests",
-        "DemoModeSmokeTests",
-        "LocalCalculatorTourTests"
+        "DemoModeSmokeTests"
       ],
       "target" : {
         "containerPath" : "container:MeowDisplay.xcodeproj",

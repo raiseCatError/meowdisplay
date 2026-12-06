@@ -10,9 +10,12 @@ them that is an ancestor of the pushed commit, and runs the job only if
 something it needs changed since. It never decides anything itself.
 
 Only completed jobs that passed count: a job that was skipped, failed,
-cancelled or is still running is no evidence. The iOS build is two steps of
-the mac job, so it counts only where both of those steps passed. Runs from
-another repository or another workflow file never count. Any API error exits
+cancelled or is still running is no evidence. `mac` counts where mac-tests
+passed and apple-builds' macOS receiver build step passed; the iOS build
+(ios_build) where apple-builds' two iOS steps passed. The `mac` job itself
+only judges those two, so it proves nothing (and runs from before the split,
+whose `mac` job did the work, give no anchors: their jobs run once more).
+Runs from another repository or another workflow file never count. Any API error exits
 non-zero without writing OUTPUT, and tests.yml then runs full CI.
 
 Usage: dev_anchors.py OUTPUT   (reads GH_TOKEN, GITHUB_REPOSITORY,
@@ -27,31 +30,48 @@ import urllib.request
 from typing import Callable, Iterable
 
 WORKFLOW = ".github/workflows/tests.yml"
-# Job name in tests.yml -> the classifier keys it proves.
+# Job name in tests.yml -> the classifier keys it proves on its own.
 JOB_KEYS = {
-    "mac": ("mac",),
     "ios-duo": ("ios_ui",),
     "android": ("android",),
     "release-tooling": ("release_tooling",),
     "press-kit": ("press_kit",),
 }
-# The mac job's steps that are the iOS build (ios_build). Both must have passed.
+# mac is the macOS tests job and a step of the builds job; ios_build is two steps of the
+# builds job. Every listed step must have passed, in a builds job that passed.
+MAC_TESTS_JOB = "mac-tests"
+BUILDS_JOB = "apple-builds"
+MAC_BUILD_STEPS = ("Build macOS receiver app",)
 IOS_BUILD_STEPS = ("Build iOS receiver app", "Check reserved-region SDK gate")
 KEYS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit")
 PER_KEY = 5
 RUNS = 30
 
 
-def proves(job: dict) -> tuple[str, ...]:
-    """The classifier keys one finished job proves passed (none unless it passed)."""
-    if job.get("status") != "completed" or job.get("conclusion") != "success":
-        return ()
-    keys = JOB_KEYS.get(job.get("name", ""), ())
-    if job.get("name") == "mac":
-        steps = {step.get("name"): step.get("conclusion") for step in job.get("steps") or []}
-        if all(steps.get(name) == "success" for name in IOS_BUILD_STEPS):
-            keys = keys + ("ios_build",)
-    return keys
+def passed(job: dict | None) -> bool:
+    return bool(job) and job.get("status") == "completed" and job.get("conclusion") == "success"
+
+
+def steps_passed(job: dict | None, names: tuple[str, ...]) -> bool:
+    if not passed(job):
+        return False
+    steps = {step.get("name"): step.get("conclusion") for step in job.get("steps") or []}
+    return all(steps.get(name) == "success" for name in names)
+
+
+def proves(jobs: list[dict]) -> tuple[str, ...]:
+    """The classifier keys one run's finished jobs prove passed."""
+    by_name = {job.get("name"): job for job in jobs}
+    keys: list[str] = []
+    for job in jobs:
+        if passed(job):
+            keys.extend(JOB_KEYS.get(job.get("name", ""), ()))
+    builds = by_name.get(BUILDS_JOB)
+    if passed(by_name.get(MAC_TESTS_JOB)) and steps_passed(builds, MAC_BUILD_STEPS):
+        keys.append("mac")
+    if steps_passed(builds, IOS_BUILD_STEPS):
+        keys.append("ios_build")
+    return tuple(keys)
 
 
 def anchors_from(runs: Iterable[dict], jobs_of: Callable[[dict], list], repository: str,
@@ -68,10 +88,9 @@ def anchors_from(runs: Iterable[dict], jobs_of: Callable[[dict], list], reposito
         if (run.get("head_repository") or {}).get("full_name") != repository:
             continue
         sha = run.get("head_sha", "")
-        for job in jobs_of(run):
-            for key in proves(job):
-                if sha not in found[key] and len(found[key]) < PER_KEY:
-                    found[key].append(sha)
+        for key in proves(jobs_of(run)):
+            if sha not in found[key] and len(found[key]) < PER_KEY:
+                found[key].append(sha)
         if all(len(shas) >= PER_KEY for shas in found.values()):
             break
     return found

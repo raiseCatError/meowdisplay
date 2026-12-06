@@ -164,6 +164,13 @@ def job(name, conclusion="success", status="completed", steps=None):
 
 
 IOS_STEPS = [{"name": n, "conclusion": "success"} for n in dev_anchors.IOS_BUILD_STEPS]
+MAC_STEPS = [{"name": n, "conclusion": "success"} for n in dev_anchors.MAC_BUILD_STEPS]
+
+
+def mac_jobs(builds_steps=None, tests="success", builds="success"):
+    """mac-tests and apple-builds, by default both passed with every step."""
+    steps = MAC_STEPS + IOS_STEPS if builds_steps is None else builds_steps
+    return [job("mac-tests", tests), job("apple-builds", builds, steps=steps)]
 
 
 class Anchors(unittest.TestCase):
@@ -178,27 +185,48 @@ class Anchors(unittest.TestCase):
     def test_only_passed_jobs_count(self):
         a, b = "a" * 40, "b" * 40
         runs = [run(2, b), run(1, a)]
-        jobs = {2: [job("mac", "failure"), job("android", "skipped"), job("ios-duo", "cancelled"),
+        jobs = {2: mac_jobs(tests="failure") + [job("android", "skipped"), job("ios-duo", "cancelled"),
                     job("release-tooling", status="in_progress", conclusion=None), job("press-kit")],
-                1: [job("mac", steps=IOS_STEPS), job("android"), job("ios-duo"), job("release-tooling")]}
+                1: mac_jobs() + [job("mac"), job("android"), job("ios-duo"), job("release-tooling")]}
         found = self.anchors(runs, jobs)
-        self.assertEqual(found, {"mac": [a], "ios_build": [a], "ios_ui": [a], "android": [a],
+        # Run 2's apple-builds passed, so its iOS build counts; its mac tests failed, so mac doesn't.
+        self.assertEqual(found, {"mac": [a], "ios_build": [b, a], "ios_ui": [a], "android": [a],
                                  "release_tooling": [a], "press_kit": [b]})
 
     def test_the_ios_build_needs_both_of_its_steps(self):
         a = "a" * 40
         for steps in ([], IOS_STEPS[:1], [IOS_STEPS[0], {"name": IOS_STEPS[1]["name"], "conclusion": "skipped"}]):
             with self.subTest(steps=steps):
-                found = self.anchors([run(1, a)], {1: [job("mac", steps=steps)]})
+                found = self.anchors([run(1, a)], {1: mac_jobs(MAC_STEPS + steps)})
                 self.assertEqual(found["mac"], [a])
                 self.assertEqual(found["ios_build"], [])
+
+    def test_mac_needs_the_tests_and_the_receiver_build(self):
+        a = "a" * 40
+        skipped = [{"name": MAC_STEPS[0]["name"], "conclusion": "skipped"}] + IOS_STEPS
+        for jobs in (mac_jobs(tests="failure"), mac_jobs(tests="skipped"), mac_jobs(IOS_STEPS),
+                     mac_jobs(skipped), mac_jobs()[:1], mac_jobs()[1:]):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.anchors([run(1, a)], {1: jobs})["mac"], [])
+
+    def test_a_failed_builds_job_proves_none_of_its_steps(self):
+        a = "a" * 40
+        found = self.anchors([run(1, a)], {1: mac_jobs(builds="failure")})
+        self.assertEqual((found["mac"], found["ios_build"]), ([], []))
+
+    def test_the_mac_check_and_runs_from_before_the_split_prove_nothing(self):
+        # The `mac` job now only judges mac-tests and apple-builds; before the split it did the
+        # work under that name, with the iOS steps inside it. Neither is evidence now.
+        a = "a" * 40
+        found = self.anchors([run(1, a)], {1: [job("mac", steps=MAC_STEPS + IOS_STEPS)]})
+        self.assertEqual((found["mac"], found["ios_build"]), ([], []))
 
     def test_other_runs_never_count(self):
         a = "a" * 40
         runs = [run(999, a), run(5, a, event="pull_request"), run(6, a, head_branch="main"),
                 run(7, a, path=".github/workflows/other.yml"), run(8, a, repository={"full_name": "x/y"}),
                 run(9, a, head_repository={"full_name": "fork/repo"})]
-        jobs = {i: [job("mac", steps=IOS_STEPS), job("android")] for i in (999, 5, 6, 7, 8, 9)}
+        jobs = {i: mac_jobs() + [job("android")] for i in (999, 5, 6, 7, 8, 9)}
         self.assertEqual(self.anchors(runs, jobs), {key: [] for key in JOBS})
 
     def test_newest_first_without_repeats_and_capped(self):
@@ -215,12 +243,12 @@ class Workflow(unittest.TestCase):
 
     def test_job_and_step_names_match_tests_yml(self):
         jobs = set(re.findall(r"^  ([\w-]+):\n", self.text, re.M))
-        self.assertLessEqual(set(dev_anchors.JOB_KEYS), jobs)
-        mac = re.search(r"^  mac:\n(.*?)(?=^  [\w-]+:\n)", self.text, re.M | re.S).group(1)
-        for step in dev_anchors.IOS_BUILD_STEPS:
-            self.assertIn(f"- name: {step}\n", mac)
+        self.assertLessEqual(set(dev_anchors.JOB_KEYS) | {dev_anchors.MAC_TESTS_JOB, dev_anchors.BUILDS_JOB}, jobs)
+        builds = re.search(rf"^  {dev_anchors.BUILDS_JOB}:\n(.*?)(?=^  [\w-]+:\n)", self.text, re.M | re.S).group(1)
+        for step in dev_anchors.IOS_BUILD_STEPS + dev_anchors.MAC_BUILD_STEPS:
+            self.assertIn(f"- name: {step}\n", builds)
         # Every job the classifier can skip is one dev_anchors can anchor.
-        keys = {key for keys in dev_anchors.JOB_KEYS.values() for key in keys} | {"ios_build"}
+        keys = {key for keys in dev_anchors.JOB_KEYS.values() for key in keys} | {"mac", "ios_build"}
         self.assertEqual(keys, set(JOBS))
 
     def test_dev_pushes_use_dev_copies_and_fall_back_to_full_ci(self):

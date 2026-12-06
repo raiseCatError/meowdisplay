@@ -120,7 +120,9 @@ class Platforms(Base):
                 self.assertJobs([path], APPLE | {RT})
 
     def test_ios_ui_tests_only(self):
-        self.assertJobs(["iOSUITests/AdaptiveLayoutTests.swift"], ["ios_ui", RT])
+        # The device build compiles the UI tests (and the iOS build brings the macOS tests), as on a
+        # pull request: a dev anchor for ios_build can't pass over a UI test change.
+        self.assertJobs(["iOSUITests/AdaptiveLayoutTests.swift"], ["mac", "ios_build", "ios_ui", RT])
 
     def test_android_only(self):
         for path in ["AndroidReceiver/app/src/main/kotlin/Main.kt",
@@ -132,7 +134,7 @@ class Platforms(Base):
 
     def test_mixed_platforms_take_the_union(self):
         self.assertJobs(["Mac/AppDelegate.swift", "AndroidReceiver/app/src/main/kotlin/Main.kt"], ["mac", "android", RT])
-        self.assertJobs(["iOSUITests/X.swift", "Mac/AppDelegate.swift"], ["mac", "ios_ui", RT])
+        self.assertJobs(["iOSUITests/X.swift", "Mac/AppDelegate.swift"], ["mac", "ios_build", "ios_ui", RT])
         self.assertJobs(["iOS/X.swift", "README.md", "press-kit/README.txt"], APPLE | {RT, "press_kit"})
 
 
@@ -245,22 +247,47 @@ class Workflows(Base):
         text = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
         outputs = re.findall(r"^      (\w+): \$\{\{ steps\.classify\.outputs\.(\w+) \}\}$", text, re.M)
         self.assertEqual([a for a, b in outputs if a == b], [a for a, _ in outputs])
-        # Every job key, and the UI test classes (not a job: the ios-duo job reads it, and
-        # runs every class when it is empty, unknown or the changes job failed).
-        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests"})
-        full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"", text)
+        # Every job key, the UI test classes (not a job: the ios-duo job reads it, and runs every
+        # class when it is empty, unknown or the changes job failed) and `full` (whether the
+        # classifier fell back to full CI: the Duo's platform suite needs an explicit "false").
+        self.assertEqual({a for a, _ in outputs}, set(JOBS) | {"ios_ui_tests", "full"})
+        full_ci = re.search(r"for job in ([\w ]+); do echo \"\$job=true\"; done\n"
+                            r"\s+echo \"reason=\$1\"\n\s+echo \"full=true\"", text)
         self.assertEqual(full_ci.group(1).split(), list(JOBS))
+        # "false" only right after the classifier's own selection.
+        self.assertIn('cat "$selection" >> "$GITHUB_OUTPUT"\n            echo "full=false" >> "$GITHUB_OUTPUT"', text)
+        self.assertEqual(text.count("full=false"), 1)
         # Each job (or step) is skipped only on an explicit 'false', and runs if classification failed.
         uses = re.findall(r"if: \$\{\{ (.*?) \}\}", text)
-        expected = {"release-tooling": "release_tooling", "press-kit": "press_kit", "android": "android",
-                    "mac": "mac", "ios-duo": "ios_ui"}
-        for job, key in expected.items():
+        expected = {"release-tooling": ["release_tooling"], "press-kit": ["press_kit"], "android": ["android"],
+                    "mac-tests": ["mac"], "apple-builds": ["mac", "ios_build", "ios_ui"], "duo-tests": ["ios_ui"]}
+        for job, keys in expected.items():
             with self.subTest(job=job):
                 block = re.search(rf"^  {job}:\n    needs: changes\n    if: \$\{{\{{ (.*?) \}}\}}$", text, re.M)
                 self.assertEqual(block.group(1), "!cancelled() && (needs.changes.result != 'success' || "
-                                                 f"needs.changes.outputs.{key} != 'false')")
-        steps = [u for u in uses if "ios_build" in u]
-        self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"] * 2)
+                                 + " || ".join(f"needs.changes.outputs.{key} != 'false'" for key in keys) + ")")
+        # The Duo verdict runs, and is skipped, exactly when its shards are: a skipped Duo never
+        # reads as a pass (dev_anchors counts ios_ui as proven when ios-duo passed).
+        verdict = re.search(r"^  ios-duo:\n    needs: \[changes, apple-builds, duo-tests\]\n    if: \$\{\{ (.*?) \}\}$", text, re.M)
+        self.assertEqual(verdict.group(1), "!cancelled() && (needs.changes.result != 'success' || "
+                         "needs.changes.outputs.ios_ui != 'false')")
+        # The device build (the iOS compile check) and the SDK gate run for the iOS build and for
+        # ios-duo; the Simulator build only for ios-duo, which runs its products.
+        steps = [u for u in uses if "ios_build" in u and "needs.changes.outputs.mac" not in u]
+        self.assertEqual(steps, ["needs.changes.result != 'success' || needs.changes.outputs.ios_build != 'false'"
+                                 " || needs.changes.outputs.ios_ui != 'false'"] * 2)
+        simulator = re.search(r"- name: Build iOS receiver app for the Simulator\n        id: simulator\n"
+                              r"        if: \$\{\{ (.*?) \}\}", text)
+        self.assertEqual(simulator.group(1), "needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false'")
+        device = text[text.index("- name: Build iOS receiver app\n"):]
+        device = device[:device.index("\n      - name:", 10)]
+        self.assertIn("xcodebuild build-for-testing", device)
+        self.assertIn("-destination 'generic/platform=iOS' ", device)
+        # The `mac` check judges both halves and always runs, so it can't pass by being skipped.
+        mac = re.search(r"^  mac:\n(.*?)(?=^  [\w-]+:\n)", text, re.M | re.S).group(1)
+        self.assertIn("needs: [changes, mac-tests, apple-builds]\n    if: ${{ always() }}\n", mac)
+        self.assertIn("check mac-tests mac\n", mac)
+        self.assertIn("check apple-builds mac ios_build ios_ui\n", mac)
         for use in uses:
             for key in re.findall(r"needs\.changes\.outputs\.(\w+)", use):
                 self.assertIn(key, JOBS)
@@ -454,7 +481,7 @@ class GitHubMode(unittest.TestCase):
         self.assertEqual(values["ios_ui_tests"], "")
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="main")
         self.assertTrue(APPS <= self.selected(values))
-        self.assertEqual(values["ios_ui_tests"], "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests")
+        self.assertEqual(values["ios_ui_tests"], "DemoModeSmokeTests AdaptiveLayoutTests")
         self.commit({}, delete=["Mac/A.swift"])
         _, values = self.run_cli("pull_request", "refs/pull/1/merge", base_ref="dev")
         self.assertEqual(self.selected(values), {"mac", RT})
@@ -467,7 +494,7 @@ class GitHubMode(unittest.TestCase):
     def test_main_and_release_pushes_run_full_ci(self):
         before = self.git("rev-parse", "HEAD")
         self.commit({"README.md": "x\n"})
-        every = "DemoModeSmokeTests AdaptiveLayoutTests LocalCalculatorTourTests"
+        every = "DemoModeSmokeTests AdaptiveLayoutTests"
         for ref in ["refs/heads/main", "refs/heads/release/2.1.0"]:
             with self.subTest(ref=ref):
                 _, values = self.run_cli("push", ref, before=before)
@@ -553,7 +580,7 @@ TARGET_JOBS = {
     "OpenSidecarMacReceiver": {"mac"},
     "OpenSidecarMacTests": {"mac"},
     "OpenSidecariOS": {"ios_build", "ios_ui"},
-    "OpenSidecariOSUITests": {"ios_ui"},
+    "OpenSidecariOSUITests": {"ios_build", "ios_ui"},
 }
 
 
