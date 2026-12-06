@@ -105,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MacWhatsNew.preview() }
         }
         #endif
+        // Built-In Tailscale (ADR-003): starts only if the person left it on.
+        IntegratedTailnet.launch(services: TailnetService.mac, deviceName: Host.current().localizedName ?? "Mac")
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()
@@ -1885,8 +1887,13 @@ final class SenderController: ObservableObject {
                 switch state {
                 case .ready:
                     connection.stateUpdateHandler = nil
-                    let observedHost = Self.hostString(from: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
-                    let overTunnel = Self.arrivedOverTunnel(connection.currentPath)
+                    // A knock the integrated Tailscale node relayed arrives from 127.0.0.1:
+                    // its source is the tailnet peer behind the bridge. Any other loopback
+                    // source gives no address, so 127.0.0.1 is never dialed back.
+                    let source = connection.currentPath?.remoteEndpoint ?? connection.endpoint
+                    let relayedFrom = TailnetRoute.tailnetPeer(behind: source)
+                    let observedHost = TailnetRoute.dialBackHost(observed: source)
+                    let overTunnel = relayedFrom != nil || Self.arrivedOverTunnel(connection.currentPath)
                     self.readRemoteConnectRequestIntent(from: connection) { [weak self] intent in
                         // Resolved against the pins current NOW (after the
                         // read), and before cancelling, while the

@@ -18,6 +18,13 @@ import Foundation
 struct TailnetService: Equatable, Sendable {
     let port: UInt16
     let loopbackPort: UInt16
+
+    /// The Mac: the knock (connect requests) and remote pairing, and media for its own "Use This
+    /// Mac as a Display" role. A service whose listener isn't up refuses the connection.
+    static let mac = [WireCrypto.remoteRequestPort, WireCrypto.remotePairingPort, WireCrypto.tlsPort]
+        .map { TailnetService(port: $0, loopbackPort: $0) }
+    /// A receiver (iPhone, iPad, Mac Receiver): its pinned-TLS media listener.
+    static let receiver = [TailnetService(port: WireCrypto.tlsPort, loopbackPort: WireCrypto.tlsPort)]
 }
 
 @MainActor
@@ -99,11 +106,31 @@ final class IntegratedTailnet: ObservableObject {
         phase = .off
     }
 
+    // MARK: - Launch
+
+    /// Whether this build includes MeowTailnet.framework. Builds without it show no option at all.
+    nonisolated static var isOffered: Bool { TailnetLibrary.bundledBinaryURL() != nil }
+
+    /// At launch: the app's integrated node, installed for its connections (`TailnetRoute`). It
+    /// starts only if the person left the option on; otherwise nothing of Tailscale loads.
+    @discardableResult
+    static func launch(services: [TailnetService], deviceName: String) -> IntegratedTailnet? {
+        guard isOffered else { return nil }
+        if let installed = TailnetRoute.current { return installed }
+        let tailnet = IntegratedTailnet(hostname: deviceName, services: services)
+        TailnetRoute.install(tailnet)
+        tailnet.resumeIfEnabled()
+        return tailnet
+    }
+
     // MARK: - Routing (any thread)
 
     /// Whether a connection to `host` goes through the node: only when it is running and `host` is
     /// one of its peers. Anything else (LAN, a Tailscale app's VPN, the internet) is untouched.
     nonisolated func routes(host: String) -> Bool { routing.routes(host: host) }
+
+    /// The node's own tailnet addresses while it runs, for this side's `remoteEndpoints` report.
+    nonisolated var tailnetAddresses: [String] { routing.addresses }
 
     /// Dials `host` through the node and returns a one-shot 127.0.0.1 port for the app's own
     /// NWConnection (TLS and pinning run on top, unchanged).
@@ -301,6 +328,13 @@ private final class Routing: @unchecked Sendable {
     }
 
     func routes(host: String) -> Bool { route(to: host) != nil }
+
+    var addresses: [String] {
+        lock.withLock {
+            guard node != nil, currentBridge != nil, case .running(let addresses) = status.state else { return [] }
+            return addresses
+        }
+    }
 
     func route(to host: String) -> (any TailnetNode, TailnetLoopbackBridge)? {
         lock.withLock {

@@ -5163,6 +5163,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // boundary; it re-reads this queue-confined property once back on
     // `queue` instead. Only touched on `queue`.
     private var activeUSBBridgeTLS: TLSSessionConfig?
+    /// The same, for a dial through the integrated Tailscale node (`connectTailnet`).
+    private var activeTailnetDialTLS: TLSSessionConfig?
     /// The current QUIC dial's endpoint came from an unauthenticated `_meowdisp-q._udp`
     /// discovery hint: an identity mismatch there says the hint is wrong, not that the paired
     /// device's identity changed (transportQUICFailed).
@@ -5172,6 +5174,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !stopped else { return }
         Log.info("connectDebug: senderStartRequested peer=\(endpointName)")
         switch transport {
+        case .tcp(let endpoint, let tls) where TailnetRoute.routes(endpoint):
+            // A tailnet peer of the integrated Tailscale node: the node carries TCP only, so this
+            // is secure TCP through it (explicit QUIC is refused, never silently TCP).
+            guard networkPreference != .quic, let tailnet = TailnetRoute.current,
+                  let host = TailnetRoute.host(of: endpoint), let port = TailnetRoute.port(of: endpoint) else {
+                dialingProtocol = nil
+                Log.info("connectDebug: explicit QUIC unavailable peer=\(endpointName) reason=integratedTailscale")
+                let sink = statusSink
+                Task { @MainActor in
+                    sink.publishStatus("QUIC doesn't run through integrated Tailscale. Choose Auto or TCP for this device.")
+                }
+                reportGone("explicit QUIC unavailable (integrated Tailscale) — not using TCP instead")
+                return
+            }
+            dialingProtocol = .tcp
+            Log.info("connectDebug: dialStarted peer=\(endpointName) route=tailnet protocol=tcp")
+            connectTailnet(host: host, port: port, tls: tls, through: tailnet)
         case .tcp(let endpoint, let tls):
             let quicEndpoint = TransportProtocolInputsResolver.quicEndpoint(for: endpoint, peerID: tls.peerID)
             let routeKind = NetworkRouteKind(endpoint: endpoint)
@@ -5505,6 +5524,41 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                     let sink = self.statusSink
                     Task { @MainActor in sink.publishStatus(hint) }
+                    self.scheduleReconnect()
+                }
+            }
+        }
+    }
+
+    /// Dials a tailnet peer through the integrated Tailscale node (ADR-003). Like USB, the node
+    /// is only a route: `TailnetLoopbackBridge` hands back a one-shot loopback port, dialed
+    /// through the same `connectTCP`/`TLSConfigurator` path as LAN and Remote, so pinning and
+    /// authentication are unchanged. `self.transport` stays `.tcp(<tailnet host>)`, so route
+    /// classification reports Remote. A superseded dial's port expires on its own.
+    private func connectTailnet(host: String, port: UInt16, tls: TLSSessionConfig, through tailnet: IntegratedTailnet) {
+        let generation = transportController.bumpDialGeneration()
+        activeTailnetDialTLS = tls
+        let selfBox = self.selfBox
+        Task {
+            do {
+                let loopbackPort = try await tailnet.dial(host: host, port: port)
+                selfBox.resolve()?.queue.async {
+                    guard let self = selfBox.currentOnQueue(),
+                          generation == self.transportController.currentDialGeneration, !self.stopped,
+                          let tls = self.activeTailnetDialTLS,
+                          let bridgePort = NWEndpoint.Port(rawValue: loopbackPort) else { return }
+                    self.activeTailnetDialTLS = nil
+                    self.connectTCP(.hostPort(host: "127.0.0.1", port: bridgePort), tls: tls)
+                }
+            } catch {
+                selfBox.resolve()?.queue.async {
+                    guard let self = selfBox.currentOnQueue(),
+                          generation == self.transportController.currentDialGeneration, !self.stopped else { return }
+                    self.activeTailnetDialTLS = nil
+                    Log.info("tailnet dial failed: \(IntegratedTailnet.describe(error))")
+                    let sink = self.statusSink
+                    let text = "Integrated Tailscale can't reach \(self.endpointName) right now — retrying…"
+                    Task { @MainActor in sink.publishStatus(text) }
                     self.scheduleReconnect()
                 }
             }

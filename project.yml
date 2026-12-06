@@ -307,6 +307,7 @@ targets:
       - Shared/TailnetLibrary.swift
       - Shared/LibTailscaleNode.swift
       - Shared/IntegratedTailnet.swift
+      - Shared/TailnetRoute.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift
       - Shared/MacSessionDiscovery.swift

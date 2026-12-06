@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Network
 import XCTest
 
 /// The integrated-Tailscale controller against a fake node: off by default, the lifecycle the
@@ -171,6 +172,111 @@ final class IntegratedTailnetTests: XCTestCase {
         await tailnet.setEnabled(false)
         XCTAssertTrue(node.listeners.allSatisfy(\.isClosed), "turning it off closes the node's listeners")
         XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort))
+    }
+
+    // MARK: - The app's connections (TailnetRoute)
+
+    func testAKnockTheNodeRelayedIsDialedBackAtItsTailnetPeerAndNeverAtLoopback() async throws {
+        let server = try LoopbackListener()
+        let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
+        let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port)])
+        await tailnet.setEnabled(true)
+        let listening = await eventually { node.listeners.count == 1 }
+        XCTAssertTrue(listening)
+        let peerEnd = try XCTUnwrap(node.listeners.first?.deliver(from: "100.64.0.2"))
+        defer { close(peerEnd) }
+        let (accepted, sourcePort) = try server.accept()
+        defer { close(accepted) }
+
+        func dialBack(_ observed: NWEndpoint) -> String? {
+            TailnetRoute.dialBackHost(observed: observed) { TailnetRoute.tailnetPeer(behind: $0, in: tailnet) }
+        }
+        let relayed = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: sourcePort)!)
+        XCTAssertEqual(dialBack(relayed), "100.64.0.2")
+        XCTAssertNil(dialBack(.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: sourcePort &+ 1)!)),
+                     "a loopback source the bridge didn't make gives no address: 127.0.0.1 is never dialed back")
+        XCTAssertNil(dialBack(.hostPort(host: "::1", port: 9003)))
+        XCTAssertEqual(dialBack(.hostPort(host: "192.168.1.5", port: 50123)), "192.168.1.5", "LAN knocks are unchanged")
+        XCTAssertEqual(dialBack(.hostPort(host: "100.64.0.7", port: 50123)), "100.64.0.7",
+                       "a knock over a Tailscale app's VPN is unchanged")
+        await tailnet.setEnabled(false)
+    }
+
+    func testOnlyHostPortsOfPeersAreDialedThroughTheNode() async throws {
+        let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
+        let tailnet = controller(node)
+        await tailnet.setEnabled(true)
+        let running = await eventually { tailnet.routes(host: "100.64.0.2") }
+        XCTAssertTrue(running)
+
+        let peer = NWEndpoint.hostPort(host: "100.64.0.2", port: 9001)
+        XCTAssertTrue(TailnetRoute.routes(peer, through: tailnet))
+        XCTAssertTrue(TailnetRoute.routes(.hostPort(host: "ipad.tail1234.ts.net", port: 9001), through: tailnet))
+        XCTAssertFalse(TailnetRoute.routes(.hostPort(host: "192.168.1.5", port: 9001), through: tailnet))
+        XCTAssertFalse(TailnetRoute.routes(.service(name: "iPad", type: "_opendisplay._tcp", domain: "local.", interface: nil),
+                                           through: tailnet), "Bonjour is never routed through the node")
+        XCTAssertFalse(TailnetRoute.routes(peer, through: nil), "nothing is routed where the app installs no node")
+
+        let lan = NWEndpoint.hostPort(host: "192.168.1.5", port: 9001)
+        let unchanged = try await TailnetRoute.resolve(lan, through: tailnet)
+        XCTAssertEqual(unchanged, lan)
+        XCTAssertEqual(node.dials, [])
+        let relayed = try await TailnetRoute.resolve(peer, through: tailnet)
+        XCTAssertEqual(TailnetRoute.host(of: relayed), "127.0.0.1")
+        XCTAssertEqual(node.dials, ["100.64.0.2:9001"])
+        await tailnet.setEnabled(false)
+    }
+
+    func testAConnectionSlotIsMadeAtOnceForOtherHostsAndNeverAfterACancel() async throws {
+        let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
+        let tailnet = controller(node)
+        await tailnet.setEnabled(true)
+        _ = await eventually { tailnet.routes(host: "100.64.0.2") }
+
+        let lan = TailnetConnectionSlot(to: .hostPort(host: "192.168.1.5", port: 9004), using: .tcp, tailnet: tailnet)
+        XCTAssertNotNil(lan.connection, "made at once, as before")
+        XCTAssertFalse(lan.throughTailnet)
+        lan.cancel()
+
+        let cancelled = TailnetConnectionSlot(to: .hostPort(host: "100.64.0.2", port: 9004), using: .tcp, tailnet: tailnet)
+        XCTAssertTrue(cancelled.throughTailnet)
+        XCTAssertNil(cancelled.connection)
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.resolve()
+            XCTFail("a cancelled slot makes no connection")
+        } catch {}
+        XCTAssertNil(cancelled.connection)
+
+        let slot = TailnetConnectionSlot(to: .hostPort(host: "100.64.0.2", port: 9004), using: .tcp, tailnet: tailnet)
+        let connection = try await slot.resolve()
+        XCTAssertEqual(TailnetRoute.host(of: connection.endpoint), "127.0.0.1")
+        slot.cancel()
+        await tailnet.setEnabled(false)
+    }
+
+    func testRelayedConnectionsAreRemoteTunnelsNotUSBOrLoopback() {
+        XCTAssertEqual(ConnectionRoute.classify(isUSB: true, interfaceNames: ["lo0"], remoteEndpointDescription: "127.0.0.1:50000"),
+                       .usb, "an ordinary loopback peer is still USB")
+        XCTAssertEqual(ConnectionRoute.classify(isUSB: true, interfaceNames: ["lo0"], remoteEndpointDescription: "100.64.0.2",
+                                                throughTailnetNode: true), .remote)
+        XCTAssertEqual(ConnectionRoute.classify(isUSB: false, interfaceNames: ["lo0"], remoteEndpointDescription: "127.0.0.1:9001",
+                                                throughTailnetNode: true), .remote)
+
+        let loopback = NetworkCost.PathFlags(usesWired: true, usesLoopback: true)
+        let plain = NetworkCost.endpointReport(loopback, reachability: .remote)
+        let relayed = NetworkCost.endpointReport(TailnetRoute.relayedPathFlags(loopback), reachability: .remote)
+        XCTAssertEqual(plain.interface, .wired)
+        XCTAssertEqual(relayed.interface, .tunnel, "the tailnet's underlay may be cellular: never reported as an unmetered wire")
+        XCTAssertNotEqual(relayed.cost, plain.cost)
+    }
+
+    func testTheAddressReportAddsTheNodesAddresses() {
+        XCTAssertEqual(RemoteEndpointsWire.ownAddresses(system: [], integrated: ["fd7a:115c:a1e0::1", "100.64.0.1"]),
+                       ["100.64.0.1", "fd7a:115c:a1e0::1"])
+        XCTAssertEqual(RemoteEndpointsWire.ownAddresses(system: ["100.64.0.1"], integrated: ["100.64.0.1", "100.70.0.3"]),
+                       ["100.64.0.1", "100.70.0.3"], "an address both report is listed once")
+        XCTAssertEqual(RemoteEndpointsWire.ownAddresses(system: [], integrated: []), [])
     }
 
     // MARK: - Off, relaunch, sign out

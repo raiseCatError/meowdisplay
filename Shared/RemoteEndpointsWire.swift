@@ -77,9 +77,21 @@ struct RemoteEndpointsRateGate: Equatable {
 }
 
 extension RemoteEndpointsWire {
-    /// What this side reports: its tunnel addresses, or nothing when automatic Remote Access is off.
-    static func ownReport(_ role: RolePreferences) -> Report {
-        AutomaticRemoteAccessPreference.isEnabled(role) ? Report(ips: TailnetInterfaces.current()) : Report()
+    /// What this side reports: its tunnel addresses and, while it runs, its integrated Tailscale
+    /// node's, or nothing when automatic Remote Access is off.
+    static func ownReport(_ role: RolePreferences,
+                          integrated: [String] = TailnetRoute.current?.tailnetAddresses ?? []) -> Report {
+        guard AutomaticRemoteAccessPreference.isEnabled(role) else { return Report() }
+        return Report(ips: ownAddresses(system: TailnetInterfaces.current(), integrated: integrated))
+    }
+
+    /// The system's tunnel addresses, then the integrated node's, IPv4 first, without repeats and
+    /// capped as a report is.
+    static func ownAddresses(system: [String], integrated: [String]) -> [String] {
+        var seen = Set<String>()
+        let all = (system + integrated).filter { seen.insert($0.lowercased()).inserted }
+        let ordered = all.filter { !$0.contains(":") } + all.filter { $0.contains(":") }
+        return TailnetEndpointFilter.filter(names: [], addresses: ordered).addresses
     }
 }
 
