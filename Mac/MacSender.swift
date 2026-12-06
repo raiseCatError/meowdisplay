@@ -1018,6 +1018,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var captureRecoveryScheduled = false
     #if DEBUG
     private var suppressCaptureRecoveryTimerForTesting = false
+    /// Every capture start fails, as on a Mac without Screen Recording permission (CI's runners).
+    private var refuseCaptureForTesting = false
     #endif
     // Display sleep and screen lock make every recovery attempt fail until
     // the user is back, so rounds are deferred instead of spent on them —
@@ -3367,6 +3369,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// then discards its stream instead of installing or keeping it.
     private func startCapture(display: SCDisplay, pixelsWide: Int, pixelsHigh: Int,
                               sessionGeneration requestedGeneration: UInt64? = nil) async throws {
+        #if DEBUG
+        if try await onQueue({ $0.refuseCaptureForTesting }) { throw CaptureRefusedForTesting() }
+        #endif
         let displayID = display.displayID
         let displayWidth = display.width
         let displayHeight = display.height
@@ -6357,66 +6362,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                         transportController.probeForCablePath(transport: transport, peerAddrs: addrs, force: true)
                     }
                 }
-                // Version handshake (issue #132). Reply with our identity, and
-                // if the receiver is below the version we support, tell it to
-                // update. Both are additive: older receivers ignore unknown
-                // message types. Sending on every hello is idempotent — the
-                // phone dedupes by content.
-                sendWelcome()
-                sendSessionInviteIfSupported(info)
-                if outcome == .newConnection {
-                    // Any grant belonged to the previous connection; tell
-                    // this one input is off until it asks again.
-                    sendAllowInputState()
-                }
-                sendStreamingProfileState()
-                sendStreamingPriorityState()
-                sendWakeInfo()
-                sendDisplayModeState()
-                sendMaxFPSState()
-                // Re-confirm whatever codec is ALREADY active (`activeCodec`,
-                // last set by `setupEncoder`) on every hello — same
-                // re-sent-on-every-hello pattern as the state messages
-                // above, and internally gated on `info.codecs != nil`
-                // exactly like `setupEncoder`'s own call. Deliberately NOT a
-                // fresh `selectCodec`/Auto recomputation: a reconnect or
-                // route migration (new TCP connection, no dimension/FPS
-                // change) never re-runs `setupEncoder`, so the encoder
-                // simply keeps running whatever codec it already had — but
-                // the RECEIVER's own `receivedStreamCodec` only lives in
-                // that StreamReceiver instance's memory, defaulting back to
-                // `.h264` if the receiver app/process restarted while the
-                // Mac's encoder stayed on HEVC. Without this resend, the
-                // receiver would misclassify the next HEVC keyframe's
-                // VPS/SPS/PPS using H.264's `&0x1F` NAL-type space.
-                //
-                // Unless this hello no longer offers HEVC (a reconnect can
-                // land on an H.264-only build of the receiver): then the
-                // live encoder is rebuilt for the codec this hello allows,
-                // and that rebuild announces it.
-                if activeCodec == .hevc, !info.receiverSupportsHEVC,
-                   captureOwnership.liveStream != nil {
-                    Log.info("receiver no longer offers HEVC — re-selecting the codec for the live stream")
-                    applyEffectiveFPSChange(rebuildEncoder: true)
-                } else {
-                    sendStreamCodecState()
-                }
-                if info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion {
-                    sendMirrorDisplayState()
-                }
-                if info.protocolVersion >= WireProtocol.videoControlWireVersion {
-                    applyVideoEnabled(desiredVideoEnabled)
-                } else {
-                    applyVideoEnabled(true)
-                }
-                // Audio has no legacy fallback (like keyboard, unlike
-                // pointer/pencil): below `audioWireVersion` it just stays
-                // off, and the receiver never sends `audioRequest` to ask.
-                sendAudioState()
-                if info.protocolVersion < WireProtocol.minSupportedPeer {
-                    Log.info("receiver protocol \(info.protocolVersion) below supported \(WireProtocol.minSupportedPeer) — requesting update")
-                    sendUpdateRequired(kind: info.kind)
-                }
+                replyToHello(info, newConnection: outcome == .newConnection)
                 if let continuation = helloContinuation {
                     helloContinuation = nil
                     continuation.resume(returning: ApplicationReadySession(
@@ -8192,6 +8138,74 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: - Wire framing: [4-byte big-endian length][payload]
 
+    /// The sender's reply to an accepted application hello, sent on every hello (new connection
+    /// or re-hello): its identity and version, the invitation, and the state messages the
+    /// receiver must never infer. `newConnection`: any input grant belonged to the previous
+    /// connection. `queue` only. MacTests/AndroidReceiverCompatibilityTests replays what this
+    /// sends to the released Android receiver.
+    private func replyToHello(_ info: PhoneInfo, newConnection: Bool) {
+        // Version handshake (issue #132). Reply with our identity, and
+        // if the receiver is below the version we support, tell it to
+        // update. Both are additive: older receivers ignore unknown
+        // message types. Sending on every hello is idempotent — the
+        // phone dedupes by content.
+        sendWelcome()
+        sendSessionInviteIfSupported(info)
+        if newConnection {
+            // Any grant belonged to the previous connection; tell
+            // this one input is off until it asks again.
+            sendAllowInputState()
+        }
+        sendStreamingProfileState()
+        sendStreamingPriorityState()
+        sendWakeInfo()
+        sendDisplayModeState()
+        sendMaxFPSState()
+        // Re-confirm whatever codec is ALREADY active (`activeCodec`,
+        // last set by `setupEncoder`) on every hello — same
+        // re-sent-on-every-hello pattern as the state messages
+        // above, and internally gated on `info.codecs != nil`
+        // exactly like `setupEncoder`'s own call. Deliberately NOT a
+        // fresh `selectCodec`/Auto recomputation: a reconnect or
+        // route migration (new TCP connection, no dimension/FPS
+        // change) never re-runs `setupEncoder`, so the encoder
+        // simply keeps running whatever codec it already had — but
+        // the RECEIVER's own `receivedStreamCodec` only lives in
+        // that StreamReceiver instance's memory, defaulting back to
+        // `.h264` if the receiver app/process restarted while the
+        // Mac's encoder stayed on HEVC. Without this resend, the
+        // receiver would misclassify the next HEVC keyframe's
+        // VPS/SPS/PPS using H.264's `&0x1F` NAL-type space.
+        //
+        // Unless this hello no longer offers HEVC (a reconnect can
+        // land on an H.264-only build of the receiver): then the
+        // live encoder is rebuilt for the codec this hello allows,
+        // and that rebuild announces it.
+        if activeCodec == .hevc, !info.receiverSupportsHEVC,
+           captureOwnership.liveStream != nil {
+            Log.info("receiver no longer offers HEVC — re-selecting the codec for the live stream")
+            applyEffectiveFPSChange(rebuildEncoder: true)
+        } else {
+            sendStreamCodecState()
+        }
+        if info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion {
+            sendMirrorDisplayState()
+        }
+        if info.protocolVersion >= WireProtocol.videoControlWireVersion {
+            applyVideoEnabled(desiredVideoEnabled)
+        } else {
+            applyVideoEnabled(true)
+        }
+        // Audio has no legacy fallback (like keyboard, unlike
+        // pointer/pencil): below `audioWireVersion` it just stays
+        // off, and the receiver never sends `audioRequest` to ask.
+        sendAudioState()
+        if info.protocolVersion < WireProtocol.minSupportedPeer {
+            Log.info("receiver protocol \(info.protocolVersion) below supported \(WireProtocol.minSupportedPeer) — requesting update")
+            sendUpdateRequired(kind: info.kind)
+        }
+    }
+
     /// Control messages on the video channel (pong etc.) — framed JSON without
     /// start codes; the receiver routes payloads starting with '{'.
     // MARK: - Version handshake (issue #132)
@@ -9333,6 +9347,16 @@ extension MacSender {
         }
     }
 
+    /// The reply to an accepted hello from the device in `helloJSON`, on the connection
+    /// `admitConnectionForTesting` admitted: `replyToHello`, as the real hello path calls it.
+    func replyToHelloForTesting(helloJSON: Data, newConnection: Bool = true) async throws {
+        try await onQueue { sender in
+            let info = try JSONDecoder().decode(PhoneInfo.self, from: helloJSON)
+            sender.lastHello = info
+            sender.replyToHello(info, newConnection: newConnection)
+        }
+    }
+
     /// The admission step for `generation` (first or re-admission) with the displays' sleep state fixed.
     func runAdmissionForTesting(generation: UInt64, first: Bool, displaysAsleep: Bool) async throws {
         try await onQueue { sender in
@@ -9371,6 +9395,11 @@ extension MacSender {
         }
     }
 
+    /// Whether the connection at `generation` is admitted to the session.
+    func isAdmittedForTesting(generation: UInt64) async throws -> Bool {
+        try await onQueue { $0.sessionAuthorization.isAdmitted(generation: generation) }
+    }
+
     /// The receiver accepts the session invitation on the live connection (`sessionInviteResponse`).
     func acceptInvitationForTesting() async throws {
         try await onQueue { sender in
@@ -9383,6 +9412,17 @@ extension MacSender {
     func loseConnectionForTesting() async throws {
         try await onQueue { $0.invalidateApplicationSession(reason: "controlEOF") }
     }
+
+    /// Capture never starts, and a failed start schedules no recovery, so what this sender sends
+    /// doesn't depend on whether the test runner may record the screen.
+    func refuseCaptureForTesting() async throws {
+        try await onQueue { sender in
+            sender.refuseCaptureForTesting = true
+            sender.suppressCaptureRecoveryTimerForTesting = true
+        }
+    }
+
+    struct CaptureRefusedForTesting: Error {}
 
     /// Waits for everything already queued on the sender queue.
     func settleForTesting() async throws {

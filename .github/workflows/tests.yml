@@ -213,6 +213,45 @@ jobs:
         if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
         working-directory: AndroidReceiver
         run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
+      # The released Android receiver (2.0.0, what Google Play serves; docs/COMPATIBILITY.md)
+      # against this change's shared vectors (fixtures/): the Mac must keep talking to the
+      # receivers people already have. Its tag's own tests already cover the same vectors, so
+      # this runs only when fixtures/ differs from the tag. A vector change the released
+      # receiver can't take fails here. Raise RELEASED_ANDROID when a newer receiver ships.
+      # scripts/ci/released-android/ adds tests to the extracted copy only (never to
+      # AndroidReceiver/): MacToAndroid20Test replays what today's Mac sends this receiver
+      # (fixtures/receiver-protocol/mac-to-android-2.0.json). MacTests keeps that file equal to
+      # what a real MacSender sends, so a sender change that reaches Android changes fixtures/
+      # and runs this step.
+      - name: Released Android receiver against these fixtures
+        if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
+        env:
+          RELEASED_ANDROID: v2.0.0
+        run: |
+          set -euo pipefail
+          # Fetched into FETCH_HEAD only: this job never writes a local tag.
+          git fetch --no-tags --depth=1 origin "$RELEASED_ANDROID"
+          released_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          # The sender-message recording is the contract with the released receiver: it must exist,
+          # so deleting it cannot turn this check into a skip.
+          for required in fixtures/receiver-protocol/mac-to-android-2.0.json scripts/ci/released-android/MacToAndroid20Test.kt; do
+            [ -s "$required" ] || { echo "::error::$required is missing: the released-receiver check needs it"; exit 1; }
+          done
+          if git diff --quiet "$released_commit" HEAD -- fixtures; then
+            echo "fixtures/ is identical to $RELEASED_ANDROID: the released receiver's own tests cover it"
+            exit 0
+          fi
+          git diff --stat "$released_commit" HEAD -- fixtures
+          released="$RUNNER_TEMP/released-android"
+          mkdir -p "$released"
+          git archive "$released_commit" AndroidReceiver | tar -x -C "$released"
+          cp -R fixtures "$released/fixtures"
+          cp scripts/ci/released-android/*.kt "$released/AndroidReceiver/core/src/test/kotlin/com/raisecaterror/meowdisplay/core/"
+          cd "$released/AndroidReceiver"
+          ./gradlew --no-daemon :core:test
+          # The added tests must have run, not been skipped or filtered out.
+          results="core/build/test-results/test/TEST-com.raisecaterror.meowdisplay.core.MacToAndroid20Test.xml"
+          grep -Eq 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' "$results"
       # The counts, so a review can see the suites really ran (Gradle prints none by itself).
       - name: Test counts
         if: always() && hashFiles('AndroidReceiver/settings.gradle.kts') != ''
