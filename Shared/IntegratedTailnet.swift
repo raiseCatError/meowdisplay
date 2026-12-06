@@ -259,14 +259,21 @@ final class IntegratedTailnet: ObservableObject {
         let bridge = TailnetLoopbackBridge(accepting: isServing)
         let routing = self.routing
         routing.bridge = bridge
+        let generation = listenerGeneration
         for service in services {
             let listener = try await node.listen(port: service.port)
             guard !Task.isCancelled else {   // turned off meanwhile: `stop` already closed the rest
                 listener.close()
                 throw CancellationError()
             }
+            guard generation == listenerGeneration else {
+                // An accept loop of this attempt ended meanwhile and closed its listeners and
+                // bridge: drop this one too, so the next poll opens every service again.
+                listener.close()
+                return
+            }
             listeners.append(listener)
-            Task.detached { [weak self, generation = listenerGeneration, loopbackPort = service.loopbackPort] in
+            Task.detached { [weak self, loopbackPort = service.loopbackPort] in
                 while let connection = try? await listener.accept() {
                     // Refusals (bounds, the app's listener not up) close the connection. A device's
                     // addresses (IPv4, IPv6) share its bound.

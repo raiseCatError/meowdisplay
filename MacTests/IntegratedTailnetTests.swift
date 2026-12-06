@@ -195,6 +195,29 @@ final class IntegratedTailnetTests: XCTestCase {
         XCTAssertTrue(node.listeners.allSatisfy(\.isClosed))
     }
 
+    func testAnAcceptLoopEndingWhileTheNextServiceOpensStillReopensEveryService() async throws {
+        let server = try LoopbackListener()
+        let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
+        let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port),
+                                                  TailnetService(port: 9004, loopbackPort: server.port)])
+        node.heldPort = 9004
+        await tailnet.setEnabled(true)
+        let secondWaiting = await eventually { node.listenCalls == [9003, 9004] && node.listeners.count == 1 }
+        XCTAssertTrue(secondWaiting)
+        let first = try XCTUnwrap(node.listeners.first)
+        first.fail()
+        let firstClosed = await eventually { first.isClosed }
+        XCTAssertTrue(firstClosed)
+        node.heldPort = nil
+        // The late listener of the failed attempt is dropped, and both services open again.
+        let reopened = await eventually { node.listeners.count == 4 }
+        XCTAssertTrue(reopened, "listened \(node.listenedPorts)")
+        XCTAssertEqual(node.listenedPorts, [9003, 9004, 9003, 9004])
+        XCTAssertEqual(node.listeners.map(\.isClosed), [true, true, false, false])
+        await tailnet.setEnabled(false)
+        XCTAssertTrue(node.listeners.allSatisfy(\.isClosed))
+    }
+
     func testAConnectionForAServiceWhoseListenerIsDownNeverReachesThePort() async throws {
         // The display role is off (or Pair over Remote closed) and something else holds the port.
         let other = try LoopbackListener()
@@ -596,6 +619,8 @@ final class FakeNode: TailnetNode, @unchecked Sendable {
     private var far: [Int32] = []
     private var opened: [FakeListener] = []
     private var ports: [UInt16] = []
+    private var calls: [UInt16] = []
+    private var held: UInt16?
     var failStarts = 0
     var failLogout = false
     var dialDelay: UInt64 = 0
@@ -618,6 +643,13 @@ final class FakeNode: TailnetNode, @unchecked Sendable {
     var farEnds: [Int32] { synced { far } }
     var listeners: [FakeListener] { synced { opened } }
     var listenedPorts: [UInt16] { synced { ports } }
+    /// Ports `listen` was called for, including one still held.
+    var listenCalls: [UInt16] { synced { calls } }
+    /// A `listen` on this port waits until it is set to another value (or nil).
+    var heldPort: UInt16? {
+        get { synced { held } }
+        set { synced { held = newValue } }
+    }
 
     func start() async throws {
         let fail: Bool = synced {
@@ -643,6 +675,8 @@ final class FakeNode: TailnetNode, @unchecked Sendable {
     }
 
     func listen(port: UInt16) async throws -> any TailnetListening {
+        synced { calls.append(port) }
+        while heldPort == port { try await Task.sleep(nanoseconds: 2_000_000) }
         let listener = FakeListener()
         synced {
             opened.append(listener)
