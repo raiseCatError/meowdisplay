@@ -323,6 +323,7 @@ targets:
       # Mac-side input revocation end to end (MacSenderInputRevocationTests):
       # the real MacSender and InputInjector, plus what MacSender links.
       - Mac/MacSender.swift
+      - Mac/EncodedVideoFramePackager.swift
       # Bounds for the display a receiver's hello describes (MacSender's hello handler).
       - Mac/PeerDisplayBounds.swift
       - Mac/MacLockPrivacy.swift
@@ -350,6 +351,7 @@ targets:
       - Shared/DisplayStabilityTracker.swift
       - Shared/AudioMediaFrame.swift
       - Shared/ReceiverFramePipeline.swift
+      - Shared/AnnexBSplitter.swift
       - Shared/ReceiverVideoDecoder.swift
       - Shared/ReceiverVideoPresenter.swift
       - Shared/ReceiverAudioPresenter.swift
