@@ -15,16 +15,18 @@ LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # connections held only by the message in transit: C read EOF from a live connection); the
 # listener socket is closed only by its last user and no send holds a lock, so a shutdown
 # (TsnetClose's, or after a record that could not be read whole) wakes a blocked send; a receive
-# under way keeps the in-flight copies until it ends. Not filed upstream yet.
+# under way keeps the in-flight copies until it ends; one accept reads at a time, and none after a
+# damaged record; a closed server publishes no new listener. Not filed upstream yet.
 PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
-  0003-accept-in-flight.patch=b0fc7ee00937b66a6b7344878082f4be321fba244540294382cf801288fc5672
+  0003-accept-in-flight.patch=72c771be029df6e775f1df853a296b91210a3ddf74490189562162569d1fcb89
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
-# so a build that recorded a patch it did not apply fails there.
+# so a build that recorded a patch it did not apply fails there. build-libtailscale.sh refuses a
+# marker that the pinned source already defines.
 PATCH_SYMBOLS=(
-  0001-fd-ownership.patch=main.newConn
+  0001-fd-ownership.patch=main.recvAcceptRecord
   0002-listener-cleanup.patch='main.(*listener).cleanup'
   0003-accept-in-flight.patch='main.(*listener).sendConn'
 )

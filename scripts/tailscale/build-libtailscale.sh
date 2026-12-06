@@ -82,6 +82,21 @@ patched="$work/patched"
 rm -rf "$patched"
 mkdir -p "$patched"
 git -C "$src" archive "$LIBTAILSCALE_COMMIT" | tar -x -C "$patched"
+# Each patch's marker (pins.sh PATCH_SYMBOLS) must be a function the patch adds: absent from the
+# pinned source, or verify-framework.sh would find it in a build without the patch.
+for marker in "${PATCH_SYMBOLS[@]}"; do
+  symbol=${marker#*=}
+  if [[ "$symbol" =~ ^main\.\(\*([A-Za-z_]+)\)\.([A-Za-z_]+)$ ]]; then
+    pattern="^func \([A-Za-z_]+ \*${BASH_REMATCH[1]}\) ${BASH_REMATCH[2]}\("
+  elif [[ "$symbol" =~ ^main\.([A-Za-z_]+)$ ]]; then
+    pattern="^func ${BASH_REMATCH[1]}\("
+  else
+    echo "error: cannot read the marker $symbol" >&2; exit 1
+  fi
+  if grep -qE "$pattern" "$patched"/*.go; then
+    echo "error: ${marker%%=*}'s marker $symbol is already in $LIBTAILSCALE_COMMIT" >&2; exit 1
+  fi
+done
 patch_info=()
 for entry in "${PATCHES[@]}"; do
   name=${entry%%=*} sum=${entry#*=}

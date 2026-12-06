@@ -12,19 +12,23 @@
 # accepted connection reads EOF while other Unix sockets close (about 0.5 % of accepts: Darwin's
 # unp_gc flushes a descriptor held only by the message in transit), a sent connection is not held
 # until C has it, and the listener socket can be closed while its other user still reads it, then
-# sent to after its number was reused. The 0003 rework after review (2026-12-07) adds tests for
+# sent to after its number was reused. The 0003 reworks after review (2026-12-07) add a test for
 # each failure path: a send blocked on a full queue is woken by shutdown, a partial record shuts
 # the listener down, an empty non-blocking accept (EAGAIN) leaves it up, a record whose descriptor
 # was dropped still releases our copy by its sequence number, teardown keeps in-flight copies
-# until a receive under way ends, and closing the server shuts its listeners down. Each of seven
-# mutations of the patched source fails its test: a lock held across the send, a partial record
-# not terminal, every accept error terminal, a lost descriptor's copy not released, a drain during
-# a receive, TsnetClose leaving listeners up, and the sender closing its copy at once.
+# until a receive under way ends (also through a real TsnetAccept), closing the server shuts its
+# listeners down and publishes no new one, two accepts at once each read a whole record, and no
+# accept reads after a damaged record. Each of twelve mutations of the patched source makes its
+# own test fail (its "--- FAIL" line, not just any failure): a lock held across the send, a
+# partial record not terminal, every accept error terminal, a lost descriptor's copy not released,
+# a drain during a receive, TsnetClose leaving listeners up, the sender closing its copy at once,
+# unserialized reads, a damaged stream read again, an accept not registered, and a listener
+# published after its server closed (two ways).
 #
 # Upstream's end-to-end TestGetRemoteAddr (three tsnet nodes, 200 connections each run) failed
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
 # with 0001 and 0002, 0 of 100 with 0003 too (round-robin, 2026-12-06), and 0 of 100 with the
-# reworked 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails the step.
+# first rework of 0003 (2026-12-07). It runs 10 times here, with no retry: any failure fails the step.
 #
 # Then the whole package runs once more under the race detector (TestGetRemoteAddr included); a
 # data race fails the step.
@@ -62,7 +66,9 @@ for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRe
   TestAcceptedConnectionsSurviveConcurrentUnixSocketCloses TestTheListenerSocketIsNeverUsedAfterItsNumberCanBeReused \
   TestASendBlockedOnAFullQueueIsWokenByShutdown TestAPartialRecordShutsTheListenerDown \
   TestAnEmptyNonBlockingAcceptLeavesTheListenerUp TestARecordWithoutItsDescriptorReleasesOurCopy \
-  TestTeardownKeepsInFlightCopiesUntilAReceiveUnderWayEnds TestClosingTheServerShutsItsListenersDown; do
+  TestTeardownKeepsInFlightCopiesUntilAReceiveUnderWayEnds TestClosingTheServerShutsItsListenersDown \
+  TestConcurrentAcceptsEachReadAWholeRecord TestNoAcceptReadsAfterADamagedRecord \
+  TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed; do
   grep -q "^--- PASS: $t " "$log" || { echo "$t did not pass (skipped or missing; $log)" >&2; exit 1; }
 done
 passed=$(grep -c '^--- PASS' "$log")

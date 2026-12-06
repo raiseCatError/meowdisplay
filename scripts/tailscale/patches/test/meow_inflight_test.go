@@ -406,3 +406,185 @@ func TestClosingTheServerShutsItsListenersDown(t *testing.T) {
 		t.Fatal("TsnetClose left its listener's socket up")
 	}
 }
+
+// Two accepts at once read one after the other, each a whole record (round 2, finding 1). The
+// first read takes 10 bytes of the first record and waits; a second accept starts. With recvMu it
+// waits for the lock and never reads meanwhile. Without it, it reads the first record's tail and
+// the second's head. Correct code always passes; the 500 ms only bounds how long a regression has
+// to show itself (in practice the second accept reads within microseconds).
+func TestConcurrentAcceptsEachReadAWholeRecord(t *testing.T) {
+	tl := newTestListener(t)
+	var conns [2][2]int
+	for i, remote := range []string{"100.64.0.1", "100.64.0.2"} {
+		c, err := socketpair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(c[1])
+		conns[i] = c
+		if err := meowTestSendConn(tl.l, c[0], remote); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls, active, overlap atomic.Int32
+	firstInside, releaseFirst := make(chan struct{}), make(chan struct{})
+	secondRead := make(chan struct{}, 1)
+	defer meowTestSetAcceptRecv(func(fd int, p, oob []byte, flags int) (int, int, int, syscall.Sockaddr, error) {
+		call := calls.Add(1)
+		if active.Add(1) > 1 {
+			overlap.Add(1)
+		}
+		defer active.Add(-1)
+		if call == 1 {
+			n, oobn, rf, from, err := syscall.Recvmsg(fd, p[:10], oob, flags)
+			close(firstInside)
+			<-releaseFirst
+			return n, oobn, rf, from, err
+		}
+		if call == 2 {
+			secondRead <- struct{}{}
+		}
+		return syscall.Recvmsg(fd, p, oob, flags)
+	})()
+
+	type result struct {
+		rc, fd int
+		remote string
+	}
+	first, second := make(chan result, 1), make(chan result, 1)
+	go func() { rc, fd, remote := meowTestAccept(tl.number); first <- result{rc, fd, remote} }()
+	<-firstInside
+	go func() { rc, fd, remote := meowTestAccept(tl.number); second <- result{rc, fd, remote} }()
+	select {
+	case <-secondRead:
+		t.Error("a second accept read while the first was part-way through its record")
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(releaseFirst)
+	for i, ch := range []chan result{first, second} {
+		r := <-ch
+		want := []string{"100.64.0.1", "100.64.0.2"}[i]
+		if r.rc != 0 || r.remote != want {
+			t.Fatalf("accept %d: rc=%d remote=%q, want %q", i+1, r.rc, r.remote, want)
+		}
+		// The descriptor must be that record's connection: a byte from its far end arrives.
+		if _, err := syscall.Write(conns[i][1], []byte{byte('a' + i)}); err != nil {
+			t.Fatal(err)
+		}
+		var b [1]byte
+		n, err := syscall.Read(r.fd, b[:])
+		syscall.Close(r.fd)
+		if n != 1 || err != nil || b[0] != byte('a'+i) {
+			t.Fatalf("accept %d got the wrong connection: n=%d err=%v byte=%q", i+1, n, err, b[0])
+		}
+	}
+	if overlap.Load() != 0 {
+		t.Fatal("two reads of the listener stream overlapped")
+	}
+}
+
+// Deterministic: after a record whose descriptor was discarded (EMSGSIZE), no later accept reads
+// the stream, even with a whole record queued: its framing can no longer be trusted (round 2,
+// finding 1).
+func TestNoAcceptReadsAfterADamagedRecord(t *testing.T) {
+	tl := newTestListener(t)
+	conn, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(conn[1])
+	if err := meowTestSendConn(tl.l, conn[0], "100.64.0.9"); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	defer meowTestSetAcceptRecv(func(fd int, p, oob []byte, flags int) (int, int, int, syscall.Sockaddr, error) {
+		if calls.Add(1) == 1 {
+			return 0, 0, 0, nil, syscall.EMSGSIZE
+		}
+		return syscall.Recvmsg(fd, p, oob, flags)
+	})()
+	if rc, _, _ := meowTestAccept(tl.number); rc == 0 {
+		t.Fatal("an accept that got EMSGSIZE succeeded")
+	}
+	if rc, fd, _ := meowTestAccept(tl.number); rc == 0 {
+		syscall.Close(fd)
+		t.Fatal("an accept read the stream after a damaged record")
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the stream was read %d times, want 1", n)
+	}
+	if !meowTestShut(tl.l) {
+		t.Fatal("the listener stayed up after a damaged record")
+	}
+}
+
+// Deterministic: a real TsnetAccept that has begun, here waiting for the receive lock, keeps the
+// connections in flight through a teardown and then gets a live one (round 2, test evidence).
+func TestTeardownDuringARealAcceptKeepsItsConnectionLive(t *testing.T) {
+	tl := newTestListener(t)
+	conn, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(conn[1])
+	id, _ := socketID(conn[0])
+	meowTestHoldReceive(tl.l)
+	type result struct{ rc, fd int }
+	done := make(chan result, 1)
+	go func() { rc, fd, _ := meowTestAccept(tl.number); done <- result{rc, fd} }()
+	for deadline := time.Now().Add(5 * time.Second); meowTestReceiving(tl.l) != 1; {
+		if time.Now().After(deadline) {
+			meowTestReleaseReceive(tl.l)
+			t.Fatal("TsnetAccept did not register its receive before reading")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := meowTestSendConn(tl.l, conn[0], "100.64.0.9"); err != nil {
+		t.Fatal(err)
+	}
+	meowTestCleanup(tl.l, tl.number)
+	meowTestCleanup(tl.l, tl.number)
+	if !stillOpen(conn[0], id) || meowTestInFlight(tl.l) != 1 {
+		meowTestReleaseReceive(tl.l)
+		t.Fatal("teardown dropped the sender's copy while an accept was under way")
+	}
+	meowTestReleaseReceive(tl.l)
+	r := <-done
+	if r.rc != 0 {
+		t.Fatalf("the accept under way failed: %d", r.rc)
+	}
+	defer syscall.Close(r.fd)
+	if _, err := syscall.Write(conn[1], []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if n, err := syscall.Read(r.fd, b[:]); n != 1 || err != nil {
+		t.Fatalf("the accepted connection is not live: n=%d err=%v", n, err)
+	}
+	if stillOpen(conn[0], id) || meowTestInFlight(tl.l) != 0 {
+		t.Fatal("the sender's copy outlived the accept that received it")
+	}
+}
+
+// Deterministic: once its server is closed, a listener is not published, so TsnetClose cannot
+// miss one that TsnetListen was still setting up (round 2, finding 2).
+func TestAListenerIsNotPublishedAfterItsServerClosed(t *testing.T) {
+	tl := newTestListener(t)
+	pair, err := socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pair[0])
+	defer syscall.Close(pair[1])
+	late := meowTestSibling(tl.l, pair[1])
+	if rc := meowTestCloseServer(tl.l); rc != 0 {
+		t.Fatalf("TsnetClose: %d", rc)
+	}
+	if meowTestPublish(late, pair[0]) {
+		meowTestSetListener(pair[0], nil)
+		t.Fatal("a listener was published after its server closed")
+	}
+	if meowTestListenerAt(pair[0]) != nil {
+		t.Fatal("the late listener is in the map")
+	}
+}

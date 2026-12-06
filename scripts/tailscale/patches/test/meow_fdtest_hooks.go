@@ -53,6 +53,9 @@ func meowTestAccept(listenerFd int) (rc int, conn int, remote string) {
 	listeners.mu.Lock()
 	ln := listeners.m[C.int(listenerFd)]
 	listeners.mu.Unlock()
+	if ln == nil { // torn down meanwhile
+		return 0, int(out), ""
+	}
 	ln.mu.Lock()
 	remote = ln.m[out]
 	ln.mu.Unlock()
@@ -114,7 +117,7 @@ func meowTestShut(l *listener) bool {
 func meowTestShutdown(l *listener) { l.shutdown() }
 
 // meowTestBeginReceive and meowTestEndReceive bracket a receive as TsnetAccept does.
-func meowTestBeginReceive(l *listener)            { l.beginReceive() }
+func meowTestBeginReceive(l *listener)           { l.beginReceive() }
 func meowTestEndReceive(l *listener, seq uint64) { l.endReceive(seq) }
 
 // meowTestHold records fd as the listener's copy of the connection sent as seq.
@@ -138,3 +141,30 @@ func meowTestCloseServer(l *listener) int {
 	servers.mu.Unlock()
 	return int(TsnetClose(sd))
 }
+
+// meowTestHoldReceive takes the listener's receive lock, as an accept under way holds it;
+// meowTestReleaseReceive lets the next accept read.
+func meowTestHoldReceive(l *listener)    { l.recvMu.Lock() }
+func meowTestReleaseReceive(l *listener) { l.recvMu.Unlock() }
+
+// meowTestReceiving returns how many TsnetAccept calls on the listener are under way.
+func meowTestReceiving(l *listener) int {
+	l.flightMu.Lock()
+	defer l.flightMu.Unlock()
+	return l.receiving
+}
+
+// meowTestSetAcceptRecv makes TsnetAccept read with recv; the returned func restores it.
+func meowTestSetAcceptRecv(recv acceptRecvmsg) func() {
+	old := acceptRecv
+	acceptRecv = recv
+	return func() { acceptRecv = old }
+}
+
+// meowTestSibling returns a new listener of l's server on goSide, not yet published.
+func meowTestSibling(l *listener, goSide int) *listener {
+	return &listener{s: l.s, fd: goSide, m: map[C.int]string{}, users: 2}
+}
+
+// meowTestPublish publishes l under number, as TsnetListen does; false if its server was closed.
+func meowTestPublish(l *listener, number int) bool { return l.publish(C.int(number)) }
