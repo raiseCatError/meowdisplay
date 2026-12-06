@@ -350,6 +350,7 @@ targets:
       - Shared/DisplayStabilityTracker.swift
       - Shared/AudioMediaFrame.swift
       - Shared/ReceiverFramePipeline.swift
+      - Shared/AnnexBSplitter.swift
       - Shared/ReceiverVideoDecoder.swift
       - Shared/ReceiverVideoPresenter.swift
       - Shared/ReceiverAudioPresenter.swift
