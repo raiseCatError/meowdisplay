@@ -7,12 +7,20 @@
 # Without build/tailscale/MeowTailnet.xcframework the app builds as before and Remote Access says
 # integrated Tailscale is not in this build; the manual route works either way. The apps never
 # link the framework: they load it only when the person turns the option on (TailnetLibrary).
+#
+# MEOW_REQUIRE_TAILNET=YES (the release builds and CI's framework-enabled job set it, as an
+# environment variable or build setting) makes a missing framework an error, so a build meant to
+# include integrated Tailscale can't quietly ship without it.
 set -euo pipefail
 
 xcframework="$SRCROOT/build/tailscale/MeowTailnet.xcframework"
 destination="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/MeowTailnet.framework"
 
 if [[ ! -d "$xcframework" ]]; then
+  if [[ "${MEOW_REQUIRE_TAILNET:-NO}" == YES ]]; then
+    echo "error: MEOW_REQUIRE_TAILNET=YES but $xcframework is missing (scripts/tailscale/build-libtailscale.sh)" >&2
+    exit 1
+  fi
   rm -rf "$destination"
   echo "note: integrated Tailscale is not in this build (no build/tailscale/MeowTailnet.xcframework)"
   exit 0
@@ -38,8 +46,14 @@ else
   rm -rf "$destination/Headers" "$destination/Modules"
 fi
 
+# Removing them changed the sealed bundle, so it is always signed again: with the app's identity
+# when the build signs, otherwise ad hoc (an unsigned development build), so the nested code
+# verifies either way.
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" == YES && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
   timestamp=--timestamp=none
   [[ "${ACTION:-build}" == install ]] && timestamp=--timestamp
   codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" $timestamp "$destination"
+else
+  codesign --force --sign - --timestamp=none "$destination"
 fi
+codesign --verify --strict "$destination"
