@@ -7,7 +7,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pins=${1:-"$here/xcodegen.env"}
-XCODEGEN_VERSION= XCODEGEN_URL= XCODEGEN_SHA256=
+XCODEGEN_VERSION='' XCODEGEN_URL='' XCODEGEN_SHA256=''
 # shellcheck source=xcodegen.env
 . "$pins"
 [[ $XCODEGEN_VERSION =~ ^[0-9]+(\.[0-9]+){2}$ && $XCODEGEN_SHA256 =~ ^[0-9a-f]{64}$ && -n $XCODEGEN_URL ]] ||
