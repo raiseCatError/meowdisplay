@@ -764,12 +764,13 @@ final class AdaptiveLayoutTests: XCTestCase {
     }
 
     /// Touches the stream and waits for Settings to be reachable (5 s). The receiver counts the
-    /// touches that reach its surface (`MEOW_UITEST_TOUCH_PROBE`, iOS/UITestTouchProbe.swift),
-    /// which tells the two ways this can fail apart (D-011):
-    /// - the app received the touch and Settings did not become reachable: a product failure,
-    ///   since one touch always shows the controls (ControlAutoHideCountdownTests). It fails at
-    ///   once; touching again would hide the regression.
-    /// - the app never received the touch: the simulator dropped it while a rotation or a Settings
+    /// touches that reach its surface and its window (`MEOW_UITEST_TOUCH_PROBE`,
+    /// iOS/UITestTouchProbe.swift), which tells the ways this can fail apart (D-011):
+    /// - the surface received the touch and Settings did not become reachable: a product failure,
+    ///   since one touch always shows the controls (ControlAutoHideCountdownTests);
+    /// - the window received it and the surface did not: something over the stream took it, also
+    ///   a product failure. Both fail at once; touching again would hide the regression.
+    /// - neither received it: the simulator dropped the touch while a rotation or a Settings
     ///   dismissal settled (runs 47511597459, 47516883726, 47520521125). Only then does it touch
     ///   again, at most twice, and each repeat is logged (the shard step turns them into a warning).
     @MainActor @discardableResult
@@ -780,8 +781,11 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCTFail("No touch probe: launch the app with MEOW_UITEST_TOUCH_PROBE=1")
             return .timedOut
         }
-        // An unreadable count reads as -1 after the touch: a received touch, never a retry.
-        func touches() -> Int { (probe.value as? String).flatMap(Int.init) ?? -1 }
+        // "surface window"; nil when unreadable, which never counts as a dropped touch.
+        func touches() -> (surface: Int, window: Int)? {
+            let counts = ((probe.value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
+            return counts.count == 2 ? (counts[0], counts[1]) : nil
+        }
         for attempt in 1...3 {
             let before = touches()
             wakeControls(app)
@@ -789,12 +793,21 @@ final class AdaptiveLayoutTests: XCTestCase {
                                                       object: settings)
             if XCTWaiter.wait(for: [reachable], timeout: 5) == .completed { return .completed }
             let after = touches()
-            guard before >= 0, after == before else {
-                print("AdaptiveLayout: touch \(attempt) reached the app (surface touches \(before) -> \(after)) "
+            guard let before, let after else {
+                print("AdaptiveLayout: touch \(attempt): the touch probe could not be read; Settings is not reachable")
+                return .timedOut
+            }
+            if after.surface != before.surface {
+                print("AdaptiveLayout: touch \(attempt) reached the receiver surface (\(before.surface) -> \(after.surface)) "
                       + "and Settings is not reachable")
                 return .timedOut
             }
-            print("AdaptiveLayout: Settings not reachable, touch \(attempt) never reached the app (surface touches \(before))")
+            if after.window != before.window {
+                print("AdaptiveLayout: touch \(attempt) reached the window (\(before.window) -> \(after.window)) "
+                      + "but not the receiver surface: something over the stream took it")
+                return .timedOut
+            }
+            print("AdaptiveLayout: Settings not reachable, touch \(attempt) never reached the app (touches \(before))")
         }
         return .timedOut
     }
