@@ -34,7 +34,7 @@ func check(_ condition: Bool, _ what: String) {
     }
 }
 
-func waitFor(_ node: LibTailscaleNode, timeout: TimeInterval, _ accept: (TailnetNodeState) -> Bool) async -> TailnetNodeState {
+func waitFor(_ node: LibTailscaleNode, timeout: TimeInterval, _ accept: @Sendable (TailnetNodeState) -> Bool) async -> TailnetNodeState {
     let deadline = Date().addingTimeInterval(timeout)
     var state = await node.state()
     while !accept(state), Date() < deadline {
@@ -173,16 +173,25 @@ func residentMB() -> Double {
 struct Interop {
     static func main() async throws {
         let arguments = CommandLine.arguments
-        guard arguments.count == 3, let control = URL(string: arguments[1]) else {
-            print("usage: interop CONTROL_URL STATE_ROOT")
+        guard arguments.count == 4, let control = URL(string: arguments[1]) else {
+            print("usage: interop CONTROL_URL STATE_ROOT FRAMEWORK_BINARY")
             exit(2)
         }
         let root = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let rssBefore = residentMB()
+        check(!TailnetLibrary.isLoaded, "nothing of Tailscale is in the process before it is turned on")
+        let api: TailnetLibraryAPI
+        switch TailnetLibrary.load(frameworkBinary: URL(fileURLWithPath: arguments[3])) {
+        case .success(let loaded): api = loaded
+        case .failure(let reason):
+            check(false, "the framework loads (\(reason))")
+            exit(1)
+        }
+        check(TailnetLibrary.isLoaded, "the framework is loaded once turned on")
         func node(_ name: String) -> LibTailscaleNode {
             LibTailscaleNode(configuration: .init(
                 stateDirectory: TailnetStateDirectory(url: root.appendingPathComponent(name)),
-                hostname: name, controlURL: control))
+                hostname: name, controlURL: control), api: api)
         }
 
         // 1. Interactive sign-in.
@@ -192,6 +201,18 @@ struct Interop {
         let receiverAddresses = try await signIn(receiver, "meow-receiver", control: control)
         let macIPv4 = macAddresses.first { $0.hasPrefix("100.") }!
         let receiverIPv4 = receiverAddresses.first { $0.hasPrefix("100.") }!
+        var seen: TailnetPeer?
+        let seenDeadline = Date().addingTimeInterval(20)
+        while Date() < seenDeadline {
+            seen = await mac.status().peer(for: receiverIPv4)
+            if seen != nil { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        // testcontrol doesn't report presence (Online), Tailscale's control server does: only the
+        // listing is checked here.
+        check(seen?.name == "meow-receiver",
+              "the Mac's node lists the receiver as a peer (\(seen.map { "\($0.name), online \($0.online)" } ?? "none"))")
+        check(await mac.status().peer(for: "100.127.255.254") == nil, "an address outside the tailnet is not a peer")
         print("     RSS with two running nodes: \(String(format: "%.1f", residentMB())) MB (before: \(String(format: "%.1f", rssBefore)) MB)")
 
         // 2. The receiver's media port, through its node, into an ordinary loopback NWListener.

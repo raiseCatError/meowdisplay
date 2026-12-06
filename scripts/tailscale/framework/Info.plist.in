@@ -18,9 +18,11 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>MinimumOSVersion</key>
+	<key>@MINKEY@</key>
 	<string>@MIN@</string>
-	<key>MeowTailnetPlatform</key>
-	<string>@PLATFORM@</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>@PLATFORM@</string>
+	</array>
 </dict>
 </plist>

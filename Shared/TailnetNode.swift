@@ -1,8 +1,8 @@
 // The boundary between MeowDisplay and an embedded, userspace Tailscale node (ADR-001, ADR-002).
 //
 // Nothing here starts a node, opens a socket or touches the network: the option is off by
-// default, and only `LibTailscaleNode` (scripts/tailscale/, not linked into the apps yet) talks to
-// Tailscale. A tailnet is a route, never a trust mode. A connection that arrives through the node
+// default, and only `LibTailscaleNode` (loaded through `TailnetLibrary` once the person turns the
+// option on) talks to Tailscale. A tailnet is a route, never a trust mode. A connection that arrives through the node
 // gets the same knock, mutual-TLS pin check, pairing and input authorization as one from the LAN;
 // being in the same tailnet grants nothing.
 
@@ -15,9 +15,46 @@ enum TailnetNodeState: Equatable, Sendable {
     /// Tailscale's own login page for this node. Opened only when the person taps to sign in, and
     /// never logged: until it is finished, the URL can enroll the node.
     case needsLogin(URL)
+    /// Signed in, but the tailnet's admin must approve this device before it can connect
+    /// (device approval is on for the tailnet). Nothing for the app to do but wait.
+    case needsApproval
     /// Signed in and connected. The node's own tailnet addresses (100.x, fd7a:…).
     case running(addresses: [String])
     case failed(String)
+}
+
+/// Another device in the tailnet, as the node's status reports it. Used to list candidates and to
+/// decide whether a host is reachable through the node; never to decide trust.
+struct TailnetPeer: Equatable, Sendable {
+    /// The device's name in the tailnet (Tailscale's HostName).
+    var name: String
+    /// Its tailnet addresses (100.x, fd7a:…).
+    var addresses: [String]
+    /// The MagicDNS name, without the trailing dot, if the tailnet has MagicDNS.
+    var dnsName: String?
+    var online: Bool
+}
+
+/// A node's state and the peers it can see.
+struct TailnetStatus: Equatable, Sendable {
+    var state: TailnetNodeState
+    var peers: [TailnetPeer] = []
+
+    /// Whether `host` (an address or MagicDNS name) is a peer this node can reach.
+    func peer(for host: String) -> TailnetPeer? {
+        let wanted = Self.normalized(host)
+        return peers.first { peer in
+            peer.addresses.contains { Self.normalized($0) == wanted }
+                || peer.dnsName.map { Self.normalized($0) == wanted } == true
+        }
+    }
+
+    private static func normalized(_ host: String) -> String {
+        var text = host.lowercased()
+        if text.hasPrefix("["), text.hasSuffix("]") { text = String(text.dropFirst().dropLast()) }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
 }
 
 /// One TCP connection through the node, as a file descriptor the holder must close exactly once
@@ -39,13 +76,17 @@ protocol TailnetNode: AnyObject, Sendable {
     /// Starts the node from its saved state. Returns once it is running or needs a login; never
     /// waits for the person to sign in (see `state()`).
     func start() async throws
-    func state() async -> TailnetNodeState
+    func status() async -> TailnetStatus
     func dial(host: String, port: UInt16) async throws -> TailnetConnection
     func listen(port: UInt16) async throws -> any TailnetListening
     /// Stops the node and keeps its saved state, so the next `start()` reconnects without a login.
     func close() async
     /// Stops the node and deletes its saved state (its node key): the next start needs a login.
     func logout() async throws
+}
+
+extension TailnetNode {
+    func state() async -> TailnetNodeState { await status().state }
 }
 
 /// Where a node keeps its state. Its `tailscaled.state` holds the node's private key, so the

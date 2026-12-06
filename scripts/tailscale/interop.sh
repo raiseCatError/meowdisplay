@@ -14,7 +14,8 @@ set -euo pipefail
 build=$(cd "$1" && pwd)
 work=$(mkdir -p "$2" && cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-[[ -f "$build/macos/libtailscale.a" && -f "$build/tailscale.h" ]] || { echo "build $build first (macos)" >&2; exit 1; }
+framework="$build/macos/MeowTailnet.framework/MeowTailnet"
+[[ -f "$framework" ]] || { echo "build $build first (macos)" >&2; exit 1; }
 grep -q '^tags ts_omit_logtail' "$build/BUILD-INFO.txt" || { echo "the archive must be built without logtail" >&2; exit 1; }
 
 export GOTOOLCHAIN=local GOENV=off GOPATH="$build/.work/gopath" GOMODCACHE="$build/.work/gopath/pkg/mod" \
@@ -29,11 +30,14 @@ mkdir -p "$control_dir" "$work/state"
 control_pid=$!
 trap 'touch "$control_dir/stop"; wait $control_pid 2>/dev/null || true' EXIT
 
-xcrun swiftc -O -swift-version 5 -parse-as-library -import-objc-header "$build/tailscale.h" \
-  "$repo/Shared/TailnetNode.swift" "$repo/Shared/TailnetRelay.swift" \
-  "$repo/TailnetEmbedded/LibTailscaleNode.swift" "$repo/scripts/tailscale/interop/main.swift" \
-  "$build/macos/libtailscale.a" -framework CoreFoundation -framework Security -framework IOKit \
-  -framework SystemConfiguration -lresolv -o "$work/interop"
+# Built exactly as the apps use it: the interop binary does not link the framework, it loads it
+# with TailnetLibrary (dlopen) once, as the apps do when the option is turned on.
+xcrun swiftc -O -swift-version 6 -parse-as-library \
+  "$repo/Shared/TailnetNode.swift" "$repo/Shared/TailnetRelay.swift" "$repo/Shared/TailnetLibrary.swift" \
+  "$repo/Shared/LibTailscaleNode.swift" "$repo/scripts/tailscale/interop/main.swift" -o "$work/interop"
+if otool -L "$work/interop" | grep -q MeowTailnet; then
+  echo "FAIL the interop binary links MeowTailnet: it must load it only when needed" >&2; exit 1
+fi
 
 for _ in $(seq 1 600); do
   [[ -s "$control_dir/control-url" ]] && break
@@ -43,7 +47,7 @@ done
 [[ -s "$control_dir/control-url" ]] || { echo "control server did not start" >&2; exit 1; }
 
 status=0
-"$work/interop" "$(cat "$control_dir/control-url")" "$work/state" 2>"$work/interop.stderr" | tee "$work/interop.stdout" ||
+"$work/interop" "$(cat "$control_dir/control-url")" "$work/state" "$framework" 2>"$work/interop.stderr" | tee "$work/interop.stdout" ||
   status=$?
 # The login URL can enroll a node until it is finished: it must never be printed or logged, also
 # when a check failed.

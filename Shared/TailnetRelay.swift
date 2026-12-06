@@ -11,14 +11,16 @@
 //   the app's NWConnection to dial. As with the USB bridge, a local process that connects first only
 //   gets itself relayed into a TLS handshake it cannot complete.
 //
-// The bridge holds at most `maxRelays` connections; past that, new ones are refused, so tailnet
-// peers cannot exhaust threads or descriptors (and per-host limits behind it still apply, keyed by
-// the tailnet address).
+// The bridge holds at most `maxRelays` connections, and at most `maxInboundPerPeer` inbound ones
+// from any one tailnet address; past either, new ones are refused, so one tailnet peer can't take
+// every slot and peers together can't exhaust threads or descriptors. The app's own admission
+// (pinned TLS, pairing, input grants) still decides everything after that.
 
 import Foundation
 
 enum TailnetRelayError: Error, Equatable {
     case tooManyConnections
+    case tooManyFromPeer
     case socket(String, Int32)
     case noConnection
     case closed
@@ -117,16 +119,20 @@ final class TailnetFDRelay: @unchecked Sendable {
 
 final class TailnetLoopbackBridge: @unchecked Sendable {
     let maxRelays: Int
+    let maxInboundPerPeer: Int
     private let lock = NSLock()
     private var relays: [ObjectIdentifier: TailnetFDRelay] = [:]
     private var reserved = 0
     /// Loopback source port of each inbound relay's connection to the app → the tailnet peer, with
     /// a token so a relay that ends removes only its own entry (the port may be reused at once).
     private var peers: [UInt16: (address: String, token: UUID)] = [:]
+    /// Inbound relays (and reservations) per tailnet address.
+    private var inboundPerPeer: [String: Int] = [:]
     private var closed = false
 
-    init(maxRelays: Int = 16) {
+    init(maxRelays: Int = 16, maxInboundPerPeer: Int = 4) {
         self.maxRelays = maxRelays
+        self.maxInboundPerPeer = maxInboundPerPeer
     }
 
     var relayCount: Int { synced { relays.count } }
@@ -139,13 +145,13 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
             Darwin.close(connection.fileDescriptor)
             throw TailnetRelayError.noConnection
         }
-        try reserve(closingOnFailure: connection.fileDescriptor)
+        try reserve(closingOnFailure: connection.fileDescriptor, inboundFrom: remote)
         let local: Int32
         let sourcePort: UInt16
         do {
             (local, sourcePort) = try Self.connectLoopback(port: port)
         } catch {
-            unreserve()
+            unreserve(inboundFrom: remote)
             Darwin.close(connection.fileDescriptor)
             throw error
         }
@@ -155,6 +161,7 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         startRelay(connection.fileDescriptor, local) { [weak self] in
             self?.synced {
                 if self?.peers[sourcePort]?.token == token { self?.peers[sourcePort] = nil }
+                self?.releasePeerSlot(remote)
             }
         }
     }
@@ -222,10 +229,14 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         return try body()
     }
 
-    private func reserve(closingOnFailure fd: Int32) throws {
+    private func reserve(closingOnFailure fd: Int32, inboundFrom peer: String? = nil) throws {
         let error: TailnetRelayError? = synced {
             if closed { return .closed }
             if relays.count + reserved >= maxRelays { return .tooManyConnections }
+            if let peer {
+                if inboundPerPeer[peer, default: 0] >= maxInboundPerPeer { return .tooManyFromPeer }
+                inboundPerPeer[peer, default: 0] += 1
+            }
             reserved += 1
             return nil
         }
@@ -235,9 +246,21 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
         }
     }
 
-    private func unreserve() {
-        synced { reserved -= 1 }
+    private func unreserve(inboundFrom peer: String? = nil) {
+        synced {
+            reserved -= 1
+            if let peer { releasePeerSlot(peer) }
+        }
     }
+
+    /// Under `lock`.
+    private func releasePeerSlot(_ peer: String) {
+        let count = inboundPerPeer[peer, default: 0] - 1
+        inboundPerPeer[peer] = count > 0 ? count : nil
+    }
+
+    /// Inbound relays now open from `peer` (tests and diagnostics).
+    func inboundCount(from peer: String) -> Int { synced { inboundPerPeer[peer, default: 0] } }
 
     private func startRelay(_ a: Int32, _ b: Int32, onClosed: @escaping @Sendable () -> Void) {
         let box = RelayBox()

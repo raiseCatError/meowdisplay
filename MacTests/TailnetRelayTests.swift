@@ -206,6 +206,54 @@ final class TailnetRelayTests: XCTestCase {
         XCTAssertTrue(seesEOF(outboundPeer))
     }
 
+    func testOnePeerCannotTakeEverySlotAndItsSlotsComeBackWhenItsConnectionsEnd() throws {
+        let server = try LoopbackServer()
+        let bridge = TailnetLoopbackBridge(maxRelays: 8, maxInboundPerPeer: 2)
+        var peers: [Int32] = []
+        var apps: [Int32] = []
+        defer { (peers + apps).forEach { close($0) } }
+        for _ in 1...2 {
+            let (bridgeEnd, peer) = try tailnetPair()
+            peers.append(peer)
+            try bridge.deliverInbound(TailnetConnection(fileDescriptor: bridgeEnd, remoteAddress: "100.64.0.9"),
+                                      toLoopbackPort: server.port)
+            apps.append(try server.accept().0)
+        }
+        XCTAssertEqual(bridge.inboundCount(from: "100.64.0.9"), 2)
+
+        let (third, thirdPeer) = try tailnetPair()
+        defer { close(thirdPeer) }
+        XCTAssertThrowsError(try bridge.deliverInbound(TailnetConnection(fileDescriptor: third, remoteAddress: "100.64.0.9"),
+                                                       toLoopbackPort: server.port)) {
+            XCTAssertEqual($0 as? TailnetRelayError, .tooManyFromPeer)
+        }
+        XCTAssertTrue(seesEOF(thirdPeer), "a refused connection is closed, not leaked")
+
+        // Another peer still gets in.
+        let (other, otherPeer) = try tailnetPair()
+        peers.append(otherPeer)
+        try bridge.deliverInbound(TailnetConnection(fileDescriptor: other, remoteAddress: "100.64.0.10"),
+                                  toLoopbackPort: server.port)
+        apps.append(try server.accept().0)
+
+        // A refused attempt and a failed delivery give their slot back.
+        let (failing, failingPeer) = try tailnetPair()
+        defer { close(failingPeer) }
+        XCTAssertThrowsError(try bridge.deliverInbound(TailnetConnection(fileDescriptor: failing, remoteAddress: "100.64.0.11"),
+                                                       toLoopbackPort: try LoopbackServer().port))
+        XCTAssertEqual(bridge.inboundCount(from: "100.64.0.11"), 0)
+
+        // When one of the first peer's connections ends, it can connect once more.
+        close(peers.removeFirst())
+        XCTAssertTrue(eventually { bridge.inboundCount(from: "100.64.0.9") == 1 })
+        let (again, againPeer) = try tailnetPair()
+        peers.append(againPeer)
+        try bridge.deliverInbound(TailnetConnection(fileDescriptor: again, remoteAddress: "100.64.0.9"),
+                                  toLoopbackPort: server.port)
+        apps.append(try server.accept().0)
+        XCTAssertEqual(bridge.inboundCount(from: "100.64.0.9"), 2)
+    }
+
     // MARK: - Outbound
 
     func testOutboundIsAOneShotLoopbackPort() throws {

@@ -1,0 +1,313 @@
+// Integrated Tailscale: the app's own userspace Tailscale node, as an optional route (ADR-003).
+//
+// Off by default. While it is off, nothing of Tailscale is loaded (TailnetLibrary), no state
+// directory is created and no socket is opened. Turned on, it loads MeowTailnet.framework, starts
+// a node from its saved state and, the first time, shows Tailscale's own login page (opened by the
+// person, in their browser; the URL is never logged). It changes nothing on the device: no VPN
+// configuration, no routes, no DNS. Only MeowDisplay's own connections can use the node.
+//
+// A tailnet is a route, never a trust mode. Connections through the node reach the app's ordinary
+// listeners on 127.0.0.1 through TailnetLoopbackBridge, and the knock, pinned TLS, pairing and input
+// authorization decide everything after that, as for the LAN. The bridge bounds connections per
+// peer and in total.
+
+import Foundation
+
+/// A port the node offers to the tailnet: a connection to `port` on the node goes to the app's
+/// own listener on 127.0.0.1:`loopbackPort`.
+struct TailnetService: Equatable, Sendable {
+    let port: UInt16
+    let loopbackPort: UInt16
+}
+
+@MainActor
+final class IntegratedTailnet: ObservableObject {
+    /// What the person sees in Remote Access.
+    enum Phase: Equatable, Sendable {
+        case off
+        /// It can't run here (see `TailnetLibrary.Unavailable`); the manual route still works.
+        case unavailable(TailnetLibrary.Unavailable)
+        case starting
+        /// Waiting for the person to sign in on Tailscale's page.
+        case needsLogin(URL)
+        case needsApproval
+        case running(addresses: [String])
+        /// Starting or running failed; it retries on its own while the option stays on.
+        case failed(String)
+    }
+
+    typealias NodeFactory = @Sendable (_ hostname: String) -> Result<any TailnetNode, TailnetLibrary.Unavailable>
+
+    static let enabledKey = "integratedTailscaleEnabled"
+
+    @Published private(set) var phase: Phase = .off
+    @Published private(set) var peers: [TailnetPeer] = []
+
+    var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
+
+    private let defaults: UserDefaults
+    private let hostname: String
+    private let services: [TailnetService]
+    private let makeNode: NodeFactory
+    private let pollInterval: TimeInterval
+    private let retryInterval: TimeInterval
+    private let routing = Routing()
+    private var supervisor: Task<Void, Never>?
+    private var node: (any TailnetNode)?
+    private var listeners: [any TailnetListening] = []
+
+    init(hostname: String, services: [TailnetService], defaults: UserDefaults = .standard,
+         pollInterval: TimeInterval = 2, retryInterval: TimeInterval = 15,
+         makeNode: @escaping NodeFactory = IntegratedTailnet.libraryNode) {
+        self.defaults = defaults
+        self.hostname = Self.tailnetHostname(hostname)
+        self.services = services
+        self.makeNode = makeNode
+        self.pollInterval = pollInterval
+        self.retryInterval = retryInterval
+    }
+
+    /// At launch: starts the node again if the person left the option on. Nothing otherwise.
+    func resumeIfEnabled() {
+        if isEnabled, supervisor == nil { startSupervisor() }
+    }
+
+    func setEnabled(_ enabled: Bool) async {
+        defaults.set(enabled, forKey: Self.enabledKey)
+        if enabled {
+            if supervisor == nil { startSupervisor() }
+        } else {
+            await stop()
+            phase = .off
+        }
+    }
+
+    /// Signs this device out of the tailnet and forgets it (its node key), and turns the option off.
+    /// The next time it is turned on, it needs a new login.
+    func signOut() async {
+        defaults.set(false, forKey: Self.enabledKey)
+        let node = self.node
+        // The node stays up until it has told the control server it is logging out, so the device
+        // leaves the tailnet's list instead of lingering there signed in.
+        await stop(closingNode: false)
+        if let node {
+            try? await node.logout()
+        } else {
+            // Not started this launch: only the saved state is left to forget.
+            try? TailnetStateDirectory.standard().erase()
+        }
+        phase = .off
+    }
+
+    // MARK: - Routing (any thread)
+
+    /// Whether a connection to `host` goes through the node: only when it is running and `host` is
+    /// one of its peers. Anything else (LAN, a Tailscale app's VPN, the internet) is untouched.
+    nonisolated func routes(host: String) -> Bool { routing.routes(host: host) }
+
+    /// Dials `host` through the node and returns a one-shot 127.0.0.1 port for the app's own
+    /// NWConnection (TLS and pinning run on top, unchanged).
+    nonisolated func dial(host: String, port: UInt16) async throws -> UInt16 {
+        guard let (node, bridge) = routing.route(to: host) else { throw TailnetRelayError.noConnection }
+        let connection = try await node.dial(host: host, port: port)
+        return try bridge.exposeOutbound(connection)
+    }
+
+    /// The tailnet address behind a loopback connection the bridge made, or nil: a loopback source
+    /// the bridge doesn't know is not a tailnet peer (and never an address to dial back).
+    nonisolated func tailnetPeer(forLoopbackSourcePort port: UInt16) -> String? {
+        routing.bridge?.tailnetPeer(forLoopbackSourcePort: port)
+    }
+
+    // MARK: - Lifecycle
+
+    private func startSupervisor() {
+        phase = .starting
+        supervisor = Task { [weak self] in await self?.supervise() }
+    }
+
+    private func supervise() async {
+        while !Task.isCancelled {
+            if node == nil {
+                switch makeNode(hostname) {
+                case .failure(let reason):
+                    phase = .unavailable(reason)
+                    supervisor = nil
+                    return   // nothing will change until the app is updated or the OS is
+                case .success(let made):
+                    node = made
+                }
+            }
+            guard let node else { return }
+            do {
+                try await node.start()
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .failed(Self.describe(error))
+                await wait(retryInterval)
+                continue
+            }
+            await follow(node)
+            guard !Task.isCancelled else { return }
+            await wait(retryInterval)
+        }
+    }
+
+    /// Follows a started node's state until it fails or the option is turned off.
+    private func follow(_ node: any TailnetNode) async {
+        while !Task.isCancelled {
+            let status = await node.status()
+            guard !Task.isCancelled else { return }
+            peers = status.peers
+            switch status.state {
+            case .running(let addresses):
+                if listeners.isEmpty, routing.bridge == nil {
+                    do {
+                        try await open(node)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        phase = .failed(Self.describe(error))
+                        closeListeners()
+                        return
+                    }
+                }
+                routing.update(node: node, status: status)
+                phase = .running(addresses: addresses)
+            case .needsLogin(let url):
+                routing.update(node: nil, status: status)
+                phase = .needsLogin(url)
+            case .needsApproval:
+                routing.update(node: nil, status: status)
+                phase = .needsApproval
+            case .starting:
+                routing.update(node: nil, status: status)
+                phase = .starting
+            case .stopped, .failed:
+                routing.update(node: nil, status: status)
+                closeListeners()
+                if case .failed(let reason) = status.state { phase = .failed(reason) } else { phase = .starting }
+                await node.close()
+                return
+            }
+            await wait(pollInterval)
+        }
+    }
+
+    private func open(_ node: any TailnetNode) async throws {
+        let bridge = TailnetLoopbackBridge()
+        routing.bridge = bridge
+        for service in services {
+            let listener = try await node.listen(port: service.port)
+            guard !Task.isCancelled else {   // turned off meanwhile: `stop` already closed the rest
+                listener.close()
+                throw CancellationError()
+            }
+            listeners.append(listener)
+            Task.detached { [loopbackPort = service.loopbackPort] in
+                while let connection = try? await listener.accept() {
+                    // Refusals (bounds, the app's listener not up) close the connection.
+                    try? bridge.deliverInbound(connection, toLoopbackPort: loopbackPort)
+                }
+            }
+        }
+    }
+
+    private func closeListeners() {
+        listeners.forEach { $0.close() }
+        listeners = []
+        routing.bridge?.closeAll()
+        routing.bridge = nil
+    }
+
+    private func stop(closingNode: Bool = true) async {
+        supervisor?.cancel()
+        supervisor = nil
+        routing.update(node: nil, status: TailnetStatus(state: .stopped))
+        closeListeners()
+        peers = []
+        let node = self.node
+        self.node = nil
+        if closingNode { await node?.close() }
+    }
+
+    private func wait(_ seconds: TimeInterval) async {
+        try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0) * 1_000_000_000))
+    }
+
+    // MARK: - Helpers
+
+    /// The node's name in the tailnet: what the person calls this device, as a DNS label.
+    nonisolated static func tailnetHostname(_ name: String) -> String {
+        var label = ""
+        for scalar in name.lowercased().unicodeScalars {
+            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+                label.unicodeScalars.append(scalar)
+            } else if !label.isEmpty, !label.hasSuffix("-") {
+                label.append("-")
+            }
+        }
+        while label.hasSuffix("-") { label.removeLast() }
+        label = String(label.prefix(63))
+        while label.hasSuffix("-") { label.removeLast() }
+        return label.isEmpty ? "meowdisplay" : label
+    }
+
+    /// An error for the person, without anything that could carry a login URL.
+    nonisolated static func describe(_ error: Error) -> String {
+        if let failure = error as? LibTailscaleNode.Failure {
+            switch failure {
+            case .notStarted: return "not started"
+            case .timedOut: return "timed out"
+            case .call(let call, _): return "\(call) failed"
+            }
+        }
+        return "\(type(of: error))"
+    }
+
+    /// The production node: MeowTailnet.framework from this app's bundle, Tailscale's own control
+    /// server, state in the app's container.
+    nonisolated static func libraryNode(hostname: String) -> Result<any TailnetNode, TailnetLibrary.Unavailable> {
+        TailnetLibrary.load().flatMap { api in
+            do {
+                let directory = try TailnetStateDirectory.standard()
+                return .success(LibTailscaleNode(configuration: .init(stateDirectory: directory, hostname: hostname,
+                                                                      controlURL: nil),
+                                                 api: api))
+            } catch {
+                return .failure(.loadFailed("no state directory"))
+            }
+        }
+    }
+}
+
+/// What the network paths read from any thread: whether the node is running, its peers, and the
+/// bridge for the current run.
+private final class Routing: @unchecked Sendable {
+    private let lock = NSLock()
+    private var node: (any TailnetNode)?
+    private var status = TailnetStatus(state: .stopped)
+    private var currentBridge: TailnetLoopbackBridge?
+
+    var bridge: TailnetLoopbackBridge? {
+        get { lock.withLock { currentBridge } }
+        set { lock.withLock { currentBridge = newValue } }
+    }
+
+    func update(node: (any TailnetNode)?, status: TailnetStatus) {
+        lock.withLock {
+            self.node = node
+            self.status = status
+        }
+    }
+
+    func routes(host: String) -> Bool { route(to: host) != nil }
+
+    func route(to host: String) -> (any TailnetNode, TailnetLoopbackBridge)? {
+        lock.withLock {
+            guard let node, let currentBridge, case .running = status.state, status.peer(for: host) != nil else {
+                return nil
+            }
+            return (node, currentBridge)
+        }
+    }
+}

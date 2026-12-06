@@ -1,7 +1,7 @@
-// `TailnetNode` over libtailscale (tsnet as a C archive), built by
-// scripts/tailscale/build-libtailscale.sh. Not part of any app target yet: the option is off by
-// default and nothing links this file until the owner decides to ship it (ADR-002). The interop
-// check (scripts/tailscale/interop.sh) compiles it with `tailscale.h` as its bridging header.
+// `TailnetNode` over libtailscale (tsnet), in MeowTailnet.framework built by
+// scripts/tailscale/build-libtailscale.sh. Compiled into every app, but it calls the library only
+// through `TailnetLibraryAPI`, which `TailnetLibrary.load()` resolves when integrated Tailscale is
+// turned on (ADR-003); the apps never link the framework.
 //
 // Upstream issues this works around (TAILSCALE.md):
 // - #21005: `down()` is `up()`. Never called; `close()` stops the node.
@@ -9,7 +9,9 @@
 //   `tailscale_start` and polls the status, with its own deadline.
 // - #21934: accepted connection records are not cleaned up. The remote address is read right
 //   after `accept`, before the descriptor can be closed and its number reused.
-// Logs are dropped (`tailscale_set_logfd(-1)`): tsnet logs the login URL, which must never reach a
+// - R-007 A2/A7 (descriptor ownership in accept and connection cleanup): fixed by the build's
+//   patches/0001-fd-ownership.patch (tailscale/libtailscale#69 and #76).
+// Logs are dropped (`api.setLogFD(-1)`): tsnet logs the login URL, which must never reach a
 // log. The archive is built without logtail, so nothing is uploaded either.
 
 import Foundation
@@ -32,14 +34,16 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     }
 
     private let configuration: Configuration
+    private let api: TailnetLibraryAPI
     private let lock = NSLock()
     private var handle: Int32?
     /// The last start, close or logout: each waits for the one before (`serialized`), so two starts
     /// never run against one state directory and a logout never erases state a start is using.
     private var lifecycleTail: Task<Void, Never>?
 
-    init(configuration: Configuration) {
+    init(configuration: Configuration, api: TailnetLibraryAPI) {
         self.configuration = configuration
+        self.api = api
     }
 
     func start() async throws {
@@ -50,18 +54,19 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         if synced({ handle }) != nil { return }
         try configuration.stateDirectory.prepare()
         let configuration = configuration
+        let api = api
         let sd: Int32 = try await blocking {
-            let sd = tailscale_new()
+            let sd = api.new()
             do {
-                try Self.check(sd, "set_logfd", tailscale_set_logfd(sd, -1))
-                try Self.check(sd, "set_dir", tailscale_set_dir(sd, configuration.stateDirectory.url.path))
-                try Self.check(sd, "set_hostname", tailscale_set_hostname(sd, configuration.hostname))
+                try Self.check(api, sd, "set_logfd", api.setLogFD(sd, -1))
+                try Self.check(api, sd, "set_dir", api.setDir(sd, configuration.stateDirectory.url.path))
+                try Self.check(api, sd, "set_hostname", api.setHostname(sd, configuration.hostname))
                 if let control = configuration.controlURL {
-                    try Self.check(sd, "set_control_url", tailscale_set_control_url(sd, control.absoluteString))
+                    try Self.check(api, sd, "set_control_url", api.setControlURL(sd, control.absoluteString))
                 }
-                try Self.check(sd, "start", tailscale_start(sd))
+                try Self.check(api, sd, "start", api.start(sd))
             } catch {
-                _ = tailscale_close(sd)
+                _ = api.close(sd)
                 throw error
             }
             return sd
@@ -70,7 +75,7 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         let deadline = Date().addingTimeInterval(configuration.startTimeout)
         while Date() < deadline {
             switch await state() {
-            case .running, .needsLogin: return
+            case .running, .needsLogin, .needsApproval: return
             case .failed(let reason):
                 await closeNow()
                 throw Failure.call("start", reason)
@@ -84,51 +89,83 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         throw Failure.timedOut
     }
 
-    func state() async -> TailnetNodeState {
-        guard let sd = synced({ handle }) else { return .stopped }
+    func status() async -> TailnetStatus {
+        guard let sd = synced({ handle }) else { return TailnetStatus(state: .stopped) }
         // The status call goes through tsnet's LocalAPI and can take seconds: off the executor.
+        let api = api
         let data: Data? = await blocking {
             var json: UnsafeMutablePointer<CChar>?
-            guard tailscale_status_json(sd, &json) == 0, let json else { return nil }
+            guard api.statusJSON(sd, &json) == 0, let json else { return nil }
             defer { free(json) }
             return Data(bytes: json, count: strlen(json))
         }
-        guard let data else { return .failed(Self.errorMessage(sd)) }
-        return Self.state(fromStatusJSON: data)
+        guard let data else { return TailnetStatus(state: .failed(Self.errorMessage(api, sd))) }
+        return Self.status(fromStatusJSON: data)
     }
 
-    /// `ipnstate.Status` → state. Only the fields this needs; everything else is ignored.
-    static func state(fromStatusJSON data: Data) -> TailnetNodeState {
+    /// Tailscale's login page is HTTPS. Plain HTTP only from a control server on this machine (the
+    /// interop check's testcontrol): a login link is never opened over the network unencrypted.
+    static func isLoginURL(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "https": return url.host != nil
+        case "http": return ["127.0.0.1", "localhost", "::1"].contains(url.host ?? "")
+        default: return false
+        }
+    }
+
+    /// `ipnstate.Status` → status. Only the fields this needs; everything else is ignored.
+    static func status(fromStatusJSON data: Data) -> TailnetStatus {
+        struct Peer: Decodable {
+            let HostName: String?
+            let DNSName: String?
+            let TailscaleIPs: [String]?
+            let Online: Bool?
+        }
         struct Status: Decodable {
             let BackendState: String?
             let AuthURL: String?
             let TailscaleIPs: [String]?
+            let Peer: [String: Peer]?
         }
         guard let status = try? JSONDecoder().decode(Status.self, from: data) else {
-            return .failed("unreadable status")
+            return TailnetStatus(state: .failed("unreadable status"))
         }
+        let state: TailnetNodeState
         switch status.BackendState {
         case "Running":
-            return .running(addresses: status.TailscaleIPs ?? [])
-        case "NeedsLogin", "NeedsMachineAuth":
-            if let text = status.AuthURL, let url = URL(string: text), url.scheme == "https" || url.scheme == "http" {
-                return .needsLogin(url)
+            state = .running(addresses: status.TailscaleIPs ?? [])
+        case "NeedsLogin":
+            if let text = status.AuthURL, let url = URL(string: text), Self.isLoginURL(url) {
+                state = .needsLogin(url)
+            } else {
+                state = .starting   // the login URL arrives shortly after
             }
-            return .starting   // the login URL arrives shortly after
+        case "NeedsMachineAuth":
+            state = .needsApproval
         case "Stopped":
-            return .stopped
+            state = .stopped
         default:
-            return .starting
+            state = .starting
         }
+        guard case .running = state else { return TailnetStatus(state: state) }
+        let peers = (status.Peer ?? [:]).values.compactMap { peer -> TailnetPeer? in
+            guard let addresses = peer.TailscaleIPs, !addresses.isEmpty else { return nil }
+            let dnsName = peer.DNSName.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.flatMap { $0.isEmpty ? nil : $0 }
+            let hostName = peer.HostName.flatMap { $0.isEmpty ? nil : $0 }
+            return TailnetPeer(name: hostName ?? dnsName ?? addresses[0], addresses: addresses, dnsName: dnsName,
+                               online: peer.Online ?? false)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return TailnetStatus(state: state, peers: peers)
     }
 
     func dial(host: String, port: UInt16) async throws -> TailnetConnection {
         guard let sd = synced({ handle }) else { throw Failure.notStarted }
         let address = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+        let api = api
         return try await blocking {
             var fd: Int32 = -1
-            guard tailscale_dial(sd, "tcp", address, &fd) == 0, fd >= 0 else {
-                throw Failure.call("dial", Self.errorMessage(sd))
+            guard api.dial(sd, "tcp", address, &fd) == 0, fd >= 0 else {
+                throw Failure.call("dial", Self.errorMessage(api, sd))
             }
             return TailnetConnection(fileDescriptor: fd, remoteAddress: host)
         }
@@ -136,14 +173,15 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
 
     func listen(port: UInt16) async throws -> any TailnetListening {
         guard let sd = synced({ handle }) else { throw Failure.notStarted }
+        let api = api
         let listener: Int32 = try await blocking {
             var listener: Int32 = -1
-            guard tailscale_listen(sd, "tcp", ":\(port)", &listener) == 0, listener >= 0 else {
-                throw Failure.call("listen", Self.errorMessage(sd))
+            guard api.listen(sd, "tcp", ":\(port)", &listener) == 0, listener >= 0 else {
+                throw Failure.call("listen", Self.errorMessage(api, sd))
             }
             return listener
         }
-        return Listener(listener: listener)
+        return Listener(listener: listener, api: api)
     }
 
     func close() async {
@@ -152,7 +190,8 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
 
     private func closeNow() async {
         guard let sd = synced({ () -> Int32? in defer { handle = nil }; return handle }) else { return }
-        _ = await blocking { tailscale_close(sd) }
+        let api = api
+        _ = await blocking { api.close(sd) }
     }
 
     /// Asks the control server to forget this node (so its key cannot be used again), stops it and
@@ -160,7 +199,7 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     func logout() async throws {
         try await serialized {
             if let sd = self.synced({ self.handle }) {
-                await Self.localAPILogout(sd)
+                await Self.localAPILogout(self.api, sd)
             }
             await self.closeNow()
             try self.configuration.stateDirectory.erase()
@@ -187,13 +226,15 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     /// number the system hands out again is never touched by this listener.
     private final class Listener: TailnetListening, @unchecked Sendable {
         private let listener: Int32
+        private let api: TailnetLibraryAPI
         private let lock = NSLock()
         private var closed = false
         private var accepting = 0
         private var released = false
 
-        init(listener: Int32) {
+        init(listener: Int32, api: TailnetLibraryAPI) {
             self.listener = listener
+            self.api = api
         }
 
         func accept() async throws -> TailnetConnection {
@@ -204,13 +245,13 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             }
             guard open else { throw Failure.call("accept", "listener closed") }
             defer { synced { accepting -= 1 }; releaseIfDone() }
-            return try await blocking { [listener] in
+            return try await blocking { [listener, api] in
                 var fd: Int32 = -1
-                guard tailscale_accept(listener, &fd) == 0, fd >= 0 else { throw Failure.call("accept", "listener closed") }
+                guard api.accept(listener, &fd) == 0, fd >= 0 else { throw Failure.call("accept", "listener closed") }
                 // Read now, before this connection can be closed and its number reused (#21934).
                 var buffer = [CChar](repeating: 0, count: 64)
-                let remote = tailscale_getremoteaddr(listener, fd, &buffer, buffer.count) == 0
-                    ? String(cString: buffer) : nil
+                let remote = api.getRemoteAddr(listener, fd, &buffer, buffer.count) == 0
+                    ? cString(buffer) : nil
                 return TailnetConnection(fileDescriptor: fd, remoteAddress: remote)
             }
         }
@@ -243,30 +284,30 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     }
 
     /// LocalAPI `logout`, through the node's loopback server (the only way the C API offers).
-    private static func localAPILogout(_ sd: Int32) async {
+    private static func localAPILogout(_ api: TailnetLibraryAPI, _ sd: Int32) async {
         var address = [CChar](repeating: 0, count: 64)
         var proxyCredential = [CChar](repeating: 0, count: 33)
         var apiCredential = [CChar](repeating: 0, count: 33)
-        guard tailscale_loopback(sd, &address, address.count, &proxyCredential, &apiCredential) == 0,
-              let url = URL(string: "http://\(String(cString: address))/localapi/v0/logout") else { return }
+        guard api.loopback(sd, &address, address.count, &proxyCredential, &apiCredential) == 0,
+              let url = URL(string: "http://\(cString(address))/localapi/v0/logout") else { return }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
-        let credential = Data(":\(String(cString: apiCredential))".utf8).base64EncodedString()
+        let credential = Data(":\(cString(apiCredential))".utf8).base64EncodedString()
         request.setValue("Basic \(credential)", forHTTPHeaderField: "Authorization")
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         _ = try? await session.data(for: request)
     }
 
-    private static func errorMessage(_ sd: Int32) -> String {
+    private static func errorMessage(_ api: TailnetLibraryAPI, _ sd: Int32) -> String {
         var buffer = [CChar](repeating: 0, count: 512)
-        _ = tailscale_errmsg(sd, &buffer, buffer.count)
-        return String(cString: buffer)
+        _ = api.errmsg(sd, &buffer, buffer.count)
+        return cString(buffer)
     }
 
-    private static func check(_ sd: Int32, _ call: String, _ result: Int32) throws {
-        guard result == 0 else { throw Failure.call(call, errorMessage(sd)) }
+    private static func check(_ api: TailnetLibraryAPI, _ sd: Int32, _ call: String, _ result: Int32) throws {
+        guard result == 0 else { throw Failure.call(call, errorMessage(api, sd)) }
     }
 
     private func synced<T>(_ body: () throws -> T) rethrows -> T {
@@ -274,6 +315,11 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         defer { lock.unlock() }
         return try body()
     }
+}
+
+/// A NUL-terminated C string in a buffer the library filled.
+private func cString(_ buffer: [CChar]) -> String {
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
 
 /// Runs a blocking C call on its own thread, off the cooperative pool.

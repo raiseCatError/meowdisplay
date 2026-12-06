@@ -123,6 +123,17 @@ targets:
         # the feed when it sees these keys in the archived app.
         SUVerifyUpdateBeforeExtraction: true
         SURequireSignedFeed: true
+    postBuildScripts:
+      # Integrated Tailscale (ADR-003): embeds MeowTailnet.framework when
+      # build/tailscale/ has it, otherwise does nothing. Never linked.
+      - name: Embed MeowTailnet
+        script: '"$SRCROOT/scripts/tailscale/embed-framework.sh"'
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/scripts/tailscale/embed-framework.sh
+          - $(SRCROOT)/build/tailscale/MeowTailnet.xcframework
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/MeowTailnet.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raisecaterror.meowdisplay.mac
@@ -189,6 +200,17 @@ targets:
         SUPublicEDKey: M9Je3RXE9GYGv7ZvVmJj2xK2FrpSR/rQvbuZFfYORcU=
         SUVerifyUpdateBeforeExtraction: true
         SURequireSignedFeed: true
+    postBuildScripts:
+      # Integrated Tailscale (ADR-003): embeds MeowTailnet.framework when
+      # build/tailscale/ has it, otherwise does nothing. Never linked.
+      - name: Embed MeowTailnet
+        script: '"$SRCROOT/scripts/tailscale/embed-framework.sh"'
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/scripts/tailscale/embed-framework.sh
+          - $(SRCROOT)/build/tailscale/MeowTailnet.xcframework
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/MeowTailnet.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raisecaterror.meowdisplay.mac.receiver
@@ -282,6 +304,9 @@ targets:
       - Shared/RemoteEndpointValidation.swift
       - Shared/TailnetNode.swift
       - Shared/TailnetRelay.swift
+      - Shared/TailnetLibrary.swift
+      - Shared/LibTailscaleNode.swift
+      - Shared/IntegratedTailnet.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift
       - Shared/MacSessionDiscovery.swift
@@ -558,6 +583,17 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
           - UIInterfaceOrientationPortraitUpsideDown
+    postBuildScripts:
+      # Integrated Tailscale (ADR-003): embeds MeowTailnet.framework when
+      # build/tailscale/ has it, otherwise does nothing. Never linked.
+      - name: Embed MeowTailnet
+        script: '"$SRCROOT/scripts/tailscale/embed-framework.sh"'
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/scripts/tailscale/embed-framework.sh
+          - $(SRCROOT)/build/tailscale/MeowTailnet.xcframework
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/MeowTailnet.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raisecaterror.meowdisplay.ios

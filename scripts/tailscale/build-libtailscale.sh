@@ -134,29 +134,50 @@ package() {
   sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
   for a in "${archs[@]}"; do arch_flags+=(-arch "$a"); done
   rm -rf "$fw"
-  mkdir -p "$fw/Headers" "$fw/Modules"
+  # macOS frameworks are versioned bundles (codesign refuses a flat one there); iOS ones are flat.
+  local root="$fw" resources="$fw"
+  if [[ "$platform" == macos ]]; then
+    root="$fw/Versions/A" resources="$fw/Versions/A/Resources"
+  fi
+  mkdir -p "$root/Headers" "$root/Modules" "$resources"
   printf '_tailscale_*\n' > "$work/exports.txt"
   xcrun --sdk "$sdk" clang -dynamiclib "${arch_flags[@]}" -isysroot "$sdk_path" "$minflag" \
     -install_name @rpath/MeowTailnet.framework/MeowTailnet \
     -Wl,-all_load "$out/$platform/libtailscale.a" -Wl,-exported_symbols_list,"$work/exports.txt" \
     -framework CoreFoundation -framework Security -framework SystemConfiguration -framework IOKit -lresolv \
-    -o "$fw/MeowTailnet"
+    -o "$root/MeowTailnet"
   # Fail closed if a slice links the real log uploader (ts_omit_logtail leaves one no-op
   # method) or exports more than the C API. Checked before stripping the local symbols.
   for a in "${archs[@]}"; do
     local leak extra
-    leak=$(nm -arch "$a" "$fw/MeowTailnet" | grep 'tailscale\.com/logtail\.' | grep -v 'logtail\.(\*Logger)\.Write$' || true)
-    extra=$(nm -arch "$a" -gU "$fw/MeowTailnet" | grep -v ' _tailscale_' || true)
+    leak=$(nm -arch "$a" "$root/MeowTailnet" | grep 'tailscale\.com/logtail\.' | grep -v 'logtail\.(\*Logger)\.Write$' || true)
+    extra=$(nm -arch "$a" -gU "$root/MeowTailnet" | grep -v ' _tailscale_' || true)
     [[ -z "$leak" ]] || { echo "$platform/$a links logtail:" >&2; echo "$leak" >&2; exit 1; }
     [[ -z "$extra" ]] || { echo "$platform/$a exports more than the C API:" >&2; echo "$extra" >&2; exit 1; }
   done
-  strip -x "$fw/MeowTailnet"
-  cp "$patched/tailscale.h" "$fw/Headers/"
-  printf 'framework module MeowTailnet {\n  header "tailscale.h"\n  export *\n}\n' > "$fw/Modules/module.modulemap"
-  cp "$here/framework/PrivacyInfo.xcprivacy" "$fw/"
-  notices "$NOTICES_GOOS" arm64 > "$fw/NOTICES.txt"
-  sed -e "s/@MIN@/${minflag#*=}/" -e "s/@PLATFORM@/$platform/" "$here/framework/Info.plist.in" > "$fw/Info.plist"
-  echo "$platform: $(stat -f %z "$fw/MeowTailnet") bytes ($(lipo -archs "$fw/MeowTailnet"))"
+  strip -x "$root/MeowTailnet"
+  cp "$patched/tailscale.h" "$root/Headers/"
+  printf 'framework module MeowTailnet {\n  header "tailscale.h"\n  export *\n}\n' > "$root/Modules/module.modulemap"
+  cp "$here/framework/PrivacyInfo.xcprivacy" "$resources/"
+  notices "$NOTICES_GOOS" arm64 > "$resources/NOTICES.txt"
+  local minkey=MinimumOSVersion bundle_platform
+  case "$platform" in
+    macos) minkey=LSMinimumSystemVersion bundle_platform=MacOSX ;;
+    ios) bundle_platform=iPhoneOS ;;
+    ios-sim) bundle_platform=iPhoneSimulator ;;
+  esac
+  sed -e "s/@MINKEY@/$minkey/" -e "s/@MIN@/${minflag#*=}/" -e "s/@PLATFORM@/$bundle_platform/" \
+    "$here/framework/Info.plist.in" > "$resources/Info.plist"
+  plutil -lint "$resources/Info.plist" >/dev/null
+  if [[ "$platform" == macos ]]; then
+    ln -s A "$fw/Versions/Current"
+    for a in MeowTailnet Headers Modules Resources; do ln -s "Versions/Current/$a" "$fw/$a"; done
+  fi
+  # The bundle must be one codesign accepts: an ad-hoc signature here, replaced by the app's own
+  # when it is embedded (scripts/tailscale/embed-framework.sh).
+  codesign --force --sign - --timestamp=none "$fw" >/dev/null 2>&1
+  codesign --verify --strict "$fw" || { echo "$platform: the framework bundle does not verify" >&2; exit 1; }
+  echo "$platform: $(stat -f %z "$root/MeowTailnet") bytes ($(lipo -archs "$root/MeowTailnet"))"
 }
 
 # Third-party notices for everything linked into the framework: the Go runtime and standard
