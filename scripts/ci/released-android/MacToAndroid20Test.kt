@@ -4,11 +4,13 @@ import com.raisecaterror.meowdisplay.core.remote.RemoteEndpointsWire
 import com.raisecaterror.meowdisplay.core.session.HelloFields
 import com.raisecaterror.meowdisplay.core.session.InMemorySessionPolicyStore
 import com.raisecaterror.meowdisplay.core.session.InputWireState
+import com.raisecaterror.meowdisplay.core.session.MaxFPSPreference
 import com.raisecaterror.meowdisplay.core.session.MediaLink
 import com.raisecaterror.meowdisplay.core.session.ReceiverMessages
 import com.raisecaterror.meowdisplay.core.session.ReceiverSession
 import com.raisecaterror.meowdisplay.core.session.SenderMessage
 import com.raisecaterror.meowdisplay.core.session.SessionEvent
+import com.raisecaterror.meowdisplay.core.session.StreamSettings
 import com.raisecaterror.meowdisplay.core.session.StreamSettingsWire
 import com.raisecaterror.meowdisplay.core.session.WireProtocol
 import kotlinx.serialization.json.Json
@@ -101,6 +103,7 @@ class MacToAndroid20Test {
         assertTrue(session.adopt(link))
         // What each recorded step made this receiver do.
         val byStep = linkedMapOf<String, List<SessionEvent>>()
+        val settingsAfter = linkedMapOf<String, StreamSettings>()
         for (entry in fixture.getValue("steps").jsonArray.map { it.jsonObject }) {
             val name = entry.getValue("step").jsonPrimitive.content
             val before = events.size
@@ -112,6 +115,7 @@ class MacToAndroid20Test {
                 throw AssertionError("step $name ended the session: ${it.reason}")
             }
             byStep[name] = produced
+            settingsAfter[name] = session.streamSettings.value
         }
         assertFalse("the link stays open", link.closed)
         val welcome = step("hello").first { it.type() == "welcome" }
@@ -132,6 +136,11 @@ class MacToAndroid20Test {
         assertEquals(listOf(InputWireState.Off to false), input("input revoked"))
         assertEquals(listOf(false), video("video off"))
         assertEquals(listOf(true), video("video on"))
+        fun audio(name: String) = byStep.getValue(name).filterIsInstance<SessionEvent.AudioState>().map { it.enabled }
+        assertEquals(listOf(false), audio("audio off"))
+        assertEquals(listOf(true), audio("audio on"))
+        // The Mac's answer to 2.0's own Max Frame Rate request lands in 2.0's settings as asked.
+        assertEquals(MaxFPSPreference(enabled = true, maxFPS = 60), settingsAfter.getValue("max FPS 60").maxFPS)
         assertFalse(session.inputAllowed)
     }
 

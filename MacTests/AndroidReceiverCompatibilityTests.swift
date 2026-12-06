@@ -4,8 +4,9 @@ import XCTest
 /// the reply to a first connection's hello (`replyToHello`, as the live hello path calls it,
 /// before the session is admitted), the receiver accepting the invitation (the real
 /// `sessionInviteResponse` path), the admission, Allow Input asked for, granted and revoked, the
-/// Mac locking and unlocking, and Video Off and On (the app's handler stood in by
-/// `setVideoEnabled`, which it ends in). The receiver's hello is exactly what Android 2.0.0 sends
+/// Mac locking and unlocking, Video Off and On (the app's handler stood in by
+/// `setVideoEnabled`, which it ends in), Audio Off and On, and a Max Frame Rate request: the
+/// requests 2.0 sends that the sender answers itself. The receiver's hello is exactly what Android 2.0.0 sends
 /// (`ReceiverMessages.hello` in its core; the CI harness checks that against the tag).
 ///
 /// The checked-in file `fixtures/receiver-protocol/mac-to-android-2.0.json` is the contract: a
@@ -158,6 +159,20 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
             try await sender.settleForTesting()
             step(enabled ? "video on" : "video off")
         }
+
+        // Audio Off and On, as 2.0 asks (`ReceiverMessages.audioRequest`): answered by `audioState`.
+        for enabled in [false, true] {
+            try await sender.receiveControlForTesting(
+                try JSONSerialization.data(withJSONObject: ["type": "audioRequest", "enabled": enabled]))
+            try await sender.settleForTesting()
+            step(enabled ? "audio on" : "audio off")
+        }
+
+        // Max Frame Rate 60, as 2.0 asks (`StreamSettingsWire.maxFPSRequest`): answered by `maxFPSState`.
+        try await sender.receiveControlForTesting(try JSONSerialization.data(
+            withJSONObject: ["type": "maxFPSRequest", "enabled": true, "maxFPS": 60]))
+        try await sender.settleForTesting()
+        step("max FPS 60")
         return steps
     }
 
@@ -192,6 +207,13 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         let videoOff = steps.first { $0["step"] as? String == "video off" }?["messages"] as? [[String: Any]] ?? []
         XCTAssertTrue(videoOff.contains { $0["type"] as? String == "videoState" && $0["enabled"] as? Bool == false },
                       "Video Off is answered with videoState off")
+        func answered(_ step: String, _ type: String) -> [[String: Any]] {
+            (steps.first { $0["step"] as? String == step }?["messages"] as? [[String: Any]] ?? [])
+                .filter { $0["type"] as? String == type }
+        }
+        XCTAssertEqual(answered("audio off", "audioState").compactMap { $0["enabled"] as? Bool }, [false])
+        XCTAssertEqual(answered("audio on", "audioState").compactMap { $0["enabled"] as? Bool }, [true])
+        XCTAssertFalse(answered("max FPS 60", "maxFPSState").isEmpty, "a Max Frame Rate request is answered")
         let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
         XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
         XCTAssertFalse(messages.contains { $0["type"] as? String == "updateRequired" })

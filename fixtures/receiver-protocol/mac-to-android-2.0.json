@@ -248,6 +248,46 @@
         }
       ],
       "step" : "video on"
+    },
+    {
+      "messages" : [
+        {
+          "enabled" : false,
+          "type" : "audioState"
+        }
+      ],
+      "step" : "audio off"
+    },
+    {
+      "messages" : [
+        {
+          "enabled" : true,
+          "type" : "audioState"
+        }
+      ],
+      "step" : "audio on"
+    },
+    {
+      "messages" : [
+        {
+          "availableTiers" : [
+            1,
+            5,
+            10,
+            24,
+            30,
+            60
+          ],
+          "effectiveFPS" : 0,
+          "enabled" : true,
+          "encoderSafeFPS" : 0,
+          "maxFPS" : 60,
+          "reason" : "stand-in",
+          "requestedFPS" : 120,
+          "type" : "maxFPSState"
+        }
+      ],
+      "step" : "max FPS 60"
     }
   ]
 }
