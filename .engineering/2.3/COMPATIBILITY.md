@@ -15,7 +15,7 @@ Collected 2026-12-05 from the repository. No device was used.
 | Pairing v13, pin fingerprints, audio media frames | `fixtures/receiver-protocol/swift-vectors.json` is produced by `MacTests/CrossPlatformFixtureTests.swift` and replayed by Android core tests (`core/.../Fixtures.kt`). `git diff v2.0.0 origin/dev -- fixtures` is empty (13 files), and the Mac tests pass on dev | Strong: the Swift side must still reproduce the exact vectors Android 2.0 was tested against |
 | Control chunking | `fixtures/receiver-protocol/control-chunks.json`, used by `MacTests/ControlChunksTests` and Android `ControlChunksTest` | Strong (unchanged since v2.0.0) |
 | Remote endpoints, knock frame, tailnet filter, gestures, Stage Peek, viewport, workspace | `fixtures/remote/*`, `fixtures/gestures`, `fixtures/stage-peek`, `fixtures/viewport`, `fixtures/workspace`, unchanged since v2.0.0 | Strong at the vector level |
-| Control-message capabilities (welcome features, optional messages) | docs/COMPATIBILITY.md and PROTOCOL.md: additive messages are sent only when the peer declares them | **Medium**: no test replays the released Android 2.0 parser against today's Mac messages |
+| Control-message capabilities (welcome features, optional messages) | docs/COMPATIBILITY.md and PROTOCOL.md: additive messages are sent only when the peer declares them. Session 2 (#368, 06e42b4d): `mac-to-android-2.0.json` records what a real `MacSender` sends Android 2.0's exact hello through a session; `MacToAndroid20Test.kt` parses and replays it in the v2.0.0 core | **Strong for the recorded steps** (hello, admission, ping, input request/grant/revoke, lock/unlock, video off/on) once #368 merges; window workspace, audio, clipboard and file messages are not recorded yet |
 
 ## Gap and check (AND-02: PR #368, verified in CI by probe #367)
 
@@ -24,3 +24,15 @@ A CI guard that runs the released Android 2.0 core tests (from tag v2.0.0) again
 that the released receiver can't accept would then fail. A larger step would record the Mac sender's
 `welcome` and admitted-session control messages as fixtures and parse them with the v2.0.0 Kotlin
 core. That needs a design first and touches the frozen Android code only as test input.
+
+## Session 2: sender messages (2026-12-06, PR #368 head 06e42b4d)
+
+- How it runs: a sender change that alters any recorded message fails `AndroidReceiverCompatibilityTests` on the
+  `mac` job until the fixture is regenerated; a regenerated fixture differs from v2.0.0, so the `android` job
+  extracts the v2.0.0 core, adds `MacToAndroid20Test.kt` and requires its result file to show at least one test,
+  no skips, failures or errors. Android users never need to update: the test asserts the welcome's `min` is at
+  most 2.0's protocol version (22) and that no `updateRequired` is sent.
+- Verified: against the extracted v2.0.0 core (3a9bc815) on this Mac, 4 tests passed; mutations `allowed` as a
+  string, `min` 23, and no `sessionInvite` each failed it. Full macOS suite on the branch: 4,669 tests, 0 failures.
+- Not verified: the CI path with a changed fixture end to end (it runs only when the fixture differs from
+  v2.0.0, which it does on #368 itself: that PR's run is the first real execution); a physical Android device.
