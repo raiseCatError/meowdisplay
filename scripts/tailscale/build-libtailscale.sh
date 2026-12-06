@@ -64,15 +64,17 @@ fi
 export PATH="$goroot/go/bin:$PATH"
 [[ "$(go env GOVERSION)" == "go$GO_VERSION" ]]
 
-# libtailscale at the pinned commit; a checkout at another commit is refused, never moved.
+# libtailscale at the pinned commit. Only a fresh clone is moved to the pin; an existing checkout
+# at another commit, or with local changes, is refused before anything touches it.
 src="$work/libtailscale"
 if [[ ! -d "$src/.git" ]]; then
-  git clone --quiet "$LIBTAILSCALE_REPO" "$src"
+  git clone --quiet --no-checkout "$LIBTAILSCALE_REPO" "$src"
+  git -C "$src" fetch --quiet origin "$LIBTAILSCALE_COMMIT"
+  git -C "$src" -c advice.detachedHead=false checkout --quiet "$LIBTAILSCALE_COMMIT"
 fi
-git -C "$src" fetch --quiet origin "$LIBTAILSCALE_COMMIT"
-git -C "$src" -c advice.detachedHead=false checkout --quiet "$LIBTAILSCALE_COMMIT"
-[[ "$(git -C "$src" rev-parse HEAD)" == "$LIBTAILSCALE_COMMIT" ]]
-[[ -z "$(git -C "$src" status --porcelain)" ]] || { echo "$src has local changes" >&2; exit 1; }
+[[ "$(git -C "$src" rev-parse HEAD)" == "$LIBTAILSCALE_COMMIT" ]] ||
+  { echo "$src is not at $LIBTAILSCALE_COMMIT; remove it to rebuild from the pin" >&2; exit 1; }
+[[ -z "$(git -C "$src" status --porcelain --ignored)" ]] || { echo "$src has local changes" >&2; exit 1; }
 (cd "$src" && go mod download && go mod verify)
 
 # The overlay adds our files to libtailscale's package main without touching the checkout.

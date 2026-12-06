@@ -20,6 +20,12 @@
 import Foundation
 import Network
 
+/// A state for the output, without the login URL (it can enroll the node until it is finished).
+func shown(_ state: TailnetNodeState) -> String {
+    if case .needsLogin = state { return "needsLogin(<url withheld>)" }
+    return "\(state)"
+}
+
 func check(_ condition: Bool, _ what: String) {
     print(condition ? "ok   \(what)" : "FAIL \(what)")
     if !condition {
@@ -51,7 +57,7 @@ func signIn(_ node: LibTailscaleNode, _ name: String, control: URL, personTakes:
     try await node.start()
     let first = await node.state()
     guard case .needsLogin(let url) = first else {
-        check(false, "\(name): a new node needs a login (got \(first))")
+        check(false, "\(name): a new node needs a login (got \(shown(first)))")
         return []
     }
     check(url.host == control.host, "\(name): the login URL is the control server's")
@@ -60,7 +66,7 @@ func signIn(_ node: LibTailscaleNode, _ name: String, control: URL, personTakes:
     try await completeLogin(url, control: control)
     let state = await waitFor(node, timeout: 30) { if case .running = $0 { true } else { false } }
     guard case .running(let addresses) = state else {
-        check(false, "\(name): running after the login (got \(state))")
+        check(false, "\(name): running after the login (got \(shown(state)))")
         return []
     }
     check(addresses.contains { $0.hasPrefix("100.") }, "\(name): running with a 100.x address \(addresses)")
@@ -242,7 +248,7 @@ struct Interop {
             check(addresses.contains(macIPv4), "the Mac's node reconnects from its saved state without a login, same address "
                   + "(\(Int(Date().timeIntervalSince(restart) * 1000)) ms)")
         } else {
-            check(false, "the Mac's node reconnects from its saved state without a login (got \(again))")
+            check(false, "the Mac's node reconnects from its saved state without a login (got \(shown(again)))")
         }
         let redial = try await mac.dial(host: receiverIPv4, port: 9001)
         let redialPort = try macBridge.exposeOutbound(redial)
@@ -259,7 +265,7 @@ struct Interop {
         if case .needsLogin = afterLogout {
             check(true, "after logout, a start needs a login again")
         } else {
-            check(false, "after logout, a start needs a login again (got \(afterLogout))")
+            check(false, "after logout, a start needs a login again (got \(shown(afterLogout)))")
         }
 
         tailnetListener.close()

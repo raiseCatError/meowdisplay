@@ -30,23 +30,35 @@ enum TailnetRelayError: Error, Equatable {
 final class TailnetFDRelay: @unchecked Sendable {
     private let a: Int32
     private let b: Int32
-    private let onClosed: @Sendable () -> Void
+    private let beforeClose: @Sendable () -> Void
+    private let afterClose: @Sendable () -> Void
     private let lock = NSLock()
     private var shutDown = false
     private var finished = 0
+    private let unprotected: Bool
 
-    init(_ a: Int32, _ b: Int32, onClosed: @escaping @Sendable () -> Void = {}) {
+    /// When both directions have ended: `beforeClose`, then both descriptors are closed, then
+    /// `afterClose`. Records keyed by the connection (a loopback source port) go in `beforeClose`,
+    /// so they are gone before the number or port can be reused; a slot held for the relay is freed
+    /// in `afterClose`, so the bound always covers open descriptors.
+    init(_ a: Int32, _ b: Int32, beforeClose: @escaping @Sendable () -> Void = {},
+         afterClose: @escaping @Sendable () -> Void = {}) {
         self.a = a
         self.b = b
-        self.onClosed = onClosed
+        self.beforeClose = beforeClose
+        self.afterClose = afterClose
+        var failed = false
         for fd in [a, b] {
             var on: Int32 = 1
             // A write to a peer that has gone must fail with EPIPE, not kill the app.
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            failed = failed || setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) != 0
         }
+        unprotected = failed
     }
 
     func start() {
+        // Without SO_NOSIGPIPE a write could kill the app: relay nothing, end at once.
+        if unprotected { cancel() }
         for (source, destination) in [(a, b), (b, a)] {
             let thread = Thread { [self] in
                 pump(from: source, to: destination)
@@ -88,9 +100,10 @@ final class TailnetFDRelay: @unchecked Sendable {
         let last = finished == 2
         lock.unlock()
         guard last else { return }
+        beforeClose()
         close(a)
         close(b)
-        onClosed()
+        afterClose()
     }
 
     /// Wakes both threads (a blocked read returns 0) without freeing the descriptor numbers.
@@ -121,7 +134,8 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
     /// Hands a connection that arrived through the node to the app's listener on 127.0.0.1:`port`.
     /// The bridge owns `connection` from here on, also when this throws.
     func deliverInbound(_ connection: TailnetConnection, toLoopbackPort port: UInt16) throws {
-        guard let remote = connection.remoteAddress, !remote.isEmpty else {
+        // A loopback "peer" would make the app dial itself back: never accepted as a tailnet source.
+        guard let remote = connection.remoteAddress, !remote.isEmpty, !Self.isLoopback(remote) else {
             Darwin.close(connection.fileDescriptor)
             throw TailnetRelayError.noConnection
         }
@@ -159,14 +173,20 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
             Darwin.close(connection.fileDescriptor)
             throw error
         }
+        let deadline = Date().addingTimeInterval(max(0, acceptTimeout))
         let thread = Thread { [self] in
-            var poller = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&poller, 1, Int32(acceptTimeout * 1000))
-            let accepted = ready > 0 ? accept(listener, nil, nil) : -1
+            // Short polls, so `closeAll()` also ends a port nobody has connected to yet.
+            var ready: Int32 = 0
+            while ready == 0, !synced({ closed }), Date() < deadline {
+                var poller = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+                ready = poll(&poller, 1, 100)
+                if ready < 0, errno == EINTR { ready = 0 }
+            }
+            let accepted = ready > 0 && !synced({ closed }) ? accept(listener, nil, nil) : -1
             Darwin.close(listener)
             guard accepted >= 0 else {
-                unreserve()
                 Darwin.close(connection.fileDescriptor)
+                unreserve()
                 return
             }
             startRelay(connection.fileDescriptor, accepted) {}
@@ -177,8 +197,9 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
     }
 
     /// The tailnet peer behind a connection the app accepted from 127.0.0.1:`port`, or nil when
-    /// the bridge did not make that connection. Never "127.0.0.1": callers must not dial back a
-    /// loopback source.
+    /// the bridge did not make that connection. Never a loopback address: callers must not dial back
+    /// a loopback source. Look it up while that connection is open (when it is accepted): the record
+    /// ends with the relay, before its port can be reused.
     func tailnetPeer(forLoopbackSourcePort port: UInt16) -> String? {
         synced { peers[port]?.address }
     }
@@ -220,8 +241,7 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
 
     private func startRelay(_ a: Int32, _ b: Int32, onClosed: @escaping @Sendable () -> Void) {
         let box = RelayBox()
-        let relay = TailnetFDRelay(a, b) { [weak self] in
-            onClosed()
+        let relay = TailnetFDRelay(a, b, beforeClose: onClosed) { [weak self] in
             if let id = box.id { self?.synced { _ = self?.relays.removeValue(forKey: id) } }
         }
         let id = ObjectIdentifier(relay)
@@ -237,6 +257,11 @@ final class TailnetLoopbackBridge: @unchecked Sendable {
 
     private final class RelayBox: @unchecked Sendable {
         var id: ObjectIdentifier?
+    }
+
+    static func isLoopback(_ address: String) -> Bool {
+        let host = address.lowercased()
+        return host.hasPrefix("127.") || host == "::1" || host == "localhost" || host.hasPrefix("::ffff:127.")
     }
 
     private static func loopbackAddress(port: UInt16) -> sockaddr_in {

@@ -141,8 +141,25 @@ final class TailnetRelayTests: XCTestCase {
 
         close(peer)   // the tailnet peer goes away
         XCTAssertTrue(seesEOF(app), "the app's side closes too")
-        XCTAssertTrue(eventually { bridge.tailnetPeer(forLoopbackSourcePort: sourcePort) == nil })
+        // Removed before the loopback socket closed: by the time the app sees the end, its port
+        // (which a new connection could reuse) names nobody.
+        XCTAssertNil(bridge.tailnetPeer(forLoopbackSourcePort: sourcePort))
         XCTAssertTrue(eventually { bridge.relayCount == 0 })
+    }
+
+    func testALoopbackPeerIsNeverAccepted() throws {
+        let server = try LoopbackServer()
+        let bridge = TailnetLoopbackBridge()
+        for address in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1", "localhost"] {
+            let (bridgeEnd, peer) = try tailnetPair()
+            defer { close(peer) }
+            XCTAssertThrowsError(try bridge.deliverInbound(TailnetConnection(fileDescriptor: bridgeEnd, remoteAddress: address),
+                                                           toLoopbackPort: server.port), address) {
+                XCTAssertEqual($0 as? TailnetRelayError, .noConnection)
+            }
+            XCTAssertTrue(seesEOF(peer), address)
+        }
+        XCTAssertEqual(bridge.relayCount, 0)
     }
 
     func testInboundToAPortNobodyListensOnIsRefusedAndClosed() throws {
@@ -261,6 +278,17 @@ final class TailnetRelayTests: XCTestCase {
         XCTAssertTrue(seesEOF(peer))
         XCTAssertTrue(seesEOF(app))
         XCTAssertTrue(eventually { bridge.relayCount == 0 })
+
+        // A port waiting for its one connection ends too, long before its 10 s timeout.
+        let (pending, pendingPeer) = try tailnetPair()
+        defer { close(pendingPeer) }
+        let bridge2 = TailnetLoopbackBridge()
+        let port = try bridge2.exposeOutbound(TailnetConnection(fileDescriptor: pending, remoteAddress: nil))
+        let started = Date()
+        bridge2.closeAll()
+        XCTAssertTrue(seesEOF(pendingPeer))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        XCTAssertTrue(eventually { connectLoopback(port) < 0 }, "the pending port no longer accepts")
 
         let (late, latePeer) = try tailnetPair()
         defer { close(latePeer) }

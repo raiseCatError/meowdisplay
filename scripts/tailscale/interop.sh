@@ -42,10 +42,14 @@ for _ in $(seq 1 600); do
 done
 [[ -s "$control_dir/control-url" ]] || { echo "control server did not start" >&2; exit 1; }
 
-"$work/interop" "$(cat "$control_dir/control-url")" "$work/state" 2>"$work/interop.stderr" | tee "$work/interop.stdout"
-# The login URL can enroll a node until it is finished: it must never be printed or logged.
+status=0
+"$work/interop" "$(cat "$control_dir/control-url")" "$work/state" 2>"$work/interop.stderr" | tee "$work/interop.stdout" ||
+  status=$?
+# The login URL can enroll a node until it is finished: it must never be printed or logged, also
+# when a check failed.
 if grep -q '/auth/' "$work/interop.stderr" "$work/interop.stdout"; then
   echo "FAIL the login URL reached the output ($(grep -c '/auth/' "$work/interop.stderr") lines on stderr)" >&2
   exit 1
 fi
 echo "ok   the login URL never reached the output ($(wc -l < "$work/interop.stderr" | tr -d ' ') lines on stderr)"
+exit "$status"

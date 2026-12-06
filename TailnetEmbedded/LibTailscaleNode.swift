@@ -34,26 +34,37 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     private let configuration: Configuration
     private let lock = NSLock()
     private var handle: Int32?
+    /// The last start, close or logout: each waits for the one before (`serialized`), so two starts
+    /// never run against one state directory and a logout never erases state a start is using.
+    private var lifecycleTail: Task<Void, Never>?
 
     init(configuration: Configuration) {
         self.configuration = configuration
     }
 
     func start() async throws {
+        try await serialized { try await self.startNow() }
+    }
+
+    private func startNow() async throws {
         if synced({ handle }) != nil { return }
         try configuration.stateDirectory.prepare()
-        let sd = tailscale_new()
-        do {
-            try check(sd, "set_logfd", tailscale_set_logfd(sd, -1))
-            try check(sd, "set_dir", tailscale_set_dir(sd, configuration.stateDirectory.url.path))
-            try check(sd, "set_hostname", tailscale_set_hostname(sd, configuration.hostname))
-            if let control = configuration.controlURL {
-                try check(sd, "set_control_url", tailscale_set_control_url(sd, control.absoluteString))
+        let configuration = configuration
+        let sd: Int32 = try await blocking {
+            let sd = tailscale_new()
+            do {
+                try Self.check(sd, "set_logfd", tailscale_set_logfd(sd, -1))
+                try Self.check(sd, "set_dir", tailscale_set_dir(sd, configuration.stateDirectory.url.path))
+                try Self.check(sd, "set_hostname", tailscale_set_hostname(sd, configuration.hostname))
+                if let control = configuration.controlURL {
+                    try Self.check(sd, "set_control_url", tailscale_set_control_url(sd, control.absoluteString))
+                }
+                try Self.check(sd, "start", tailscale_start(sd))
+            } catch {
+                _ = tailscale_close(sd)
+                throw error
             }
-            try check(sd, "start", tailscale_start(sd))
-        } catch {
-            _ = tailscale_close(sd)
-            throw error
+            return sd
         }
         synced { handle = sd }
         let deadline = Date().addingTimeInterval(configuration.startTimeout)
@@ -61,22 +72,28 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             switch await state() {
             case .running, .needsLogin: return
             case .failed(let reason):
-                await close()
+                await closeNow()
                 throw Failure.call("start", reason)
             case .starting, .stopped:
-                try await Task.sleep(nanoseconds: 50_000_000)
+                // Never cancelled (the serialized task is unstructured): a start always ends by
+                // returning a usable node or closing the one it made.
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
         }
-        await close()
+        await closeNow()
         throw Failure.timedOut
     }
 
     func state() async -> TailnetNodeState {
         guard let sd = synced({ handle }) else { return .stopped }
-        var json: UnsafeMutablePointer<CChar>?
-        guard tailscale_status_json(sd, &json) == 0, let json else { return .failed(errorMessage(sd)) }
-        defer { free(json) }
-        let data = Data(bytes: json, count: strlen(json))
+        // The status call goes through tsnet's LocalAPI and can take seconds: off the executor.
+        let data: Data? = await blocking {
+            var json: UnsafeMutablePointer<CChar>?
+            guard tailscale_status_json(sd, &json) == 0, let json else { return nil }
+            defer { free(json) }
+            return Data(bytes: json, count: strlen(json))
+        }
+        guard let data else { return .failed(Self.errorMessage(sd)) }
         return Self.state(fromStatusJSON: data)
     }
 
@@ -111,7 +128,7 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         return try await blocking {
             var fd: Int32 = -1
             guard tailscale_dial(sd, "tcp", address, &fd) == 0, fd >= 0 else {
-                throw Failure.call("dial", self.errorMessage(sd))
+                throw Failure.call("dial", Self.errorMessage(sd))
             }
             return TailnetConnection(fileDescriptor: fd, remoteAddress: host)
         }
@@ -119,14 +136,21 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
 
     func listen(port: UInt16) async throws -> any TailnetListening {
         guard let sd = synced({ handle }) else { throw Failure.notStarted }
-        var listener: Int32 = -1
-        guard tailscale_listen(sd, "tcp", ":\(port)", &listener) == 0, listener >= 0 else {
-            throw Failure.call("listen", errorMessage(sd))
+        let listener: Int32 = try await blocking {
+            var listener: Int32 = -1
+            guard tailscale_listen(sd, "tcp", ":\(port)", &listener) == 0, listener >= 0 else {
+                throw Failure.call("listen", Self.errorMessage(sd))
+            }
+            return listener
         }
-        return Listener(node: sd, listener: listener)
+        return Listener(listener: listener)
     }
 
     func close() async {
+        _ = try? await serialized { await self.closeNow() }
+    }
+
+    private func closeNow() async {
         guard let sd = synced({ () -> Int32? in defer { handle = nil }; return handle }) else { return }
         _ = await blocking { tailscale_close(sd) }
     }
@@ -134,27 +158,56 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     /// Asks the control server to forget this node (so its key cannot be used again), stops it and
     /// deletes its state. A control server that cannot be reached still leaves nothing on disk.
     func logout() async throws {
-        if let sd = synced({ handle }) {
-            await Self.localAPILogout(sd)
+        try await serialized {
+            if let sd = self.synced({ self.handle }) {
+                await Self.localAPILogout(sd)
+            }
+            await self.closeNow()
+            try self.configuration.stateDirectory.erase()
         }
-        await close()
-        try configuration.stateDirectory.erase()
+    }
+
+    /// Runs lifecycle operations one at a time, in call order.
+    private func serialized<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let task: Task<T, Error> = synced {
+            let previous = lifecycleTail
+            let task = Task<T, Error> {
+                await previous?.value
+                return try await body()
+            }
+            lifecycleTail = Task { _ = try? await task.value }
+            return task
+        }
+        return try await task.value
     }
 
     // MARK: -
 
+    /// The listener descriptor is closed exactly once, and only when no `accept` is using it, so a
+    /// number the system hands out again is never touched by this listener.
     private final class Listener: TailnetListening, @unchecked Sendable {
-        let node: Int32
-        let listener: Int32
-        init(node: Int32, listener: Int32) {
-            self.node = node
+        private let listener: Int32
+        private let lock = NSLock()
+        private var closed = false
+        private var accepting = 0
+        private var released = false
+
+        init(listener: Int32) {
             self.listener = listener
         }
 
         func accept() async throws -> TailnetConnection {
-            try await blocking { [node, listener] in
+            let open: Bool = synced {
+                if closed { return false }
+                accepting += 1
+                return true
+            }
+            guard open else { throw Failure.call("accept", "listener closed") }
+            defer { synced { accepting -= 1 }; releaseIfDone() }
+            return try await blocking { [listener] in
                 var fd: Int32 = -1
                 guard tailscale_accept(listener, &fd) == 0, fd >= 0 else { throw Failure.call("accept", "listener closed") }
+                // Read now, before this connection can be closed and its number reused (#21934).
                 var buffer = [CChar](repeating: 0, count: 64)
                 let remote = tailscale_getremoteaddr(listener, fd, &buffer, buffer.count) == 0
                     ? String(cString: buffer) : nil
@@ -162,10 +215,30 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             }
         }
 
-        /// Wakes a blocked `accept` (it then throws), then frees the descriptor.
+        /// Wakes a blocked `accept` (it then throws); the descriptor is freed once none is running.
         func close() {
+            let first: Bool = synced {
+                defer { closed = true }
+                return !closed
+            }
+            guard first else { return }
             shutdown(listener, SHUT_RDWR)
-            Darwin.close(listener)
+            releaseIfDone()
+        }
+
+        private func releaseIfDone() {
+            let release: Bool = synced {
+                guard closed, accepting == 0, !released else { return false }
+                released = true
+                return true
+            }
+            if release { Darwin.close(listener) }
+        }
+
+        private func synced<T>(_ body: () throws -> T) rethrows -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return try body()
         }
     }
 
@@ -186,13 +259,13 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
         _ = try? await session.data(for: request)
     }
 
-    private func errorMessage(_ sd: Int32) -> String {
+    private static func errorMessage(_ sd: Int32) -> String {
         var buffer = [CChar](repeating: 0, count: 512)
         _ = tailscale_errmsg(sd, &buffer, buffer.count)
         return String(cString: buffer)
     }
 
-    private func check(_ sd: Int32, _ call: String, _ result: Int32) throws {
+    private static func check(_ sd: Int32, _ call: String, _ result: Int32) throws {
         guard result == 0 else { throw Failure.call(call, errorMessage(sd)) }
     }
 
