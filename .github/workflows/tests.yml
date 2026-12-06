@@ -295,10 +295,9 @@ jobs:
 
       - name: Select Xcode (.xcode-version)
         run: scripts/ci/select-xcode.sh
-      - name: Install XcodeGen
+      - name: Install XcodeGen (pinned, scripts/ci/xcodegen.env)
         run: |
-          brew install xcodegen
-          xcodegen --version
+          scripts/ci/install-xcodegen.sh
           xcodebuild -version
 
       # Deliberately without DEVELOPMENT_TEAM: nothing built here is
@@ -368,8 +367,8 @@ jobs:
           persist-credentials: false
       - name: Select Xcode (.xcode-version)
         run: scripts/ci/select-xcode.sh
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (pinned, scripts/ci/xcodegen.env)
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate project
         run: xcodegen generate
       - name: Swift package cache key
@@ -551,8 +550,8 @@ jobs:
           echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"
       - name: The packaging checks catch damaged builds
         run: scripts/tailscale/test-packaging-checks.sh build/tailscale
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (pinned, scripts/ci/xcodegen.env)
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate project
         run: xcodegen generate
       - name: Swift package cache key

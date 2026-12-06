@@ -146,10 +146,15 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
+      # The pinned, digest-checked XcodeGen (scripts/ci/xcodegen.env), never a mutable formula:
+      # this job holds signing and upload credentials.
       - name: Generate project
         env:
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
-        run: brew install xcodegen && xcodegen generate
+        run: |
+          set -euo pipefail
+          xcodegen=$(scripts/ci/install-xcodegen.sh)
+          "$xcodegen" generate
       - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
         with:
           ssh-private-key: ${{ secrets.MATCH_DEPLOY_KEY }}
