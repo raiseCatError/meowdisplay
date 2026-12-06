@@ -226,7 +226,7 @@ Shard 1's slow boot (6.3 min against 2.0) plus the fixed 15-min settle put `ios-
 comprehensive tier the critical path is boot + 15-min settle + the larger shard, about 35 to 42 min. The
 comprehensive tier runs only on PRs into and pushes to main and release/*, manual runs, and CI-file changes; a
 routine PR into dev runs host tests only (`mac`, about 12.5 min) and dev pushes run the 7-test platform suite.
-The 15 to 25 min comprehensive target is **not met**; the settle (D-007/D-009) is the largest single cost.
+The 15 to 25 min comprehensive target is **not met**; the settle (D-009) is the largest single cost.
 
 ## Summary of the redesign runs
 
