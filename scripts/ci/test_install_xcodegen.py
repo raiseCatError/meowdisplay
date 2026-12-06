@@ -21,13 +21,13 @@ class InstallXcodeGenTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def archive(self, version="9.8.7", path="xcodegen/bin/xcodegen", executable=True):
+    def archive(self, version="9.8.7", path="xcodegen/bin/xcodegen", executable=True, status=0):
         """A stand-in release archive whose xcodegen prints `version`."""
         zpath = self.dir / "xcodegen.zip"
         with zipfile.ZipFile(zpath, "w") as z:
             info = zipfile.ZipInfo(path)
             info.external_attr = ((0o755 if executable else 0o644) | 0o100000) << 16
-            z.writestr(info, f'#!/bin/sh\necho "Version: {version}"\n')
+            z.writestr(info, f'#!/bin/sh\necho "Version: {version}"\nexit {status}\n')
             z.writestr("xcodegen/share/xcodegen/SettingPresets/base.yml", "")
         return zpath
 
@@ -71,6 +71,10 @@ class InstallXcodeGenTests(unittest.TestCase):
     def test_an_archive_reporting_another_version_is_refused(self):
         result, path = self.install(self.archive(version="9.8.8"))
         self.assert_refused(result, path, "not Version: 9.8.7")
+
+    def test_a_version_command_that_fails_is_refused(self):
+        result, path = self.install(self.archive(status=3))
+        self.assert_refused(result, path, "exit status 3")
 
     def test_an_archive_without_the_executable_is_refused(self):
         result, path = self.install(self.archive(path="bin/xcodegen"))

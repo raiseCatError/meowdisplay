@@ -24,7 +24,7 @@ unzip -q "$work/xcodegen.zip" -d "$work/x"
 # The release archive is xcodegen/bin/xcodegen beside xcodegen/share (its setting presets).
 bin="$work/x/xcodegen/bin/xcodegen"
 [[ -f $bin && -x $bin ]] || { echo "::error::the archive has no xcodegen/bin/xcodegen" >&2; rm -rf "$work"; exit 1; }
-version=$("$bin" --version 2>&1) || true
+version=$("$bin" --version 2>&1) || version="exit status $?: $version"
 [[ $version == "Version: $XCODEGEN_VERSION" ]] ||
   { echo "::error::the archive reports '$version', not Version: $XCODEGEN_VERSION" >&2; rm -rf "$work"; exit 1; }
 rm -rf "$dest"
