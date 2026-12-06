@@ -2046,19 +2046,24 @@ final class StreamReceiver: ObservableObject {
         let deadlineFired = PairingFlag()
         let handshakeReached = PairingFlag()
         remotePairingValidity = validity
-        let connection = NWConnection(to: endpoint.nwEndpoint, using: .tcp)
-        remotePairingConnection = connection
+        // Through the integrated Tailscale node when the host is one of its peers (ADR-003): the
+        // node only carries the bytes, the pairing handshake and its confirmation are unchanged.
+        let slot = TailnetConnectionSlot(to: endpoint.nwEndpoint, using: .tcp)
+        remotePairingConnection = slot.connection
         remotePairingDeadline = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(RemotePairingWindow.attemptDeadline * 1_000_000_000))
             guard !Task.isCancelled else { return }
             deadlineFired.set()
             validity.invalidate()
-            connection.cancel()
+            slot.cancel()
             self?.pairingPrompt.cancel(ownedBy: token)
         }
         Task { @MainActor in
             var outcome: RemotePairingUIState
             do {
+                let connection = try await slot.resolve()
+                guard validity.isValid else { throw PairingError.cancelledLocally }
+                if slot.throughTailnet { remotePairingConnection = connection }
                 let paired = try await PairingNetwork.runInitiator(
                     connection: connection, localID: Self.installID,
                     localName: serviceName, prompt: pairingPrompt,
@@ -2077,7 +2082,7 @@ final class StreamReceiver: ObservableObject {
                     deadlineFired: deadlineFired.isSet, handshakeReached: handshakeReached.isSet)
                 outcome = kind.map { .failed($0) } ?? .idle
             }
-            connection.cancel()
+            slot.cancel()
             // A cancelled/superseded attempt (generation no longer live)
             // reports nothing and touches no state.
             guard remotePairingAttempt.finish(generation) else { return }
@@ -2564,6 +2569,7 @@ final class StreamReceiver: ObservableObject {
             let listener = try NWListener(using: params,
                 on: NWEndpoint.Port(rawValue: WireCrypto.tlsPort)!)
             guard tlsListenerState.install(listener) else { return }
+            let servingID = ObjectIdentifier(listener)
             listener.service = advertisementState.mediaService(
                 installID: installID, protocolVersion: advertisedProtocolVersion)
             listener.newConnectionHandler = { [weak listener] connection in
@@ -2588,6 +2594,8 @@ final class StreamReceiver: ObservableObject {
                 Task { await pipeline.handleIncomingConnection(connection) }
             }
             listener.stateUpdateHandler = { [weak listener] state in
+                // Integrated Tailscale hands connections to this port only while this listener holds it.
+                TailnetServing.update(servingID, port: WireCrypto.tlsPort, state: state)
                 switch state {
                 case .ready:
                     Log.info("reconnectDebug: listenerReady TLS port=\(WireCrypto.tlsPort)")
@@ -2902,10 +2910,14 @@ final class StreamReceiver: ObservableObject {
         let peer = String(describing: path.remoteEndpoint ?? conn.endpoint)
         let isLoopbackPeer = peer.hasPrefix("127.0.0.1") || peer.hasPrefix("::1")
             || peer.hasPrefix("localhost") || peer.hasPrefix("[::1]")
+        // A loopback peer is USB, unless the integrated Tailscale node relayed it: then it is
+        // the tailnet peer behind the bridge, a Remote route.
+        let tailnetPeer = TailnetRoute.tailnetPeer(behind: path.remoteEndpoint ?? conn.endpoint, local: path.localEndpoint)
         let route = ConnectionRoute.classify(
             isUSB: path.usesInterfaceType(.loopback) || isLoopbackPeer,
             interfaceNames: path.availableInterfaces.map(\.name),
-            remoteEndpointDescription: peer)
+            remoteEndpointDescription: tailnetPeer ?? peer,
+            throughTailnetNode: tailnetPeer != nil)
         // The far end of a receiver's session is always a Mac sender. Only
         // the macOS receiver can find a Thunderbolt link; elsewhere the
         // check answers no and the wording is the route.
@@ -2915,10 +2927,13 @@ final class StreamReceiver: ObservableObject {
             cableInterfaces: hostToHostCableInterfaces)
         transportState.set(description, for: ObjectIdentifier(conn))
         transportState.setPathCost(expensive: path.isExpensive, constrained: path.isConstrained)
+        let flags = NetworkCost.PathFlags(path: path)
         ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
-            NetworkCost.PathFlags(path: path), reachability: route == .remote ? .remote : .local))
+            tailnetPeer == nil ? flags : TailnetRoute.relayedPathFlags(flags),
+            reachability: route == .remote ? .remote : .local))
         let names = path.availableInterfaces.map(\.name).joined(separator: ",")
-        Log.info("connection path from \(peer): \(names) route=\(route.rawValue) label=\(description.label)")
+        Log.info("connection path from \(peer): \(names) route=\(route.rawValue) label=\(description.label)"
+            + (tailnetPeer.map { " via integrated Tailscale from \($0)" } ?? ""))
     }
 
     /// Same same-source SPKI re-encode `TrustStore`/`TLSConfigurator` use

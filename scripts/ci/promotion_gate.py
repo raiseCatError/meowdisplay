@@ -31,9 +31,13 @@ import urllib.request
 from typing import Callable, Optional
 
 # The Duo classes the complete suite runs (ui_selection.CI_CLASSES; the tests check they agree).
-FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests", "LocalCalculatorTourTests")
+FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests")
 # Every Tests job a promoted commit must have passed (all but the dev-only integration-report).
-REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "ios-duo", "promotion-gate")
+# `mac` judges mac-tests and apple-builds; all three are required here as well.
+REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "mac-tests", "apple-builds",
+                 "tailnet-apps", "duo-tests", "ios-duo", "promotion-gate")
+# Matrix jobs: the API lists each leg as "name (value)"; every leg must have passed.
+MATRIX_JOBS = {"duo-tests": ("1", "2")}
 WORKFLOW = ".github/workflows/tests.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_BRANCH = re.compile(r"release/[0-9]+\.[0-9]+\.[0-9]+")
@@ -58,9 +62,17 @@ def judge(results: dict, event: str, ref: str, base_ref: str) -> tuple[bool, str
         result = (results.get(job) or {}).get("result", "missing")
         if result != "success":
             problems.append(f"{job} is {result}")
-    duo = ((results.get("ios-duo") or {}).get("outputs") or {}).get("classes", "")
+    duo_outputs = (results.get("ios-duo") or {}).get("outputs") or {}
+    duo = duo_outputs.get("classes", "")
     if duo.split() != list(FULL_SUITE):
         problems.append(f"ios-duo ran {duo or 'no classes'}, not the complete suite")
+    # A failed-jobs re-run can rebuild apple-builds' products and keep an earlier Duo pass:
+    # the Duo pass counts only for the products this run's apple-builds uploaded.
+    built = ((results.get("apple-builds") or {}).get("outputs") or {}).get("products_attempt", "")
+    tested = duo_outputs.get("products_attempt", "")
+    if not built or tested != built:
+        problems.append(f"ios-duo tested the products of attempt {tested or 'none'}, "
+                        f"apple-builds uploaded attempt {built or 'none'}'s: re-run ios-duo")
     if problems:
         return False, "; ".join(problems)
     return True, "every Tests job passed, the complete Duo UI suite included"
@@ -90,14 +102,15 @@ def verify(sha: str, branch: str, repository: str, api: Callable[[str], dict]) -
     jobs = api(f"/repos/{repository}/actions/runs/{int(newest['id'])}/jobs?filter=latest&per_page=100")["jobs"]
     by_name = {j.get("name"): j for j in jobs}
     problems = []
-    for job in REQUIRED_JOBS:
-        j = by_name.get(job)
+    for name in [leg for job in REQUIRED_JOBS
+                 for leg in ([f"{job} ({value})" for value in MATRIX_JOBS[job]] if job in MATRIX_JOBS else [job])]:
+        j = by_name.get(name)
         if j is None:
-            problems.append(f"{job} is missing")
+            problems.append(f"{name} is missing")
         elif j.get("head_sha", sha) != sha:
-            problems.append(f"{job} ran on another commit")
+            problems.append(f"{name} ran on another commit")
         elif j.get("status") != "completed" or j.get("conclusion") != "success":
-            problems.append(f"{job} is {j.get('conclusion') or j.get('status')}")
+            problems.append(f"{name} is {j.get('conclusion') or j.get('status')}")
     if problems:
         return False, f"{where}: " + "; ".join(problems)
     return True, f"{where} passed on {sha[:12]}: every required job, the complete Duo UI suite included"

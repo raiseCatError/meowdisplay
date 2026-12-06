@@ -136,6 +136,11 @@ private struct ReceiverRemoteAccessPage: View {
             Section("Automatic") {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
             }
+            if let tailnet = TailnetRoute.current {
+                Section("Built-In Tailscale") {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                }
+            }
         }
     }
 }

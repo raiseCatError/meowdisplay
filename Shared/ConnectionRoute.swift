@@ -12,8 +12,12 @@ enum ConnectionRoute: String, Equatable {
     static func classify(
         isUSB: Bool,
         interfaceNames: [String],
-        remoteEndpointDescription: String?
+        remoteEndpointDescription: String?,
+        throughTailnetNode: Bool = false
     ) -> ConnectionRoute {
+        // Relayed by the integrated Tailscale node (ADR-003): the path is the loopback hop to its
+        // bridge, never USB or the LAN.
+        if throughTailnetNode { return .remote }
         if isUSB { return .usb }
 
         let names = interfaceNames.map { $0.lowercased() }

@@ -8,12 +8,15 @@ scripts/ci/test_classify_pr_paths.py, which also checks the rules below
 against project.yml, the Android Gradle build and the macOS tests' file reads.
 
 Outputs (key=true|false lines, appended to $GITHUB_OUTPUT), one per job:
-  mac              the `mac` job: macOS tests and the Mac receiver build
-  ios_build        the `mac` job's generic iOS receiver build and SDK gate
+  mac              the `mac` check: the mac-tests job and apple-builds'
+                   macOS receiver build
+  ios_build        apple-builds' iOS receiver build (simulator) and SDK gate
   ios_ui           the `ios-duo` job: the receiver's UI tests on a simulator
   android          the `android` job
   release_tooling  the `release-tooling` job
   press_kit        the `press-kit` job
+  tailnet          the `tailnet-apps` job: the apps built with integrated
+                   Tailscale's framework (scripts/tailscale/)
 and `reason`, one line saying why.
 
 What each area needs (from the build graph, not from directory names):
@@ -28,7 +31,12 @@ What each area needs (from the build graph, not from directory names):
                                  identity pinning and encryption, so Android
                                  runs too.
   fixtures/                      mac and android: both replay the vectors.
-  project.yml, .xcode-version    every Apple job.
+  project.yml, .xcode-version    every Apple job, and tailnet (the build
+                                 phase that embeds the framework).
+  scripts/tailscale/             tailnet: the framework's pins, patches,
+                                 build and packaging checks.
+  Shared/TailnetLibrary.swift    every app job, and tailnet: the loader the
+                                 tailnet job runs against the built apps.
   AndroidReceiver/               android.
   release and repository tooling release_tooling only: scripts/release,
                                  scripts/reference, the listed workflows,
@@ -82,7 +90,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-JOBS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit")
+JOBS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit", "tailnet")
 ALL = frozenset(JOBS)
 APPLE = frozenset({"mac", "ios_build", "ios_ui"})
 APPS = APPLE | {"android"}
@@ -148,14 +156,18 @@ AREAS: tuple[tuple[str, frozenset], ...] = (
     ("MacReceiver/", frozenset({"mac"})),
     ("MacTests/", frozenset({"mac"})),
     ("iOS/", APPLE),
-    ("iOSUITests/", frozenset({"ios_ui"})),
+    # The UI tests: ios-duo runs them, and the device build (ios_build) compiles them, so its
+    # anchor on dev stays behind until a change to them has compiled there.
+    ("iOSUITests/", frozenset({"ios_build", "ios_ui"})),
     ("Shared/", APPS),
     ("fixtures/", frozenset({"mac", "android"})),
     ("AndroidReceiver/", frozenset({"android"})),
+    ("scripts/tailscale/", frozenset({"tailnet"})),
 )
 AREA_FILES: dict[str, frozenset] = {
-    "project.yml": APPLE,
-    ".xcode-version": APPLE,
+    "project.yml": APPLE | {"tailnet"},
+    ".xcode-version": APPLE | {"tailnet"},
+    "Shared/TailnetLibrary.swift": APPS | {"tailnet"},
 }
 
 

@@ -114,8 +114,40 @@ final class RemoteKnock: @unchecked Sendable {
         }
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         params.includePeerToPeer = true
-        let connection = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), using: params)
-        knock.lock.lock(); knock.connection = connection; knock.lock.unlock()
+        let target = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+        queue.asyncAfter(deadline: .now() + deadline) { knock.finish(.deadline) }
+        // A tailnet peer of the integrated Tailscale node (ADR-003) is knocked through the node: the
+        // pinned TLS on top is the same.
+        if let tailnet = TailnetRoute.current, TailnetRoute.routes(target, through: tailnet) {
+            let parameters = UncheckedParameters(value: params)
+            Task {
+                do {
+                    let relayed = try await TailnetRoute.resolve(target, through: tailnet)
+                    queue.async { knock.open(relayed, using: parameters.value, frame: frame, queue: queue) }
+                } catch {
+                    queue.async { knock.finish(.other) }
+                }
+            }
+        } else {
+            knock.open(target, using: params, frame: frame, queue: queue)
+        }
+        return knock
+    }
+
+    /// NWParameters is a reference type Network.framework copies when a connection is made; this
+    /// one is built above and only handed to `open`.
+    private struct UncheckedParameters: @unchecked Sendable { let value: NWParameters }
+
+    private func open(_ target: NWEndpoint, using params: NWParameters, frame: Data, queue: DispatchQueue) {
+        let knock = self
+        let connection = NWConnection(to: target, using: params)
+        knock.lock.lock()
+        guard !knock.finished else {
+            knock.lock.unlock()
+            return
+        }
+        knock.connection = connection
+        knock.lock.unlock()
         // The handlers hold the knock until it finishes (`finish` drops the connection and its
         // handler), so a caller may fire and forget.
         connection.stateUpdateHandler = { state in
@@ -136,8 +168,6 @@ final class RemoteKnock: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + deadline) { knock.finish(.deadline) }
-        return knock
     }
 
     func cancel() { finish(.cancelled) }
