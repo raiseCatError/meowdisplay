@@ -1,0 +1,19 @@
+# iOS signing and upload environment migration
+
+Reviewed release-ios.yml at 9fc28b90fc2dfe92a46a4ee44c6c050f49c41a3f. The GitHub environment metadata for ios-upload specifies the custom branch pattern release/* with no tag policy or required-reviewer rule. Its secret names match the seven below. No same-named repository secrets appeared in the names-only listing. ios-signing returned 404. No value was requested.
+
+| Job | Dependency and credential scope after migration |
+| --- | --- |
+| check | Read candidate/ref and version. No signing or store credential. |
+| tailnet-framework | After check, build from pinned sources and export the per-attempt framework with digest. No protected credential. |
+| number | After check, stay in ios-upload. Read the next build number with APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_CONTENT. |
+| build | After check, tailnet-framework and number, move to ios-signing. DEVELOPMENT_TEAM, MATCH_GIT_URL, MATCH_PASSWORD and read-only MATCH_DEPLOY_KEY only. Build the numbered signed IPA with the checked reference framework. |
+| verify-ipa | After number, build and tailnet-framework. No environment, secret or signing identity. Download the single numeric artifact ID and independent framework reference. Check digest, bundle contents and identity, marketing version and build number. Emit the verified digest and build. |
+| upload | After build and verify-ipa, stay in ios-upload with the three App Store Connect names only. Download the same artifact ID, match verify-ipa's SHA-256, then upload the verified bytes. |
+| record | After check, build, verify-ipa and upload, keep release-state and its existing RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY. Record the verified build and hash. |
+
+**Owner procedure.** Schedule a window with no release in flight. Review every maintained release branch that can still call the old build job. Migrating secrets before its workflow changes will break signing on an older branch. Prepare a reviewed infrastructure PR that adds ios-signing to the environment setup/dry-run inventory, changes both the build job environment and its first check-environment.sh argument, updates the workflow checker and its negative fixtures, and updates the documented credential matrix. Assert exact job/environment assignment and disjoint credential sets, including a test that changing build back to ios-upload fails. Preserve artifact-ID, independent reference, digest, release-state and store approval rules.
+
+The owner creates ios-signing with the custom deployment branch pattern release/* only, no tags, and the same bypass restrictions as the release policy. The current ios-upload check enforces the branch restriction. It does not demand a human reviewer. If owner policy requires per-signature or per-TestFlight-upload approval, configure the respective environment's required reviewers and enforce --require-reviewers in that job. Number and upload both use ios-upload, so reviewer rules there apply to both jobs. Preserve existing final publication and store-submission approvals separately.
+
+Provision the four signing values from their trusted source in ios-signing. Retain only the three store values in ios-upload once active consumers have migrated. Check names and environment protections with the repository's check-environment.sh and release-secrets.rb status tools. Review any inherited organization access so it cannot defeat the split. Run the Ruby release-tooling suite and the workflow checker in development CI. Exercise the non-publishing packaging/verification fixtures with denied cross-job access. Reserve the first credentialed signing/upload and its separate approvals for a later authorized release. If verification fails, stop candidate creation and repair the affected environment or workflow before resuming. No repository settings or release workflows were changed during this investigation.
