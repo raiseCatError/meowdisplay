@@ -1,0 +1,267 @@
+import XCTest
+
+/// What today's Mac sends a released Android 2.0 receiver, recorded from a real `MacSender`:
+/// the reply to a first connection's hello (`replyToHello`, as the live hello path calls it,
+/// before the session is admitted), the receiver accepting the invitation (the real
+/// `sessionInviteResponse` path), the admission, Allow Input asked for, granted and revoked, the
+/// Mac locking and unlocking, and Video Off and On (the app's handler stood in by
+/// `setVideoEnabled`, which it ends in). The receiver's hello is exactly what Android 2.0.0 sends
+/// (`ReceiverMessages.hello` in its core; the CI harness checks that against the tag).
+///
+/// The checked-in file `fixtures/receiver-protocol/mac-to-android-2.0.json` is the contract: a
+/// change to what the Mac sends this receiver fails here until the file is regenerated, and a
+/// changed file makes CI run the released Android 2.0 parser over every message
+/// (scripts/ci/released-android/, the `android` job). Values that depend on the machine or the
+/// moment (this Mac's network interface, displays, user name, encoder limits, clocks) are
+/// replaced by fixed stand-ins of the same type before the comparison, so the file holds no
+/// personal data and matches on every Mac.
+///
+/// To regenerate after a deliberate change:
+/// `TEST_RUNNER_MEOW_WRITE_FIXTURES=1 xcodebuild test … -only-testing:OpenSidecarMacTests/AndroidReceiverCompatibilityTests`
+final class AndroidReceiverCompatibilityTests: XCTestCase {
+    static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .resolvingSymlinksInPath()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("fixtures/receiver-protocol/mac-to-android-2.0.json")
+
+    /// Android 2.0.0's install ID in its own tests (SessionProtocolTest).
+    static let androidID = "11111111-2222-3333-4444-555555555555"
+
+    /// `ReceiverMessages.hello(HelloFields(1080, 2400, 2.75, androidID, maxFPS = 120,
+    /// windowWorkspace = 1, remoteEndpoints = true))` in Android 2.0.0, as its app builds it.
+    static var androidHello: [String: Any] {
+        ["type": "hello", "pixelsWide": 1080, "pixelsHigh": 2400, "scale": 2.75, "device": "Android",
+         "id": androidID, "pv": 22, "pp": 13, "ws": 1, "chunks": 1, "remoteEndpoints": 1,
+         "trayEnabled": true, "keyboardButtonEnabled": true, "maxFPS": 120,
+         "codecs": ["h264"], "transports": ["tcp"]]
+    }
+
+    /// Settings that shape what the Mac sends, at their defaults for the recording (and put back after).
+    private static let settingKeys = [WindowStreamingPolicy.defaultsKey, PrivacyShieldPolicy.localKey,
+                                      PrivacyShieldPolicy.remoteKey]
+    private var savedSettings: [String: Any] = [:]
+
+    private var keychain: TemporaryTestKeychain?
+    private var sender: MacSender?
+    private let privacyGate = MacPrivacyGate(.unlocked)
+    private let sent = RecordedFrames()
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        UserDefaults.standard.removeObject(forKey: InputPolicy.defaultsKey)   // master on (the default)
+        for key in Self.settingKeys {
+            if let value = UserDefaults.standard.object(forKey: key) { savedSettings[key] = value }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        LoginSessionConsole.shared.set(onConsole: true)
+        let keychain = try TemporaryTestKeychain(prefix: "meowdisplay-android-compat-tests")
+        self.keychain = keychain
+        let identity = try keychain.makeIdentity()
+        let tls = TLSSessionConfig(identity: SendableSecIdentity(value: identity.identity),
+                                   pinnedPeerSPKI: identity.spki, peerID: Self.androidID)
+        // Never dialed: the endpoint only satisfies the initializer.
+        sender = MacSender(transport: .tcp(.hostPort(host: "127.0.0.1", port: 9), tls: tls),
+                           name: "Android 2.0 Receiver", mode: .mirror)
+        sender?.privacyGate = privacyGate
+    }
+
+    override func tearDown() {
+        sender = nil
+        keychain?.delete()
+        keychain = nil
+        for key in Self.settingKeys {
+            if let value = savedSettings[key] {
+                UserDefaults.standard.set(value, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        super.tearDown()
+    }
+
+    /// Every step's messages, in order, after the stand-ins.
+    private func recordSession() async throws -> [[String: Any]] {
+        let sender = try XCTUnwrap(sender)
+        let hello = try JSONSerialization.data(withJSONObject: Self.androidHello)
+        var steps: [[String: Any]] = []
+        @discardableResult
+        func step(_ name: String) -> [[String: Any]] {
+            let raw = sent.take()
+            steps.append(["step": name, "messages": raw.map(Self.standIns)])
+            return raw
+        }
+
+        // A first connection: the hello is verified, the session not admitted yet.
+        let generation = try await sender.helloWithoutAdmissionForTesting(
+            helloJSON: hello, pinnedSPKI: Data([0x30, 0x59]), eventSink: RecordingEventSink(), sent: sent.record)
+        _ = sent.take()
+        try await sender.replyToHelloForTesting(helloJSON: hello, newConnection: false)
+        try await sender.settleForTesting()
+        let helloReply = step("hello")
+
+        // Android 2.0 accepts the invitation it was sent.
+        let invitation = try XCTUnwrap(helloReply.first { $0["type"] as? String == WireMessage.sessionInvite }?["id"] as? String,
+                                       "the hello reply invites Android 2.0 to the session")
+        try await sender.receiveControlForTesting(try JSONSerialization.data(
+            withJSONObject: SessionInvitationResponse(id: invitation, result: .accepted).message))
+        try await sender.settleForTesting()
+        step("invitation accepted")
+        let admitted = try await sender.isAdmittedForTesting(generation: generation)
+        XCTAssertTrue(admitted, "the accepted invitation admits the session")
+
+        try await sender.runAdmissionForTesting(generation: generation, first: true, displaysAsleep: false)
+        try await sender.settleForTesting()
+        step("admitted")
+
+        try await sender.receiveControlForTesting(try JSONSerialization.data(withJSONObject: ["type": "ping", "t": 1_000]))
+        try await sender.settleForTesting()
+        step("ping")
+
+        sender.notifyInputRequestPending()
+        try await sender.settleForTesting()
+        step("input requested")
+
+        sender.grantSessionInput(generation: generation)
+        try await sender.settleForTesting()
+        step("input granted")
+
+        privacyGate.set(.locked)
+        sender.macPrivacyChanged(.locked)
+        try await sender.settleForTesting()
+        step("Mac locked")
+
+        privacyGate.set(.unlocked)
+        sender.macPrivacyChanged(.unlocked)
+        try await sender.settleForTesting()
+        step("Mac unlocked")
+
+        sender.revokeSessionInput()
+        try await sender.settleForTesting()
+        step("input revoked")
+
+        // The app's handler for a receiver's Video Off/On ends in `setVideoEnabled` on its sender.
+        let handled = VideoRequests()
+        // The handler is a main-actor property; the sender itself is only ever used through its queue.
+        nonisolated(unsafe) let target = sender
+        await MainActor.run {
+            target.onVideoEnabledRequest = { [weak target] requested, _, _ in
+                target?.setVideoEnabled(requested)
+                handled.add()
+            }
+        }
+        for enabled in [false, true] {
+            let before = handled.count
+            try await sender.receiveControlForTesting(
+                try JSONSerialization.data(withJSONObject: ["type": "videoRequest", "enabled": enabled]))
+            for _ in 0..<200 where handled.count == before { try await Task.sleep(nanoseconds: 10_000_000) }
+            try await sender.settleForTesting()
+            step(enabled ? "video on" : "video off")
+        }
+        return steps
+    }
+
+    func testTheMacSendsAndroid20WhatTheFixtureRecords() async throws {
+        let steps = try await recordSession()
+        let recorded: [String: Any] = [
+            "comment": "What a real MacSender sends a released Android 2.0 receiver "
+                + "(MacTests/AndroidReceiverCompatibilityTests.swift). Machine-dependent values are stand-ins.",
+            "hello": Self.androidHello,
+            "steps": steps,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: recorded, options: [.prettyPrinted, .sortedKeys])
+        if ProcessInfo.processInfo.environment["MEOW_WRITE_FIXTURES"] == "1" {
+            try (data + Data("\n".utf8)).write(to: Self.fixtureURL)
+            return
+        }
+        let fixture = try Data(contentsOf: Self.fixtureURL)
+        let expected = try JSONSerialization.jsonObject(with: fixture) as? NSDictionary
+        let actual = try JSONSerialization.jsonObject(with: data) as? NSDictionary
+        XCTAssertEqual(actual, expected, """
+            The Mac now sends Android 2.0 something else. If that is deliberate, regenerate the fixture \
+            (see this file's header): CI then runs the released Android 2.0 parser over it. Recorded:
+            \(String(decoding: data, as: UTF8.self))
+            """)
+    }
+
+    /// The fixture must never be empty of what matters: the version handshake that keeps Android
+    /// 2.0 working without an update, and the input grant and its revocation.
+    func testTheSessionNeverAsksAndroid20ToUpdate() async throws {
+        let steps = try await recordSession()
+        let messages = steps.flatMap { $0["messages"] as? [[String: Any]] ?? [] }
+        let videoOff = steps.first { $0["step"] as? String == "video off" }?["messages"] as? [[String: Any]] ?? []
+        XCTAssertTrue(videoOff.contains { $0["type"] as? String == "videoState" && $0["enabled"] as? Bool == false },
+                      "Video Off is answered with videoState off")
+        let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
+        XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
+        XCTAssertFalse(messages.contains { $0["type"] as? String == "updateRequired" })
+        let input = messages.filter { $0["type"] as? String == WireMessage.allowInputState }
+        XCTAssertEqual(input.compactMap { $0["state"] as? String }.suffix(3), ["requesting", "allowed", "off"])
+    }
+
+    // MARK: - Stand-ins
+
+    /// Values that depend on this Mac, its settings or this moment, by message type and key:
+    /// always replaced (set even where this Mac left them out) by fixed values that Android 2.0
+    /// parses the same way. Never this Mac's addresses, names or user in the fixture.
+    private static var standInValues: [String: [String: Any]] {
+        ["welcome": ["user": "Test User"],
+         "pong": ["mt": 2_000.5],
+         "sessionInvite": ["id": "00000000-0000-0000-0000-000000000001"],
+         "remoteEndpoints": ["ips": ["100.64.0.1", "fd7a:115c:a1e0::1"], "names": ["test-mac.example.ts.net"]],
+         "wakeInfo": ["peer": "22222222-3333-4444-5555-666666666666", "mac": "02:00:00:00:00:01",
+                      "ipv4": "192.0.2.10", "subnet": "255.255.255.0", "broadcast": "192.0.2.255",
+                      "interface": "en0"],
+         // The encoder's limits on this Mac decide the tiers and the reason.
+         "maxFPSState": ["availableTiers": [1, 5, 10, 24, 30, 60], "reason": "stand-in"]]
+    }
+
+    /// Whole values (lists of this Mac's displays, encoder ceilings) whose contents vary by
+    /// machine: kept as their type's empty or zero value.
+    private static let machineKeys: Set<String> = [
+        "displays", "encoderSafeFPS", "effectiveFPS", "selectedUUID", "activeUUID",
+    ]
+
+    static func standIns(_ message: [String: Any]) -> [String: Any] {
+        var out = message
+        let type = message["type"] as? String ?? ""
+        for (key, value) in standInValues[type] ?? [:] { out[key] = value }
+        for key in machineKeys where out[key] != nil {
+            switch out[key] {
+            case is [Any]: out[key] = [Any]()
+            case is String: out[key] = "stand-in"
+            case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID(): out[key] = 0
+            default: break
+            }
+        }
+        return out
+    }
+}
+
+private final class VideoRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handled = 0
+    var count: Int { lock.withLock { handled } }
+    func add() { lock.withLock { handled += 1 } }
+}
+
+/// Every control frame the sender sent, as parsed JSON, in order.
+private final class RecordedFrames: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [[String: Any]] = []
+
+    var record: @Sendable (String) -> Void {
+        { [weak self] json in
+            guard let self, let data = json.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            self.lock.withLock { self.frames.append(object) }
+        }
+    }
+
+    func take() -> [[String: Any]] {
+        lock.withLock {
+            defer { frames.removeAll() }
+            return frames
+        }
+    }
+}

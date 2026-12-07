@@ -429,3 +429,36 @@ final class ClosedLidAvailabilityTests: XCTestCase {
         XCTAssertNotNil(BootSession.current(), "read-only sysctl")
     }
 }
+
+/// #370: the launch-time pmset read runs on the main thread inside SwiftUI's scene construction.
+/// Waiting for the child must not run anything else queued on that run loop.
+final class RunLoopFreeSubprocessTests: XCTestCase {
+    @MainActor
+    func testWaitingForAChildDoesNotRunTheMainRunLoop() {
+        var ranQueuedWork = false
+        RunLoop.main.perform(inModes: [.default, .common]) { ranQueuedWork = true }
+        // The child closes its output at once and exits later, so the wait outlives the read:
+        // `waitUntilExit()` would spin the run loop here and run the block above.
+        let result = RunLoopFreeSubprocess.run("/bin/sh", arguments: ["-c", "echo ready; exec >&-; sleep 0.3"])
+        XCTAssertFalse(ranQueuedWork, "the wait ran the caller's run loop")
+        XCTAssertEqual(result?.status, 0)
+        XCTAssertEqual(result.map { String(decoding: $0.output, as: UTF8.self) }, "ready\n")
+        let ran = expectation(description: "the queued block still runs afterwards")
+        RunLoop.main.perform(inModes: [.default, .common]) { ran.fulfill() }
+        wait(for: [ran], timeout: 5)
+        XCTAssertTrue(ranQueuedWork)
+    }
+
+    func testExitStatusAndLaunchFailure() {
+        XCTAssertEqual(RunLoopFreeSubprocess.run("/bin/sh", arguments: ["-c", "exit 3"])?.status, 3)
+        XCTAssertNil(RunLoopFreeSubprocess.run("/nonexistent/tool", arguments: []))
+    }
+
+    @MainActor
+    func testThePmsetReaderReadsTheRealSettingWithoutRunningTheRunLoop() {
+        var ranQueuedWork = false
+        RunLoop.main.perform(inModes: [.default, .common]) { ranQueuedWork = true }
+        XCTAssertNotNil(PmsetSleepDisabledReader().readSleepDisabled(), "read-only `pmset -g`")
+        XCTAssertFalse(ranQueuedWork)
+    }
+}
