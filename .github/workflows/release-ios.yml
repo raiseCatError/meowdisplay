@@ -91,7 +91,9 @@ jobs:
           record=$(scripts/release/release-state.sh "$VERSION" show STATE --platform ios --sha "$SHA" --at-least uploaded)
           echo "uploaded=$(jq -r .done <<< "$record")" >> "$GITHUB_OUTPUT"
 
-  upload:
+  # Builds and signs the IPA; uploads nothing. Its MeowTailnet check (fastlane check_tailnet) runs on
+  # the runner the build wrote to, so verify-ipa checks the IPA again in a job of its own.
+  build:
     needs: [check, tailnet-framework]
     if: needs.check.outputs.uploaded != 'true'
     runs-on: xcode-27
@@ -99,8 +101,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      build: ${{ steps.upload.outputs.build }}
-      ipa_sha256: ${{ steps.upload.outputs.ipa_sha256 }}
+      build: ${{ steps.build.outputs.build }}
+      ipa_sha256: ${{ steps.build.outputs.ipa_sha256 }}
+      ipa_artifact_id: ${{ steps.ipa.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -147,7 +150,7 @@ jobs:
           ruby-version: '3.3'
           bundler-cache: true
       # The pinned, digest-checked XcodeGen (scripts/ci/xcodegen.env), never a mutable formula:
-      # this job holds signing and upload credentials.
+      # this job holds signing credentials.
       - name: Generate project
         env:
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
@@ -158,8 +161,8 @@ jobs:
       - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
         with:
           ssh-private-key: ${{ secrets.MATCH_DEPLOY_KEY }}
-      - name: Build, sign and upload the binary
-        id: upload
+      - name: Build and sign the binary
+        id: build
         env:
           APP_MARKETING_VERSION: ${{ inputs.version }}
           MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
@@ -170,12 +173,135 @@ jobs:
           APP_STORE_CONNECT_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_KEY_CONTENT }}
         run: |
           set -euo pipefail
-          bundle exec fastlane ios upload_candidate
+          bundle exec fastlane ios build_candidate
+          ipa=$(jq -r .ipa build/ios-candidate.json)
+          mkdir -p "$RUNNER_TEMP/ipa" && cp "$ipa" "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"
           echo "build=$(jq -r .build build/ios-candidate.json)" >> "$GITHUB_OUTPUT"
-          echo "ipa_sha256=$(shasum -a 256 "$(jq -r .ipa build/ios-candidate.json)" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          echo "ipa_sha256=$(shasum -a 256 "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: ipa
+        with:
+          name: ios-ipa
+          path: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+
+  # The IPA on a runner the build never touched, against a reference staged here from
+  # tailnet-framework's archive by its digest (review R-011 Medium 3): no secrets, no environment,
+  # so nothing the build wrote can stand in for the reference or for the check.
+  verify-ipa:
+    needs: [build, tailnet-framework]
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    outputs:
+      ipa_sha256: ${{ steps.verify.outputs.ipa_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Select Xcode (.xcode-version)
+        run: scripts/ci/select-xcode.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.ipa_artifact_id }}
+          path: ${{ runner.temp }}/ipa
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.tailnet-framework.outputs.ships == 'true' }}
+        with:
+          name: ${{ needs.tailnet-framework.outputs.artifact }}
+          path: ${{ runner.temp }}/meowtailnet
+      - name: Stage the verified MeowTailnet reference
+        env:
+          SHIPS: ${{ needs.tailnet-framework.outputs.ships }}
+          SHA256: ${{ needs.tailnet-framework.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! -e Shared/TailnetLibrary.swift && ! -e scripts/tailscale/pins.sh ]]; then
+            [[ "$SHIPS" == false ]] || { echo "::error::a framework was built for a source without integrated Tailscale"; exit 1; }
+            echo "This source has no integrated Tailscale."
+            exit 0
+          fi
+          [[ "$SHIPS" == true && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::this source has integrated Tailscale but tailnet-framework built nothing"; exit 1; }
+          echo "$SHA256  $RUNNER_TEMP/meowtailnet/meowtailnet.tgz" | shasum -a 256 -c -
+          reference="$RUNNER_TEMP/meowtailnet-reference"
+          rm -rf "$reference" && mkdir -p "$reference"
+          tar -xzf "$RUNNER_TEMP/meowtailnet/meowtailnet.tgz" -C "$reference"
+          scripts/tailscale/verify-framework.sh "$reference"
+          echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"
+      - name: Verify the IPA
+        id: verify
+        env:
+          IPA_SHA256: ${{ needs.build.outputs.ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          ipa="$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"
+          [[ "$IPA_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::build reported no IPA digest"; exit 1; }
+          echo "$IPA_SHA256  $ipa" | shasum -a 256 -c -
+          unpacked="$RUNNER_TEMP/ipa-unpacked"
+          rm -rf "$unpacked" && mkdir -p "$unpacked" && ditto -x -k "$ipa" "$unpacked"
+          apps=("$unpacked"/Payload/*.app)
+          [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || { echo "::error::expected one app in the IPA"; exit 1; }
+          # By the source, not by whether a reference was staged: a source with integrated Tailscale
+          # can't pass without one.
+          if [[ -e Shared/TailnetLibrary.swift || -e scripts/tailscale/pins.sh ]]; then
+            [[ -n "${MEOW_TAILNET_REFERENCE:-}" ]] || { echo "::error::no verified MeowTailnet reference to check the IPA against"; exit 1; }
+            MEOW_TAILNET_REQUIRE_SIGNED=YES MEOW_TAILNET_PLATFORM=iphoneos \
+              scripts/tailscale/verify-app-bundle.sh present "${apps[0]}" "$MEOW_TAILNET_REFERENCE"
+          else
+            scripts/tailscale/verify-app-bundle.sh absent "${apps[0]}"
+          fi
+          echo "ipa_sha256=$IPA_SHA256" >> "$GITHUB_OUTPUT"
+
+  # Uploads exactly the bytes verify-ipa checked; builds and signs nothing.
+  upload:
+    needs: [build, verify-ipa]
+    runs-on: xcode-27
+    environment: ios-upload
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Select Xcode (.xcode-version)
+        run: scripts/ci/select-xcode.sh
+      - name: Environment is protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/check-environment.sh ios-upload
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.ipa_artifact_id }}
+          path: ${{ runner.temp }}/ipa
+      - name: The IPA is the verified one
+        env:
+          IPA_SHA256: ${{ needs.verify-ipa.outputs.ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$IPA_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::verify-ipa reported no digest"; exit 1; }
+          echo "$IPA_SHA256  $RUNNER_TEMP/ipa/OpenSidecariOS.ipa" | shasum -a 256 -c -
+      - uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Upload the verified binary
+        env:
+          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa
+          IPA_SHA256: ${{ needs.verify-ipa.outputs.ipa_sha256 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -
+          bundle exec fastlane ios upload_verified_ipa
 
   record:
-    needs: [check, upload]
+    needs: [check, build, verify-ipa, upload]
     if: always() && needs.check.outputs.uploaded != 'true'
     runs-on: ubuntu-latest
     environment: release-state
@@ -204,8 +330,8 @@ jobs:
           VERSION: ${{ inputs.version }}
           SHA: ${{ inputs.sha }}
           RESULT: ${{ needs.upload.result }}
-          BUILD: ${{ needs.upload.outputs.build }}
-          IPA_SHA256: ${{ needs.upload.outputs.ipa_sha256 }}
+          BUILD: ${{ needs.build.outputs.build }}
+          IPA_SHA256: ${{ needs.verify-ipa.outputs.ipa_sha256 }}
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
