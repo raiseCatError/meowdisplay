@@ -1,6 +1,6 @@
 # Adaptive Automatic and the host experiments
 
-Baseline 039ece896cb1669ccee87b4528b6011237672e66. Candidate on codex/23-adaptive-feedback. All new traces use synthetic inputs. The committed #123 lab fixture and golden report are synthetic. There is no newly collected physical trace. Host test execution establishes controller decisions. It does not measure glass-to-glass latency, device energy or field congestion.
+Baseline 039ece896cb1669ccee87b4528b6011237672e66. [Draft PR #385](https://github.com/raiseCatError/meowdisplay/pull/385) contains `aefe711610c74f58551de7a4134d54f5739cbda7` on `codex/23-adaptive-feedback`. All new traces use synthetic inputs. The committed #123 lab fixture and golden report are synthetic. There is no newly collected physical trace. Host test execution establishes controller decisions. It does not measure glass-to-glass latency, device energy or field congestion.
 
 ## Production paths and invariants
 
