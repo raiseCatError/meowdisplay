@@ -111,6 +111,28 @@ final class QUICStreamProtocolTests: XCTestCase {
         XCTAssertEqual(produced, [Data("hello world".utf8)])
     }
 
+    /// A large frame's allocation goes once the frame is delivered, even while the next frame waits
+    /// in part behind it (the frames straddle reads), and the waiting frame still arrives whole.
+    func testALargeFramesBufferIsReleasedWhileTheNextFrameWaits() throws {
+        var assembler = QUICFrameAssembler(maxPayloadBytes: 4 << 20)
+        let large = Data(repeating: 7, count: 2 << 20), next = Data(repeating: 9, count: 40_000)
+        let bytes = frame(large) + frame(next)
+        let split = 4 + large.count + 1_000
+        var produced: [Data] = []
+        var offset = 0
+        while offset < split {
+            let end = min(offset + QUICFrameLimits.receiveChunkBytes, split)
+            produced += try assembler.append(bytes.subdata(in: offset..<end))
+            offset = end
+        }
+        XCTAssertEqual(produced, [large])
+        XCTAssertEqual(assembler.bufferedByteCount, 1_000)
+        let held = assembler.buffered.withUnsafeBytes { malloc_size($0.baseAddress!) }
+        XCTAssertLessThan(held, 64 << 10, "the delivered frame's buffer is still allocated")
+        XCTAssertEqual(try assembler.append(bytes.subdata(in: split..<bytes.count)), [next])
+        XCTAssertNoThrow(try assembler.finish())
+    }
+
     func testTruncatedFrameAtEndOfStreamIsAViolation() throws {
         var assembler = QUICFrameAssembler(maxPayloadBytes: 1024)
         XCTAssertEqual(try assembler.append(frame(Data("abcdef".utf8)).prefix(7)), [])

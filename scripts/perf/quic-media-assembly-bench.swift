@@ -83,6 +83,30 @@ struct Bench {
             line += String(format: " (%.1f×)", best[.copy]! / best[.inPlace]!)
             print(line)
         }
+        print("held after a 6 MB keyframe with the next frame partly received: \(retainedAfterKeyframe() / 1024) KiB")
+    }
+
+    /// Heap still held by one assembler after a 6 MB keyframe and the start of the next frame, as
+    /// when a frame straddles two reads.
+    static func retainedAfterKeyframe() -> Int {
+        var bytes = stream(frameSize: 6_000_000, count: 1)
+        bytes.append(stream(frameSize: 40_000, count: 1).prefix(1_000))
+        var statistics = malloc_statistics_t()
+        malloc_zone_statistics(nil, &statistics)
+        let before = statistics.size_in_use
+        var assembler: QUICFrameAssembler? = QUICFrameAssembler(channel: .video)
+        var offset = 0
+        while offset < bytes.count {
+            let chunk = bytes.subdata(in: offset..<min(offset + QUICFrameLimits.receiveChunkBytes, bytes.count))
+            offset += chunk.count
+            _ = try! assembler!.append(chunk)
+        }
+        malloc_zone_statistics(nil, &statistics)
+        let retained = statistics.size_in_use - before
+        precondition(assembler!.bufferedByteCount == 1_000)
+        withExtendedLifetime(bytes) {}
+        assembler = nil
+        return retained
     }
 
     static func format(_ ns: Double) -> String {
