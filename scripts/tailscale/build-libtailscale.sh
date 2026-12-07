@@ -206,7 +206,7 @@ notice_section() {   # TITLE ROOT RELATIVE_PATH...
   done
 }
 notices() {   # GOOS ARCH... -> stdout
-  local goos=$1 a path version dir files rel pkg d; shift
+  local goos=$1 a path version dir; shift
   printf 'MeowTailnet third-party notices (libtailscale %s, Go %s)\n' "$LIBTAILSCALE_COMMIT" "$GO_VERSION"
   notice_section "Go (runtime and standard library) $GO_VERSION" "$(go env GOROOT)" LICENSE PATENTS
   # shellcheck disable=SC2046 # one name per line, none with spaces
@@ -216,20 +216,26 @@ notices() {   # GOOS ARCH... -> stdout
     (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -overlay "$overlay" -deps \
         -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}} {{end}}{{end}}{{.Dir}}' .)
   done | awk 'NF == 4' | LC_ALL=C sort -u >"$work/notice-packages"
+  # The directories that can hold a module's notices: its root, and each directory between one of its
+  # linked packages and that root. MODULE VERSION ROOT DIRECTORY.
+  awk '{ print $1, $2, $3, $3
+         for (d = $4; substr(d, 1, length($3) + 1) == $3 "/"; sub(/\/[^\/]*$/, "", d)) print $1, $2, $3, d }' \
+    "$work/notice-packages" | LC_ALL=C sort -u >"$work/notice-dirs"
+  # Their license files, found by find(1) and awk rather than by a shell loop: walking hundreds of
+  # packages a fork at a time corrupts the heap of the bash 3.2 macOS ships (it dies with SIGTRAP,
+  # "memory corruption of free block", on the child side of fork). MODULE VERSION ROOT RELATIVE_PATH.
+  cut -d' ' -f4 "$work/notice-dirs" | LC_ALL=C sort -u | tr '\n' '\0' |
+    xargs -0 sh -c 'exec find "$@" -maxdepth 1 -type f \( -iname "LICENSE*" -o -iname "LICENCE*" -o -iname "COPYING*" \
+      -o -iname "NOTICE*" -o -iname "PATENTS*" \) ! -name "*.go"' sh >"$work/notice-license-paths"
+  awk 'NR == FNR { d = $0; sub(/\/[^\/]*$/, "", d); found[d] = found[d] SUBSEP $0; next }
+       $4 in found { n = split(substr(found[$4], 2), f, SUBSEP)
+                     for (i = 1; i <= n; i++) print $1, $2, $3, substr(f[i], length($3) + 2) }' \
+    "$work/notice-license-paths" "$work/notice-dirs" | LC_ALL=C sort -u >"$work/notice-files"
   while read -r path version dir; do
-    files=$(license_files "$dir")
-    grep -qiE '^(LICEN[CS]E|COPYING)' <<<"$files" || { echo "no license file for $path $version" >&2; return 1; }
-    # The directories between each linked package of this module and the module's root.
-    while read -r _ _ _ pkg; do
-      d=$pkg
-      while [[ "$d" == "$dir"/* ]]; do
-        rel=${d#"$dir"/}
-        while read -r name; do [[ -z "$name" ]] || files+=$'\n'"$rel/$name"; done < <(license_files "$d")
-        d=$(dirname "$d")
-      done
-    done < <(awk -v p="$path" -v v="$version" '$1 == p && $2 == v' "$work/notice-packages")
+    awk -v p="$path" -v v="$version" '$1 == p && $2 == v { print $4 }' "$work/notice-files" >"$work/notice-module"
+    grep -qiE '^(LICEN[CS]E|COPYING)' "$work/notice-module" || { echo "no license file for $path $version" >&2; return 1; }
     # shellcheck disable=SC2046
-    notice_section "$path $version" "$dir" $(LC_ALL=C sort -u <<<"$files")
+    notice_section "$path $version" "$dir" $(cat "$work/notice-module")
   done < <(cut -d' ' -f1-3 "$work/notice-packages" | LC_ALL=C sort -u -k1,1 -k2,2)
 }
 
