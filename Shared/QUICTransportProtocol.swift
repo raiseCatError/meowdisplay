@@ -233,7 +233,12 @@ struct QUICFrameAssembler {
             cursor = end
         }
         if cursor != buffered.startIndex {
-            buffered.removeSubrange(buffered.startIndex..<cursor)
+            // What is left goes into a buffer of its own. Removing the delivered prefix in place
+            // would keep the allocation the largest frame grew to (up to maxBufferedBytes) for as
+            // long as a partial frame waits behind it. The copy costs what the removal did: the
+            // remainder is at most the chunk just appended, since no complete frame was buffered
+            // before it (scripts/perf/quic-media-assembly-bench.swift).
+            buffered = cursor == buffered.endIndex ? Data() : Data(buffered[cursor...])
         }
         return frames
     }

@@ -246,8 +246,14 @@ final class QUICGoodbyeOrderingTests: XCTestCase {
             }
         }
 
-        waitUntil(4) { sent.at != nil && registry.liveCount == 0 }
-        whileWaiting?(registry, owner)
+        if let whileWaiting {
+            // Act as soon as the receiver waits for the Mac's close (the Mac never closes in
+            // these runs), not after the whole bound.
+            waitUntil(4) { sent.at != nil && owner.isAwaitingGoodbyeDelivery }
+            whileWaiting(registry, owner)
+        } else {
+            waitUntil(4) { sent.at != nil && registry.liveCount == 0 }
+        }
         let closedAfter: TimeInterval? = registry.liveCount == 0 ? sent.at.map { Date().timeIntervalSince($0) } : nil
         // Let the Mac's last callbacks for this session land.
         waitUntil(0.3) { false }

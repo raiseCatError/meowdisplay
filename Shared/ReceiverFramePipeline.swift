@@ -433,12 +433,14 @@ actor ReceiverFramePipeline {
             return false
         }
         syncState.recordDataReceived(Date())
-        var assembler = mediaAssemblers[channel.rawValue] ?? QUICFrameAssembler(channel: channel)
+        // Taken out, not copied: while the dictionary still held it, each append copied every byte
+        // buffered so far (copy-on-write), quadratic in a keyframe's chunks
+        // (scripts/perf/quic-media-assembly-bench.swift).
+        var assembler = mediaAssemblers.removeValue(forKey: channel.rawValue) ?? QUICFrameAssembler(channel: channel)
         let payloads: [Data]
         do {
             payloads = try assembler.append(data)
         } catch {
-            mediaAssemblers[channel.rawValue] = nil
             failQUIC(connection, .protocolViolation, "\(channel) framing: \(error)")
             return false
         }
@@ -501,26 +503,9 @@ actor ReceiverFramePipeline {
         // Split on 4-byte start codes (our sender only emits 00 00 00 01).
         // Bytes before the FIRST start code are the telemetry prefix
         // ({"cap":…,"snd":…} stamped by the Mac).
-        var nalus: [Data] = []
-        var metaPrefix: Data?
-        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            var naluStart: Int? = nil
-            var firstSC: Int? = nil
-            var i = 0
-            while i + 4 <= bytes.count {
-                if bytes[i] == 0, bytes[i+1] == 0, bytes[i+2] == 0, bytes[i+3] == 1 {
-                    if firstSC == nil { firstSC = i }
-                    if let s = naluStart, s < i { nalus.append(Data(bytes[s..<i])) }
-                    naluStart = i + 4
-                    i += 4
-                } else {
-                    i += 1
-                }
-            }
-            if let s = naluStart, s < bytes.count { nalus.append(Data(bytes[s...])) }
-            if let f = firstSC, f > 0 { metaPrefix = Data(bytes[0..<f]) }
-        }
+        let split = AnnexBSplitter.split(data)
+        let nalus = split.nalus
+        let metaPrefix = split.prefix
 
         var captureMs: Double?
         var sendMs: Double?

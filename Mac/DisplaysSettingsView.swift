@@ -94,7 +94,7 @@ struct DisplaysSettingsView: View {
             } header: {
                 Text("Extend Shape")
             } footer: {
-                Text("Applies to devices that haven't chosen their own shape yet. Each device remembers whatever shape it (or this Mac, in its own device settings) last selected.")
+                Text("Applies to devices that haven't chosen their own shape yet. Each device remembers whatever shape it (or this Mac, in its own device settings) last selected. macOS System Settings can't change an Extend display's resolution: use Display Scaling to make text and controls larger.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

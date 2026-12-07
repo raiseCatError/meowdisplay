@@ -132,7 +132,7 @@
     "App Gesture Commands" : {
 
     },
-    "Applies to devices that haven't chosen their own shape yet. Each device remembers whatever shape it (or this Mac, in its own device settings) last selected." : {
+    "Applies to devices that haven't chosen their own shape yet. Each device remembers whatever shape it (or this Mac, in its own device settings) last selected. macOS System Settings can't change an Extend display's resolution: use Display Scaling to make text and controls larger." : {
 
     },
     "Approve MeowDisplay in System Settings → General → Login Items to finish enabling Start at Login." : {

@@ -535,7 +535,8 @@ final class IntegratedTailnetTests: XCTestCase {
     }
 
     func testTailscaleEnvironmentVariablesNeverReachTheNode() {
-        setenv("TS_AUTHKEY", "tskey-auth-should-never-be-used", 1)
+        // A deliberately invalid value, not shaped like a Tailscale key, so secret scanning has nothing to flag.
+        setenv("TS_AUTHKEY", "invalid-auth-fixture", 1)
         setenv("TS_CONTROL_URL", "https://control.example", 1)
         setenv("MEOW_TEST_KEEP", "1", 1)
         TailnetLibrary.scrubTailscaleEnvironment()
