@@ -162,9 +162,21 @@ class SharedAndSecurity(Base):
 
 class BuildConfiguration(Base):
     def test_xcode_project_and_toolchain(self):
-        self.assertJobs(["project.yml"], APPLE | {RT})
-        self.assertJobs([".xcode-version"], APPLE | {RT})
+        # And tailnet: project.yml holds the phase that embeds the framework, and the toolchain builds it.
+        self.assertJobs(["project.yml"], APPLE | {RT, "tailnet"})
+        self.assertJobs([".xcode-version"], APPLE | {RT, "tailnet"})
         self.assertNotIn("android", jobs(["project.yml"]))
+
+    def test_integrated_tailscale(self):
+        # Its pins, patches and packaging checks need only the framework-enabled build.
+        for path in ["scripts/tailscale/pins.sh", "scripts/tailscale/patches/0001-fd-ownership.patch",
+                     "scripts/tailscale/verify-app-bundle.sh", "scripts/tailscale/load-check/main.swift"]:
+            with self.subTest(path=path):
+                self.assertJobs([path], ["tailnet", RT])
+        # The loader runs against the built apps; the rest of Shared/ doesn't bring that job.
+        self.assertJobs(["Shared/TailnetLibrary.swift"], APPS | {RT, "tailnet"})
+        self.assertNotIn("tailnet", jobs(["Shared/IntegratedTailnet.swift"]))
+        self.assertNotIn("tailnet", jobs(["Mac/MacSender.swift"]))
 
     def test_android_build_configuration(self):
         self.assertJobs(["AndroidReceiver/gradle/wrapper/gradle-wrapper.properties"], ["android", RT])

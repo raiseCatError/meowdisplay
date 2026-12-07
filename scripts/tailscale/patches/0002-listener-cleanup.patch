@@ -1,0 +1,50 @@
+--- a/tailscale.go
++++ b/tailscale.go
+@@ -65,6 +65,24 @@
+ 	// m maps the fd number C holds for an accepted connection (not our
+ 	// sender-side number; recvmsg installs a new one) to its remote IP.
+ 	m map[C.int]string
++	// closeOnce closes fd exactly once, whoever tears the listener down first.
++	closeOnce sync.Once
++}
++
++// cleanup tears down the listener C knew as fdC. C may already have closed
++// fdC and a new listener may hold the same number: the map entry goes only if
++// it is still this listener's, but this listener's own socket is closed either
++// way, or it would leak.
++func (l *listener) cleanup(fdC C.int) {
++	listeners.mu.Lock()
++	if cur, ok := listeners.m[fdC]; ok && cur == l {
++		delete(listeners.m, fdC)
++	}
++	listeners.mu.Unlock()
++	l.closeOnce.Do(func() { syscall.Close(l.fd) })
++	if l.ln != nil {
++		l.ln.Close()
++	}
+ }
+ 
+ // listenAddrLen is the size of the fixed-size, NUL-padded record that
+@@ -257,19 +275,9 @@
+ 	listeners.m[fdC] = listener
+ 	listeners.mu.Unlock()
+ 
+-	cleanup := func() {
+-		// If fdC is closed on the C side, then we end up calling
+-		// into cleanup twice. Be careful to avoid syscall.Close
+-		// twice as the FD may have been reallocated.
+-		listeners.mu.Lock()
+-		if tsLn, ok := listeners.m[fdC]; ok && tsLn.ln == ln {
+-			delete(listeners.m, fdC)
+-			syscall.Close(sp)
+-		}
+-		listeners.mu.Unlock()
+-
+-		ln.Close()
+-	}
++	// Called twice (the reader below and the accept loop): the listener
++	// closes its socket once, and never touches a reused fdC's entry.
++	cleanup := func() { listener.cleanup(fdC) }
+ 	go func() {
+ 		// fdC is never written to, so trying to read from sp blocks
+ 		// until fdC is closed. We use this as a signal that C is

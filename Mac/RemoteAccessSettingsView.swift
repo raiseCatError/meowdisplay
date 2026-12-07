@@ -45,6 +45,12 @@ struct RemoteAccessSettingsView: View {
                 TailscaleThisMacView()
             }
 
+            if let tailnet = TailnetRoute.current {
+                Section("Built-In Tailscale") {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                }
+            }
+
             #if DEBUG
             Section("Manual Endpoint (DEBUG)") {
                 RemoteEndpointDebugView(controller: controller)

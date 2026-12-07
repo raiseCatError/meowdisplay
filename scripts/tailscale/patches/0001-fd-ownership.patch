@@ -1,0 +1,430 @@
+diff --git a/tailscale.go b/tailscale.go
+index 0f693bc..79b1526 100644
+--- a/tailscale.go
++++ b/tailscale.go
+@@ -287,8 +287,8 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 			if err != nil {
+ 				return
+ 			}
+-			var connFd C.int
+-			if err := newConn(s, netConn, &connFd); err != nil {
++			connFd, err := newConn(s, netConn)
++			if err != nil {
+ 				if s.s.Logf != nil {
+ 					s.s.Logf("libtailscale.accept: newConn: %v", err)
+ 				}
+@@ -326,6 +326,71 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
+ 	return 0
+ }
+ 
++// acceptRecvmsg matches syscall.Recvmsg. recvAcceptRecord takes it as a
++// parameter so tests can inject short reads and EINTR.
++type acceptRecvmsg func(fd int, p, oob []byte, flags int) (n, oobn, recvflags int, from syscall.Sockaddr, err error)
++
++// recvAcceptRecord reads one framed accept record (see listenAddrLen)
++// from listenerFd. The record's remote IP comes back as addr and the
++// connection fd received over SCM_RIGHTS as connFd.
++//
++// A short read is completed by further reads. The control message can
++// arrive with any of them (on Linux it rides with the first bytes), so
++// the control buffer is kept for the whole record and every read's
++// SCM_RIGHTS fds are collected. On error every collected fd is closed;
++// on success ownership of the one fd passes to the caller.
++func recvAcceptRecord(listenerFd int, recv acceptRecvmsg) (addr string, connFd int, err error) {
++	data := make([]byte, listenAddrLen)
++	cbuf := make([]byte, unix.CmsgLen(int(unsafe.Sizeof((C.int)(0)))))
++	var fds []int
++	defer func() {
++		for _, fd := range fds {
++			syscall.Close(fd)
++		}
++	}()
++
++	var n int
++	for n < len(data) {
++		nn, oobn, _, _, err := recv(listenerFd, data[n:], cbuf, recvFlags)
++		if err == syscall.EINTR {
++			// The read was interrupted before it transferred
++			// anything, so the record is still aligned.
++			continue
++		}
++		if err != nil {
++			return "", 0, err
++		}
++		if oobn > 0 {
++			scms, err := syscall.ParseSocketControlMessage(cbuf[:oobn])
++			if err != nil {
++				return "", 0, err
++			}
++			for i := range scms {
++				rights, err := syscall.ParseUnixRights(&scms[i])
++				if err != nil {
++					return "", 0, err
++				}
++				fds = append(fds, rights...)
++			}
++		}
++		if nn == 0 {
++			// EOF mid-record: the listener was closed on the C side.
++			return "", 0, fmt.Errorf("libtailscale: listener closed mid-record: got %d of %d bytes", n, len(data))
++		}
++		n += nn
++	}
++	if len(fds) != 1 {
++		return "", 0, fmt.Errorf("libtailscale: got %d FDs, want 1", len(fds))
++	}
++	addrLen := bytes.IndexByte(data, 0)
++	if addrLen < 0 {
++		addrLen = listenAddrLen
++	}
++	connFd = fds[0]
++	fds = nil // ownership passes to the caller
++	return string(data[:addrLen]), connFd, nil
++}
++
+ //export TsnetAccept
+ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+ 	listeners.mu.Lock()
+@@ -346,84 +411,49 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
+ 	// MSG_WAITALL. The FIFO never serves a later record's bytes first,
+ 	// so each accept consumes exactly one record, even concurrently or
+ 	// after EINTR.
+-	data := make([]byte, listenAddrLen)
+-	cbuf := make([]byte, unix.CmsgLen(int(unsafe.Sizeof((C.int)(0)))))
+-	var n, oobn int
+-	for n < len(data) {
+-		buf := data[n:]
+-		if n > 0 {
+-			// the cmsg rode with the record's first byte; only the tail remains
+-			cbuf = nil
+-		}
+-		nn, on, _, _, err := syscall.Recvmsg(int(listenerFd), buf, cbuf, recvFlags)
+-		n += nn
+-		if nn > 0 {
+-			oobn = on
+-		}
+-		if err == syscall.EINTR {
+-			continue // partial bytes stay record-aligned, keep draining
+-		}
+-		if err != nil {
+-			return ln.s.recErr(err)
+-		}
+-		if nn == 0 {
+-			// EOF mid-record: the listener was closed on the C side.
+-			return ln.s.recErr(fmt.Errorf("libtailscale: listener closed mid-record: got %d of %d bytes", n, len(data)))
+-		}
+-	}
+-
+-	scms, err := syscall.ParseSocketControlMessage(cbuf[:oobn])
++	addr, fd, err := recvAcceptRecord(int(listenerFd), syscall.Recvmsg)
+ 	if err != nil {
+ 		return ln.s.recErr(err)
+ 	}
+-	if len(scms) != 1 {
+-		return ln.s.recErr(fmt.Errorf("libtailscale: got %d control messages, want 1", len(scms)))
+-	}
+-	fds, err := syscall.ParseUnixRights(&scms[0])
+-	if err != nil {
+-		return ln.s.recErr(err)
+-	}
+-	if len(fds) != 1 {
+-		return ln.s.recErr(fmt.Errorf("libtailscale: got %d FDs, want 1", len(fds)))
+-	}
+-	fd := C.int(fds[0])
+-	closeOnExec(int(fd))
++	closeOnExec(fd)
+ 
+ 	// the entry must exist before C can learn this fd number
+-	addrLen := bytes.IndexByte(data, 0)
+-	if addrLen < 0 {
+-		addrLen = listenAddrLen
+-	}
+ 	ln.mu.Lock()
+-	ln.m[fd] = string(data[:addrLen])
++	ln.m[C.int(fd)] = addr
+ 	ln.mu.Unlock()
+ 
+-	*connOut = fd
++	*connOut = C.int(fd)
+ 
+ 	return 0
+ }
+ 
+-func newConn(s *server, netConn net.Conn, connOut *C.int) error {
++// newConn pumps netConn through a socketpair and returns the C side.
++func newConn(s *server, netConn net.Conn) (C.int, error) {
+ 	fds, err := socketpair()
+ 	if err != nil {
+-		return err
++		return -1, err
+ 	}
+ 	r := os.NewFile(uintptr(fds[1]), "socketpair-r")
+ 	c := &conn{s: s.s, c: netConn, r: r}
+ 	fdC := C.int(fds[0])
++	// Key cleanup by the Go-owned end: it stays open until connCleanup, so
++	// its number cannot be reused while this connection is alive. fdC is
++	// handed to C, which may close it at any time (TsnetListen closes it
++	// right after sendmsg), and its number is then often reused at once.
++	fdGo := C.int(fds[1])
+ 
+ 	conns.mu.Lock()
+ 	if conns.m == nil {
+ 		conns.m = make(map[C.int]*conn)
+ 	}
+-	conns.m[fdC] = c
++	conns.m[fdGo] = c
+ 	conns.mu.Unlock()
+ 
+ 	connCleanup := func() {
+ 		var inCleanup bool
+ 		conns.mu.Lock()
+-		if tsConn, ok := conns.m[fdC]; ok && tsConn.c == netConn {
+-			delete(conns.m, fdC)
++		if tsConn, ok := conns.m[fdGo]; ok && tsConn.c == netConn {
++			delete(conns.m, fdGo)
+ 			inCleanup = true
+ 		}
+ 		conns.mu.Unlock()
+@@ -462,8 +492,7 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
+ 		connCleanup()
+ 	}()
+ 
+-	*connOut = fdC
+-	return nil
++	return fdC, nil
+ }
+ 
+ //export TsnetGetRemoteAddr
+@@ -520,9 +549,11 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
+ 		return s.recErr(err)
+ 	}
+ 	s.started = true
+-	if err := newConn(s, netConn, connOut); err != nil {
++	fd, err := newConn(s, netConn)
++	if err != nil {
+ 		return s.recErr(err)
+ 	}
++	*connOut = fd
+ 	return 0
+ }
+ 
+diff --git a/tailscale_accept_test.go b/tailscale_accept_test.go
+new file mode 100644
+index 0000000..6783f0d
+--- /dev/null
++++ b/tailscale_accept_test.go
+@@ -0,0 +1,150 @@
++// Copyright (c) Tailscale Inc & AUTHORS
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import (
++	"syscall"
++	"testing"
++
++	"golang.org/x/sys/unix"
++)
++
++// acceptRecvResult is one result of a fake recvmsg call.
++type acceptRecvResult struct {
++	data []byte
++	oob  []byte
++	err  error
++}
++
++// fakeAcceptRecv returns an acceptRecvmsg that serves results in order.
++func fakeAcceptRecv(t *testing.T, results ...acceptRecvResult) acceptRecvmsg {
++	t.Helper()
++	var i int
++	return func(fd int, p, oob []byte, flags int) (int, int, int, syscall.Sockaddr, error) {
++		if i >= len(results) {
++			t.Fatalf("recvmsg call %d, want at most %d calls", i+1, len(results))
++		}
++		r := results[i]
++		i++
++		if r.err != nil {
++			// syscall.Recvmsg reports -1 bytes on error.
++			return -1, 0, 0, nil, r.err
++		}
++		if n := copy(p, r.data); n != len(r.data) {
++			t.Fatalf("recvmsg call %d: copied %d of %d bytes", i, n, len(r.data))
++		}
++		oobn := copy(oob, r.oob)
++		if oobn != len(r.oob) {
++			t.Fatalf("recvmsg call %d: copied %d of %d control bytes", i, oobn, len(r.oob))
++		}
++		return len(r.data), oobn, 0, nil, nil
++	}
++}
++
++// TestRecvAcceptRecordSplitRead sends a record in two parts with the
++// connection fd attached to the first part. The fd must survive the
++// completion read and the address must be assembled from both parts.
++// The original loop drops the control message before parsing it.
++func TestRecvAcceptRecordSplitRead(t *testing.T) {
++	sp, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer syscall.Close(sp[0])
++	defer syscall.Close(sp[1])
++
++	conn, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer syscall.Close(conn[0])
++	defer syscall.Close(conn[1])
++
++	rec := make([]byte, listenAddrLen)
++	copy(rec, "100.64.0.1")
++
++	addr, fd, err := recvAcceptRecord(sp[1], fakeAcceptRecv(t,
++		acceptRecvResult{data: rec[:10], oob: syscall.UnixRights(conn[0])},
++		acceptRecvResult{data: rec[10:]},
++	))
++	if err != nil {
++		t.Fatalf("recvAcceptRecord: %v", err)
++	}
++	defer syscall.Close(fd)
++
++	if addr != "100.64.0.1" {
++		t.Errorf("addr = %q, want %q", addr, "100.64.0.1")
++	}
++	if fd != conn[0] {
++		t.Errorf("fd = %d, want %d", fd, conn[0])
++	}
++}
++
++// TestRecvAcceptRecordEINTR checks that an interrupted read before any
++// bytes were transferred does not move the record offset.
++func TestRecvAcceptRecordEINTR(t *testing.T) {
++	sp, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer syscall.Close(sp[0])
++	defer syscall.Close(sp[1])
++
++	conn, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer syscall.Close(conn[0])
++	defer syscall.Close(conn[1])
++
++	rec := make([]byte, listenAddrLen)
++	copy(rec, "100.64.0.2")
++
++	addr, fd, err := recvAcceptRecord(sp[1], fakeAcceptRecv(t,
++		acceptRecvResult{err: syscall.EINTR},
++		acceptRecvResult{data: rec, oob: syscall.UnixRights(conn[0])},
++	))
++	if err != nil {
++		t.Fatalf("recvAcceptRecord: %v", err)
++	}
++	defer syscall.Close(fd)
++
++	if addr != "100.64.0.2" {
++		t.Errorf("addr = %q, want %q", addr, "100.64.0.2")
++	}
++	if fd != conn[0] {
++		t.Errorf("fd = %d, want %d", fd, conn[0])
++	}
++}
++
++// TestRecvAcceptRecordClosesFdsOnError checks that an fd received
++// before a record is rejected is closed rather than leaked.
++func TestRecvAcceptRecordClosesFdsOnError(t *testing.T) {
++	sp, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer syscall.Close(sp[0])
++	defer syscall.Close(sp[1])
++
++	conn, err := socketpair()
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	rec := make([]byte, listenAddrLen)
++	copy(rec, "100.64.0.3")
++
++	_, _, err = recvAcceptRecord(sp[1], fakeAcceptRecv(t,
++		acceptRecvResult{data: rec[:10], oob: syscall.UnixRights(conn[0])},
++		acceptRecvResult{}, // EOF mid-record
++	))
++	if err == nil {
++		t.Fatal("recvAcceptRecord succeeded on a truncated record")
++	}
++
++	if _, err := unix.FcntlInt(uintptr(conn[0]), syscall.F_GETFD, 0); err != syscall.EBADF {
++		t.Errorf("fd %d was not closed: fcntl error %v", conn[0], err)
++	}
++}
+diff --git a/tailscale_test.go b/tailscale_test.go
+index 71d17a4..3143afc 100644
+--- a/tailscale_test.go
++++ b/tailscale_test.go
+@@ -1,6 +1,8 @@
+ package main
+ 
+ import (
++	"net"
++	"sync"
+ 	"syscall"
+ 	"testing"
+ 	"time"
+@@ -169,3 +171,50 @@ func TestExtractIP(t *testing.T) {
+ 		t.Errorf("ipv6 port stripping failed %s != %s", got6, want6)
+ 	}
+ }
++
++type closeTrackingConn struct {
++	net.Conn
++	once   sync.Once
++	closed chan struct{}
++}
++
++func (c *closeTrackingConn) Close() error {
++	c.once.Do(func() { close(c.closed) })
++	return c.Conn.Close()
++}
++
++// TestConnCleanupAfterFDReuse checks that every connection is cleaned up
++// when the number of its C-side fd is reused while it is still alive.
++// TsnetListen closes that fd right after passing it to C, so the next
++// connection's socketpair usually gets the same number.
++func TestConnCleanupAfterFDReuse(t *testing.T) {
++	const n = 8
++	var tracked []*closeTrackingConn
++	var peers []net.Conn
++	var fds []int
++	for range n {
++		c, peer := net.Pipe()
++		tc := &closeTrackingConn{Conn: c, closed: make(chan struct{})}
++		tracked = append(tracked, tc)
++		peers = append(peers, peer)
++		fd, err := newConn(&server{}, tc)
++		if err != nil {
++			t.Fatal(err)
++		}
++		fds = append(fds, int(fd))
++		syscall.Close(int(fd))
++	}
++	t.Logf("C-side fds: %v", fds)
++
++	for _, peer := range peers {
++		peer.Close()
++	}
++	timeout := time.After(5 * time.Second)
++	for i, tc := range tracked {
++		select {
++		case <-tc.closed:
++		case <-timeout:
++			t.Fatalf("connection %d (C-side fd %d) was never closed", i, fds[i])
++		}
++	}
++}

@@ -65,6 +65,7 @@ jobs:
       android: ${{ steps.classify.outputs.android }}
       release_tooling: ${{ steps.classify.outputs.release_tooling }}
       press_kit: ${{ steps.classify.outputs.press_kit }}
+      tailnet: ${{ steps.classify.outputs.tailnet }}
       ios_ui_tests: ${{ steps.classify.outputs.ios_ui_tests }}
       # "false" only when the classifier chose the jobs; "true" when it fell back to full CI
       # (the Duo then runs its complete suite even on dev: duo_shards.is_platform).
@@ -87,7 +88,7 @@ jobs:
           set -euo pipefail
           full_ci() {
             {
-              for job in mac ios_build ios_ui android release_tooling press_kit; do echo "$job=true"; done
+              for job in mac ios_build ios_ui android release_tooling press_kit tailnet; do echo "$job=true"; done
               echo "reason=$1"
               echo "full=true"
             } >> "$GITHUB_OUTPUT"
@@ -540,6 +541,147 @@ jobs:
             check iphonesimulator "$RUNNER_TEMP/ios-receiver/Build/Products/Debug-iphonesimulator/OpenSidecariOS.app"
           fi
 
+  # Integrated Tailscale (ADR-003) as the release will ship it. The other Apple jobs build the apps
+  # without MeowTailnet.framework (the supported fallback: the option then says it isn't in this
+  # build); this one builds all three apps with it, with MEOW_REQUIRE_TAILNET=YES so a missing
+  # framework fails the build instead of quietly leaving it out. The framework comes from
+  # scripts/tailscale/pins.sh: built here (with libtailscale's tests and the carried patches'
+  # regression tests), or restored from a cache keyed by every build input and saved only after
+  # those tests and the checks below passed. Built or restored, verify-framework.sh checks it
+  # against the pins before anything embeds it. Then each app is checked for where and how it
+  # carries the framework, the Mac apps' own loader (TailnetLibrary.swift) loads it from them on
+  # arm64 and x86_64, and each Mac app runs with the option off to show the framework stays
+  # unloaded. Runs for scripts/tailscale/, the loader, project.yml and .xcode-version (and full CI).
+  tailnet-apps:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tailnet != 'false') }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Xcode (.xcode-version)
+        run: scripts/ci/select-xcode.sh
+      - name: Restore MeowTailnet.xcframework
+        id: framework-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/tailscale/MeowTailnet.xcframework
+            build/tailscale/BUILD-INFO.txt
+          key: meowtailnet-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.xcode-version', 'scripts/tailscale/pins.sh', 'scripts/tailscale/build-libtailscale.sh', 'scripts/tailscale/test-libtailscale-patches.sh', 'scripts/tailscale/patches/**', 'scripts/tailscale/overlay/**', 'scripts/tailscale/framework/**') }}
+      - name: Build MeowTailnet.xcframework from the pins
+        if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
+        run: scripts/tailscale/build-libtailscale.sh build/tailscale macos ios ios-sim xcframework
+      - name: libtailscale tests with the carried patches
+        if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
+        run: scripts/tailscale/test-libtailscale-patches.sh build/tailscale
+      # The apps are compared with a copy the builds can't write (review R-009 High 2), as release does.
+      - name: Verify the framework against the pins and keep a reference copy
+        run: |
+          set -euo pipefail
+          scripts/tailscale/verify-framework.sh build/tailscale
+          reference="$RUNNER_TEMP/meowtailnet-reference"
+          rm -rf "$reference" && mkdir -p "$reference"
+          cp -R build/tailscale/MeowTailnet.xcframework build/tailscale/BUILD-INFO.txt "$reference/"
+          scripts/tailscale/verify-framework.sh "$reference"
+          echo "MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"
+      - name: The packaging checks catch damaged builds
+        run: scripts/tailscale/test-packaging-checks.sh build/tailscale
+      - name: Install XcodeGen (pinned, scripts/ci/xcodegen.env)
+        run: scripts/ci/install-xcodegen.sh
+      - name: Generate project
+        run: xcodegen generate
+      - name: Swift package cache key
+        id: spm-key
+        run: |
+          key=$({ awk '/^packages:/{p=1;print;next} /^[^ ]/{p=0} p' project.yml; cat .xcode-version; } | shasum -a 256 | cut -c1-32)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the Swift package download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
+      - name: Resolve Swift packages
+        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
+      # Release, as shipped: the Mac apps for arm64 and x86_64, unsigned (the embed phase signs the
+      # framework ad hoc, so the nested code still verifies).
+      - name: Build the apps with the framework
+        run: |
+          set -euo pipefail
+          build() {   # SCHEME DESTINATION DERIVED_DATA [SETTING...]
+            local scheme=$1 destination=$2 derived=$3; shift 3
+            xcodebuild build \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+              -project MeowDisplay.xcodeproj \
+              -scheme "$scheme" \
+              -configuration Release \
+              -destination "$destination" \
+              -derivedDataPath "$RUNNER_TEMP/$derived" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              MEOW_REQUIRE_TAILNET=YES \
+              "$@"
+          }
+          build OpenSidecarMac 'generic/platform=macOS' tailnet-mac ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO
+          build OpenSidecarMacReceiver 'generic/platform=macOS' tailnet-receiver ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO
+          build OpenSidecariOS 'generic/platform=iOS' tailnet-ios
+      - name: Check each app's framework
+        id: apps
+        run: |
+          set -euo pipefail
+          app() {   # DERIVED_DATA PRODUCTS_DIR: the one app it built
+            local found
+            found=$(find "$RUNNER_TEMP/$1/Build/Products/$2" -maxdepth 1 -name '*.app')
+            [[ $(grep -c . <<<"$found") -eq 1 ]] || { echo "::error::expected one app in $1, found: $found"; exit 1; }
+            echo "$found"
+          }
+          sender=$(app tailnet-mac Release)
+          receiver=$(app tailnet-receiver Release)
+          ios=$(app tailnet-ios Release-iphoneos)
+          for a in "$sender" "$receiver"; do
+            [[ "$(lipo -archs "$a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$a/Contents/Info.plist")")" == "x86_64 arm64" ]] ||
+              { echo "::error::$a is not built for arm64 and x86_64"; exit 1; }
+          done
+          for a in "$sender" "$receiver" "$ios"; do
+            scripts/tailscale/verify-app-bundle.sh present "$a" "$MEOW_TAILNET_REFERENCE"
+          done
+          {
+            echo "sender=$sender"
+            echo "receiver=$receiver"
+          } >> "$GITHUB_OUTPUT"
+      - name: The apps' loader against the built apps
+        env:
+          SENDER: ${{ steps.apps.outputs.sender }}
+          RECEIVER: ${{ steps.apps.outputs.receiver }}
+        run: |
+          set -euo pipefail
+          # The fallback through the same loader: a copy of the receiver without the framework.
+          without="$RUNNER_TEMP/without/$(basename "$RECEIVER")"
+          mkdir -p "$(dirname "$without")"
+          ditto "$RECEIVER" "$without"
+          rm -rf "$without/Contents/Frameworks/MeowTailnet.framework"
+          scripts/tailscale/verify-app-bundle.sh absent "$without"
+          scripts/tailscale/load-check.sh build/tailscale --present "$SENDER" "$RECEIVER" --absent "$without"
+      - name: The Mac apps leave the framework unloaded with the option off
+        env:
+          SENDER: ${{ steps.apps.outputs.sender }}
+          RECEIVER: ${{ steps.apps.outputs.receiver }}
+        run: |
+          set -euo pipefail
+          scripts/tailscale/launch-check.sh "$RECEIVER"
+          scripts/tailscale/launch-check.sh "$SENDER"
+      - name: Save MeowTailnet.xcframework
+        if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/tailscale/MeowTailnet.xcframework
+            build/tailscale/BUILD-INFO.txt
+          key: ${{ steps.framework-cache.outputs.cache-primary-key }}
+
   # iPhone Duo: the receiver's UI tests on the Duo simulator, so adaptive layouts (the
   # window-sized Extend panel, size-class controls, safe areas) run on the form factor they
   # were made for. Not a required check on dev; promotion-gate requires its complete suite.
@@ -780,7 +922,7 @@ jobs:
   # every later push to dev runs it again until it passes. Runs that were cancelled for a
   # newer push say nothing either way.
   integration-report:
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-tests, ios-duo]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -826,7 +968,7 @@ jobs:
   # name on that commit: a "not a promotion" pass there must never answer for main.
   promotion-gate:
     name: ${{ ((github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/'))) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && 'promotion-gate' || 'promotion-gate (not a promotion)' }}
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, duo-tests, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-tests, ios-duo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

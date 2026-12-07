@@ -44,6 +44,7 @@ JOB_KEYS = {
     "android": ("android",),
     "release-tooling": ("release_tooling",),
     "press-kit": ("press_kit",),
+    "tailnet-apps": ("tailnet",),
 }
 # mac is the macOS tests job and a step of the builds job; ios_build is two steps of the
 # builds job. Every listed step must have passed, in a builds job that passed.
@@ -54,7 +55,7 @@ IOS_BUILD_STEPS = ("Build iOS receiver app", "Check reserved-region SDK gate")
 # ios-duo's verify step: "<DUO_VERIFY_STEP> (complete suite)" or "(platform suite)".
 DUO_JOB = "ios-duo"
 DUO_VERIFY_STEP = "Every shard tested this run's products"
-KEYS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit")
+KEYS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit", "tailnet")
 PER_KEY = 5
 RUNS = 30
 

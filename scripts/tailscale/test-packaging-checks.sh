@@ -1,0 +1,213 @@
+#!/bin/bash
+# Proves the packaging checks catch what they are for: each case damages a copy of a verified build
+# (or of an app that embeds it) and expects verify-framework.sh, verify-app-bundle.sh or
+# embed-framework.sh to fail. Also checks that an intact copy passes, so a check that fails on
+# everything can't look like one that works.
+#
+#   scripts/tailscale/test-packaging-checks.sh OUT_DIR    (a build verify-framework.sh accepts)
+set -euo pipefail
+[[ $# -eq 1 ]] || { sed -n '7p' "$0" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(cd "$1" && pwd)
+# The cases set these themselves; a caller's (CI exports MEOW_TAILNET_REFERENCE) would change them.
+unset MEOW_TAILNET_REFERENCE MEOW_TAILNET_CHECKED_BY_DIGEST
+work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/packaging-checks.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+passed=0
+caught() {   # NAME COMMAND...: the command must fail
+  local name=$1; shift
+  local reason
+  if reason=$("$@" 2>&1 >/dev/null); then echo "error: not caught: $name" >&2; exit 1; fi
+  passed=$((passed + 1)); echo "caught: $name: $(grep -m1 'error' <<<"$reason" | cut -c1-140)"
+}
+caught_with() {   # NAME PATTERN COMMAND...: the command must fail with a message matching PATTERN
+  local name=$1 pattern=$2; shift 2
+  local reason
+  if reason=$("$@" 2>&1 >/dev/null); then echo "error: not caught: $name" >&2; exit 1; fi
+  grep -qE "$pattern" <<<"$reason" || { echo "error: $name failed for another reason: $reason" >&2; exit 1; }
+  passed=$((passed + 1)); echo "caught: $name: $(grep -m1 -E "$pattern" <<<"$reason" | cut -c1-140)"
+}
+fresh() {   # a copy of the build in $work/b
+  rm -rf "$work/b"; mkdir -p "$work/b"
+  cp -R "$out/MeowTailnet.xcframework" "$work/b/"; cp "$out/BUILD-INFO.txt" "$work/b/"
+}
+xcf="$work/b/MeowTailnet.xcframework"
+mac_fw="$xcf/macos-arm64_x86_64/MeowTailnet.framework/Versions/A"
+# Records the copy's current binaries in its BUILD-INFO.txt, as a build that made them would: a
+# case that changes a binary then reaches the check it is for, not the digest check.
+redigest() {
+  local id binary
+  for id in macos-arm64_x86_64 ios-arm64 ios-arm64-simulator; do
+    binary="$xcf/$id/MeowTailnet.framework/MeowTailnet"
+    [[ "$id" != macos-* ]] || binary="$xcf/$id/MeowTailnet.framework/Versions/A/MeowTailnet"
+    sed -i '' "s|^slice $id .*|slice $id $(shasum -a 256 "$binary" | cut -d' ' -f1)|" "$work/b/BUILD-INFO.txt"
+  done
+}
+
+fresh
+"$here/verify-framework.sh" "$work/b" >/dev/null || { echo "error: the intact copy does not verify" >&2; exit 1; }
+sed -i '' 's/^patch 0002-listener-cleanup.patch .*/patch 0002-listener-cleanup.patch 0000/' "$work/b/BUILD-INFO.txt"
+caught "a build without the pinned listener patch" "$here/verify-framework.sh" "$work/b"
+# Same length, so the Mach-O stays well formed and only the patched function's name is gone.
+fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$mac_fw/MeowTailnet"; redigest
+caught_with "a build that records the fd patch without its code" "lacks main.recvAcceptRecord" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/tailscale\.com\/logtail\/filch\.\(\*Filch\)\.Close/tailscale.com\/logtail.(*Logger).sendLocked/' \
+  "$xcf/ios-arm64/MeowTailnet.framework/MeowTailnet"; redigest
+caught "a build with logtail's uploader" "$here/verify-framework.sh" "$work/b"
+fresh; sed -i '' 's/ts_omit_logtail,//' "$work/b/BUILD-INFO.txt"
+caught "a build with log upload" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\n' >> "$xcf/ios-arm64/MeowTailnet.framework/PrivacyInfo.xcprivacy"
+caught "a changed privacy manifest" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\n==== example.com/unlisted v1.0.0\n\nlicense\n' >> "$mac_fw/Resources/NOTICES.txt"
+caught "notices for a module outside the build" "$here/verify-framework.sh" "$work/b"
+fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/thin" "$mac_fw/MeowTailnet"; redigest
+caught "a macOS slice without x86_64" "$here/verify-framework.sh" "$work/b"
+# BUILD-INFO.txt from one run beside a slice from another (a platform-only rebuild, a stale cache).
+fresh; perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/g' "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"
+caught_with "a slice changed after BUILD-INFO.txt was written" "not the one BUILD-INFO.txt records" "$here/verify-framework.sh" "$work/b"
+fresh; sed -i '' '/^slice ios-arm64 /d' "$work/b/BUILD-INFO.txt"
+caught_with "a BUILD-INFO.txt without a slice's digest" "ios-arm64: the binary is not the one" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\377 Go buildinf:\010\002' >> "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"; redigest
+caught_with "a slice with a second Go build info header" "2 Go build info headers" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/\n==== filippo\.io\/edwards25519 .*?(?=\n==== )//s' "$mac_fw/Resources/NOTICES.txt"
+caught_with "notices without a module the binary links" "links filippo.io/edwards25519 v1.2.0, which NOTICES.txt doesn't cover" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"
+caught_with "notices with an empty license" "NOTICES.txt has an empty section" "$here/verify-framework.sh" "$work/b"
+
+# An app with the build embedded, as Xcode's build phase does it.
+fresh
+mkdir -p "$work/src/build" "$work/products/Fake.app/Contents/MacOS" "$work/empty"
+ln -s "$work/b" "$work/src/build/tailscale"
+printf 'int main(void){return 0;}\n' > "$work/main.c"
+xcrun clang -mmacosx-version-min=12.0 "$work/main.c" -o "$work/products/Fake.app/Contents/MacOS/Fake"
+plutil -create xml1 "$work/products/Fake.app/Contents/Info.plist"
+plutil -insert CFBundleExecutable -string Fake "$work/products/Fake.app/Contents/Info.plist"
+plutil -insert LSMinimumSystemVersion -string 12.0 "$work/products/Fake.app/Contents/Info.plist"
+cp -R "$work/products/Fake.app" "$work/products/Plain.app"
+embed() {   # APP SRCROOT [VAR=VALUE...]
+  local app=$1 src=$2; shift 2
+  env SRCROOT="$src" TARGET_BUILD_DIR="$work/products" FRAMEWORKS_FOLDER_PATH="$app/Contents/Frameworks" \
+    PLATFORM_NAME=macosx CODE_SIGNING_ALLOWED=NO "$@" "$here/embed-framework.sh"
+}
+embed Fake.app "$work/src" >/dev/null 2>&1
+embed Plain.app "$work/empty" >/dev/null 2>&1
+app="$work/products/Fake.app"
+"$here/verify-app-bundle.sh" present "$app" "$work/b" >/dev/null || { echo "error: the intact app does not verify" >&2; exit 1; }
+"$here/verify-app-bundle.sh" absent "$work/products/Plain.app" >/dev/null || { echo "error: the plain app does not verify" >&2; exit 1; }
+caught "a required framework that is missing" embed Plain.app "$work/empty" MEOW_REQUIRE_TAILNET=YES
+caught "the framework in an app built without it" "$here/verify-app-bundle.sh" absent "$app"
+caught "an app without the framework" "$here/verify-app-bundle.sh" present "$work/products/Plain.app" "$work/b"
+caught "an unsigned app in a signed release check" env MEOW_TAILNET_REQUIRE_SIGNED=YES \
+  "$here/verify-app-bundle.sh" present "$app" "$work/b"
+caught "an app built for another platform" env MEOW_TAILNET_PLATFORM=iphoneos \
+  "$here/verify-app-bundle.sh" present "$app" "$work/b"
+cp -R "$app" "$work/headers.app"; mkdir -p "$work/headers.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/Headers"
+caught "headers left in the embedded framework" "$here/verify-app-bundle.sh" present "$work/headers.app" "$work/b"
+cp -R "$app" "$work/swapped.app"
+cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/swapped.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/MeowTailnet"
+caught "a binary other than the verified slice" "$here/verify-app-bundle.sh" present "$work/swapped.app" "$work/b"
+cp -R "$app" "$work/linked.app"
+xcrun clang -mmacosx-version-min=13.0 "$work/main.c" -F "$xcf/macos-arm64_x86_64" -framework MeowTailnet \
+  -o "$work/linked.app/Contents/MacOS/Fake"
+caught "an app that links MeowTailnet" "$here/verify-app-bundle.sh" present "$work/linked.app" "$work/b"
+
+# The app as it ships: re-signed (as signing does: the framework, then the app, with the hardened
+# runtime), packed into a DMG and checked mounted read-only, the way verify-mac-artifact.sh checks
+# a release DMG (verify-shipped-app.sh). Ad-hoc signatures stand in for Developer ID here.
+sign_app() {   # APP: sign the framework, then the app, as a signed export has them
+  local fw="$1/Contents/Frameworks/MeowTailnet.framework"
+  # A damaged bundle may refuse a signature; the check must then catch it unsigned.
+  if [[ -d "$fw" ]]; then codesign -f -s - --options runtime --timestamp=none "$fw" >/dev/null 2>&1 || true; fi
+  codesign -f -s - --options runtime --timestamp=none "$1" >/dev/null 2>&1 || true
+}
+mounts=()
+detach_all() { local m; for m in ${mounts[@]+"${mounts[@]}"}; do hdiutil detach "$m" -quiet -force || true; done; }
+trap 'detach_all; rm -rf "$work"' EXIT
+can_mount=
+dmg_app() {   # NAME SOURCE_APP: pack SOURCE_APP into NAME.dmg and mount it; sets $mounted (the app)
+  local name=$1 src=$2
+  rm -rf "$work/dmgsrc-$name"; mkdir -p "$work/dmgsrc-$name"
+  ditto "$src" "$work/dmgsrc-$name/Fake.app"
+  if [[ -z $can_mount ]]; then
+    hdiutil create -quiet -fs HFS+ -format UDZO -volname probe -srcfolder "$work/dmgsrc-$name" "$work/probe.dmg"
+    mkdir -p "$work/mnt-probe"
+    if hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-probe" "$work/probe.dmg" 2>"$work/attach.err"; then
+      can_mount=yes; hdiutil detach "$work/mnt-probe" -quiet -force
+    else
+      # CI must check real DMGs; a sandboxed local shell may not attach disk images.
+      [[ -z ${CI:-} ]] || { cat "$work/attach.err" >&2; echo "error: cannot attach a disk image in CI" >&2; exit 1; }
+      can_mount=no; echo "note: this shell cannot attach disk images ($(tr -d '\n' < "$work/attach.err" | cut -c1-80)): checking unmounted copies"
+    fi
+  fi
+  if [[ $can_mount == no ]]; then mounted="$work/dmgsrc-$name/Fake.app"; return; fi
+  hdiutil create -quiet -fs HFS+ -format UDZO -volname "$name" -srcfolder "$work/dmgsrc-$name" "$work/$name.dmg"
+  mkdir -p "$work/mnt-$name"
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-$name" "$work/$name.dmg"
+  mounts+=("$work/mnt-$name")
+  mounted="$work/mnt-$name/Fake.app"
+}
+shipped() { MEOW_TAILNET_REFERENCE="$work/b" "$here/verify-shipped-app.sh" "$@"; }
+ref() {   # a reference kept apart from the build that was embedded
+  rm -rf "$work/ref"; mkdir -p "$work/ref"
+  cp -R "$out/MeowTailnet.xcframework" "$work/ref/"; cp "$out/BUILD-INFO.txt" "$work/ref/"
+}
+ref; fresh
+cp -R "$app" "$work/signed.app"; sign_app "$work/signed.app"
+dmg_app good "$work/signed.app"; good=$mounted
+MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good" >/dev/null ||
+  { MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good"; echo "error: the intact signed DMG does not verify" >&2; exit 1; }
+cp -R "$work/products/Plain.app" "$work/plain-signed.app"; sign_app "$work/plain-signed.app"
+dmg_app plain "$work/plain-signed.app"; plain=$mounted
+"$here/verify-shipped-app.sh" "$plain" >/dev/null || { echo "error: a DMG without MeowTailnet and no reference fails" >&2; exit 1; }
+caught "a DMG app with MeowTailnet and no reference" "$here/verify-shipped-app.sh" "$good"
+caught "a DMG app without the framework" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$plain"
+cp -R "$work/ref" "$work/ref-damaged"
+printf 'x' >> "$work/ref-damaged/MeowTailnet.xcframework/macos-arm64_x86_64/MeowTailnet.framework/Versions/A/Resources/PrivacyInfo.xcprivacy"
+caught "a DMG checked against a damaged reference" env MEOW_TAILNET_REFERENCE="$work/ref-damaged" "$here/verify-shipped-app.sh" "$good"
+fw_bin=Contents/Frameworks/MeowTailnet.framework/Versions/A/MeowTailnet
+cp -R "$work/signed.app" "$work/replaced.app"
+cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/replaced.app/$fw_bin"; sign_app "$work/replaced.app"
+dmg_app replaced "$work/replaced.app"
+caught "a DMG whose framework binary was replaced, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/patched.app"
+perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/' "$work/patched.app/$fw_bin"; sign_app "$work/patched.app"
+dmg_app patched "$work/patched.app"
+caught "a DMG whose framework code was changed, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/truncated.app"
+head -c 1048576 "$work/signed.app/$fw_bin" > "$work/truncated.app/$fw_bin"
+dmg_app truncated "$work/truncated.app"
+caught "a DMG with a damaged framework binary" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/tampered.app"
+printf '\n' >> "$work/tampered.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/Resources/NOTICES.txt"
+dmg_app tampered "$work/tampered.app"
+caught "a DMG whose notices changed after signing" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/misplaced.app"
+mkdir -p "$work/misplaced.app/Contents/Resources"
+mv "$work/misplaced.app/Contents/Frameworks/MeowTailnet.framework" "$work/misplaced.app/Contents/Resources/"
+sign_app "$work/misplaced.app"
+dmg_app misplaced "$work/misplaced.app"
+caught "a DMG with the framework outside Contents/Frameworks" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/flat.app"
+fwd="$work/flat.app/Contents/Frameworks/MeowTailnet.framework"
+rm "$fwd/MeowTailnet" && cp "$fwd/Versions/A/MeowTailnet" "$fwd/MeowTailnet"; sign_app "$work/flat.app"
+dmg_app flat "$work/flat.app"
+caught "a DMG whose framework lost its versioned layout" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+cp -R "$work/signed.app" "$work/noruntime.app"
+codesign -f -s - --timestamp=none "$work/noruntime.app/Contents/Frameworks/MeowTailnet.framework" >/dev/null 2>&1
+codesign -f -s - --options runtime --timestamp=none "$work/noruntime.app" >/dev/null 2>&1
+dmg_app noruntime "$work/noruntime.app"
+caught "a DMG whose framework lacks the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+# The runtime on the host's architecture only: the x86_64 slice from the copy signed without it.
+cp -R "$work/signed.app" "$work/mixed.app"
+lipo -thin arm64 "$work/signed.app/$fw_bin" -output "$work/mixed-arm64"
+lipo -thin x86_64 "$work/noruntime.app/$fw_bin" -output "$work/mixed-x86_64"
+lipo -create "$work/mixed-arm64" "$work/mixed-x86_64" -output "$work/mixed.app/$fw_bin"
+codesign -f -s - --options runtime --timestamp=none "$work/mixed.app" >/dev/null 2>&1
+dmg_app mixed "$work/mixed.app"
+caught_with "a DMG whose framework lacks the hardened runtime on x86_64 only" "x86_64 code is signed without the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+dmg_app unsigned "$app"
+caught "an unsigned app in a DMG" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+ok_digest=$(MEOW_TAILNET_CHECKED_BY_DIGEST=1 "$here/verify-shipped-app.sh" "$good") ||
+  { echo "error: the digest-proven path refuses an intact DMG" >&2; exit 1; }
+echo "ok shipped: $ok_digest"
+echo "ok packaging checks: $passed damaged builds caught, intact ones pass (DMGs mounted: $can_mount)"

@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ReceiverController.shared.onNeedsAttention = { [weak self] in
             self?.showSettings()
         }
+        // Built-In Tailscale (ADR-003): starts only if the person left it on.
+        IntegratedTailnet.launch(services: TailnetService.receiver, deviceName: Host.current().localizedName ?? "Mac")
         ReceiverController.shared.start()
         showSettings()
     }
