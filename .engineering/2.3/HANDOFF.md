@@ -1,10 +1,12 @@
 # Handoff (read this first when resuming)
 
-**Session 7 stopped early (usage limit): read SESSION-7-CHECKPOINT.md first.** dev = 039ece89 (#381, with #379, merged).
-#383 is held on a DEBUG-gating finding. #384, #375 and #382 have CI in flight. Nothing else changed.
+## Current session 7 checkpoint
 
-Last updated: 2026-12-07, session 6 end. **Read SESSION-6-REPORT.md next**, then SESSION-6-LOG.md,
-SESSION-5-REPORT.md and MERGE-MANIFEST.md.
+Read [SESSION-7-CHECKPOINT.md](SESSION-7-CHECKPOINT.md) from its latest entry. #383 merged at `cfcb8752802cc22ca8cfbfc4d0d10308b2243147`. #384 is targeting dev at approved, tree-identical head `f16787bd9e3eedeeaffc1fd2a033a9dbac9ef34b`; [its current-base CI](https://github.com/raiseCatError/meowdisplay/actions/runs/47865920391) is pending. After that gate, incorporate dev into #375, then #375 into #382. Both remain owner-gated.
+
+Adaptive implementation and regression results are in [SESSION-7-ADAPTIVE.md](SESSION-7-ADAPTIVE.md), with the physical test matrix in [SESSION-7-QA.md](SESSION-7-QA.md). See [SESSION-7-ENVIRONMENTS.md](SESSION-7-ENVIRONMENTS.md) for the signing/upload split and [SESSION-7-HOTFIX.md](SESSION-7-HOTFIX.md) for the #370 Mac-only hotfix plan.
+
+The earlier session snapshots below are retained for provenance.
 
 ## Session 6 heads
 

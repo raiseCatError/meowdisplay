@@ -36,3 +36,10 @@
   redoes at most one stride of lines. Not a user-facing problem at normal sheet sizes; noted for
   the Performance Lab follow-up.
 - Tailscale: upstream state and blockers, and the transport fit from reading the code (TAILSCALE.md).
+
+
+## 2026-12-07, session 7 takeover
+
+- Verified release isolation at the approved Finder source and merged #383 after current-base CI. #384 contains only the approved clipboard test, fixture and Kotlin replay. Current checks and merge evidence are tracked in SESSION-7-CHECKPOINT.md.
+- Corrected send-gate attribution and thermal state at reconnect in `aefe711610c74f58551de7a4134d54f5739cbda7`. See SESSION-7-ADAPTIVE.md for the independent findings, deterministic scenarios and hardware limits.
+- Prepared the isolated hotfix plan, owner environment migration and consolidated device QA. T7's free-space guard currently blocks further local builds. Hosted development CI remains available.

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-07 session 6",
+  "updated": "2026-12-07 session 7 takeover",
   "tasks": [
     {
       "id": "CI-01",
@@ -250,6 +250,14 @@
         383,
         384
       ]
+    },
+    {
+      "id": "PERF-04",
+      "priority": "P0",
+      "title": "Verify adaptive behavior under mixed sender, network and thermal pressure",
+      "status": "verified_host_pending_combined_qa",
+      "branch": "codex/23-adaptive-feedback",
+      "evidence": "SESSION-7-ADAPTIVE.md; aefe711610c74f58551de7a4134d54f5739cbda7; 147 focused macOS host tests; 44 Performance Lab selftests and golden comparison."
     }
   ]
 }
