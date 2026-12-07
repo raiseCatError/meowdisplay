@@ -98,6 +98,10 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
     static let sharedFolderName = "Shared With Android"
     static let noteText = "Hello from the Mac\n"
     static let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+    /// The recording's clipboard copies: one inline, one over `ClipboardWire.inlineBytes` (a blob,
+    /// in two `data` parts).
+    static let smallCopy = "Copied on the Mac"
+    static let largeCopy = String(repeating: "MeowDisplay clipboard range ", count: 1_000)
 
     private func makeSharedFolder() throws -> (root: URL, home: URL) {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(clipboardSuite, isDirectory: true)
@@ -244,6 +248,7 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
 
         // The clipboard, as 2.0 joins it (`ClipboardModel`): the app's wiring, to a hub of its own.
         let suite = clipboardSuite
+        nonisolated(unsafe) var clipboardHub: ClipboardHub?
         await MainActor.run {
             let hub = ClipboardHub(defaults: UserDefaults(suiteName: suite) ?? .standard,
                                    pasteboard: NSPasteboard(name: NSPasteboard.Name(suite)), origin: "mac",
@@ -253,13 +258,82 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
                     sessionID: "android-2.0", peerID: Self.androidID, name: "Android 2.0 Receiver", generation: generation,
                     send: { [weak target] m in target?.sendClipboard(m, generation: generation) }), message)
             }
+            clipboardHub = hub
         }
-        try await sender.receiveControlForTesting(try JSONSerialization.data(withJSONObject: [
-            "type": ClipboardWire.type, "op": "join", "on": true, "dir": "both", "types": "all",
-            "files": true, "max": ClipboardWire.defaultMaxBytes]))
-        await sent.waitFor(ClipboardWire.type)
-        try await sender.settleForTesting()
+        let hub = try XCTUnwrap(clipboardHub)
+        func clip(_ message: [String: Any], until done: @escaping ([String: Any]) -> Bool) async throws {
+            try await sender.receiveControlForTesting(try JSONSerialization.data(
+                withJSONObject: message.merging(["type": ClipboardWire.type]) { $1 }))
+            await sent.waitFor(ClipboardWire.type, where: done)
+            try await sender.settleForTesting()
+        }
+        try await clip(["op": "join", "on": true, "dir": "both", "types": "all", "files": true,
+                        "max": ClipboardWire.defaultMaxBytes]) { _ in true }
         step("clipboard join")
+
+        // The owner turns clipboard sharing on, with this device always allowed (its stored
+        // policy, as Always Allow stores it): no prompt, the real grant path.
+        await MainActor.run {
+            hub.anySessionHasEffectiveInput = { false }
+            _ = ClipboardDevicePolicyStore.setPolicy(ClipboardDevicePolicy(access: .always, direction: .both),
+                                                     peerID: Self.androidID, anySessionHasEffectiveInput: false,
+                                                     defaults: UserDefaults(suiteName: suite) ?? .standard)
+            hub.enabled = true
+        }
+        await sent.waitFor(ClipboardWire.type) { $0["state"] as? String == "ready" }
+        try await sender.settleForTesting()
+        step("clipboard ready")
+
+        // A copy on the Mac (on the hub's own pasteboard): small, so its text travels in the event.
+        func copyOnMac(_ text: String) async {
+            await MainActor.run {
+                let pasteboard = NSPasteboard(name: NSPasteboard.Name(suite))
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                hub.pollNow()
+            }
+            await sent.waitFor(ClipboardWire.type) { $0["op"] as? String == "event" }
+        }
+        await copyOnMac(Self.smallCopy)
+        try await sender.settleForTesting()
+        step("clipboard Mac copy")
+
+        // A large copy: the event names a blob, which 2.0 reads in a range (`ClipBlobWire.read`):
+        // `data` parts, then `readEnd` with the range's digest.
+        await copyOnMac(Self.largeCopy)
+        try await sender.settleForTesting()
+        let large = step("clipboard large Mac copy")
+        let event = try XCTUnwrap(large.first { $0["op"] as? String == "event" })
+        try await clip(["op": "read", "req": 1, "o": try XCTUnwrap(event["o"] as? String), "s": try XCTUnwrap(event["s"] as? Int),
+                        "b": 0, "off": 0, "n": Self.largeCopy.utf8.count]) { $0["op"] as? String == "readEnd" }
+        step("clipboard read by Android")
+
+        // A large copy on Android 2.0: the Mac asks for its blob, 2.0 answers, the copy lands.
+        let androidCopy = Data(String(Self.largeCopy.reversed()).utf8)
+        var sync = ClipboardSync(origin: Self.androidID, seq: 0, lamport: 0)
+        sync.merge(seen: ["mac": 2])
+        let items = [ClipItem(reps: [ClipRep(kind: .text, size: androidCopy.count, hash: ClipHash.of(androidCopy), blob: 0)])]
+        let header = try XCTUnwrap(sync.localCopy(contentHash: ClipEvent.contentHash(items: items, files: [])))
+        var androidEvent = ClipEvent(header: header, at: 0, items: items, files: []).wire
+        androidEvent["at"] = 1_700_000_000_000
+        try await clip(androidEvent) { $0["op"] as? String == "read" }
+        let reads = step("clipboard Android copy").filter { $0["op"] as? String == "read" }
+        for read in reads {
+            let offset = try XCTUnwrap(read["off"] as? Int), count = try XCTUnwrap(read["n"] as? Int)
+            for answer in ClipBlobWire.answer(req: try XCTUnwrap(read["req"] as? Int), offset: offset,
+                                              bytes: androidCopy.subdata(in: offset..<min(androidCopy.count, offset + count))) {
+                try await sender.receiveControlForTesting(try JSONSerialization.data(withJSONObject: answer))
+            }
+        }
+        var landed: String?
+        for _ in 0..<200 {
+            landed = await MainActor.run { NSPasteboard(name: NSPasteboard.Name(suite)).string(forType: .string) }
+            if landed == String(decoding: androidCopy, as: UTF8.self) { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(landed, String(decoding: androidCopy, as: UTF8.self), "Android 2.0's copy lands on the Mac's clipboard")
+        try await sender.settleForTesting()
+        step("clipboard Android copy landed")
 
         // The app's handler for a receiver's Video Off/On ends in `setVideoEnabled` on its sender.
         let handled = VideoRequests()
@@ -357,6 +431,22 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         XCTAssertEqual(String(decoding: data.reduce(Data(), +), as: UTF8.self), Self.noteText, "the file arrives whole")
         XCTAssertEqual(read.last?["op"] as? String, "read")
         XCTAssertEqual(answered("clipboard join", ClipboardWire.type).compactMap { $0["state"] as? String }, ["off"])
+        XCTAssertEqual(answered("clipboard ready", ClipboardWire.type).compactMap { $0["state"] as? String }, ["ready"])
+        let smallEvent = try XCTUnwrap(answered("clipboard Mac copy", ClipboardWire.type).first { $0["op"] as? String == "event" })
+        let smallRep = try XCTUnwrap(((smallEvent["items"] as? [[String: Any]])?.first?["reps"] as? [[String: Any]])?.first)
+        XCTAssertEqual((smallRep["d"] as? String).flatMap { Data(base64Encoded: $0) }, Data(Self.smallCopy.utf8),
+                       "a small copy travels in the event")
+        let largeEvent = try XCTUnwrap(answered("clipboard large Mac copy", ClipboardWire.type).first { $0["op"] as? String == "event" })
+        let largeRep = try XCTUnwrap(((largeEvent["items"] as? [[String: Any]])?.first?["reps"] as? [[String: Any]])?.first)
+        XCTAssertNil(largeRep["d"], "a large copy is read by range")
+        XCTAssertEqual(largeRep["b"] as? Int, 0)
+        let range = answered("clipboard read by Android", ClipboardWire.type)
+        let parts = range.filter { $0["op"] as? String == "data" }.compactMap { ($0["d"] as? String).flatMap { Data(base64Encoded: $0) } }
+        XCTAssertEqual(parts.reduce(Data(), +), Data(Self.largeCopy.utf8), "the large copy arrives whole")
+        XCTAssertEqual(range.last?["op"] as? String, "readEnd")
+        XCTAssertEqual(range.last?["sha"] as? String, ClipHash.of(Data(Self.largeCopy.utf8)))
+        let macRead = try XCTUnwrap(answered("clipboard Android copy", ClipboardWire.type).first { $0["op"] as? String == "read" })
+        XCTAssertEqual(macRead["o"] as? String, Self.androidID, "the Mac reads Android's copy from Android")
         let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
         XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
         XCTAssertFalse(messages.contains { $0["type"] as? String == "updateRequired" })
@@ -381,6 +471,10 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
          "maxFPSState": ["availableTiers": [1, 5, 10, 24, 30, 60], "reason": "stand-in"]]
     }
 
+    /// Values that depend on the moment, replaced only where the message has them: a clipboard
+    /// event's copy time.
+    private static var momentValues: [String: [String: Any]] { ["clip": ["at": 1_700_000_000_000]] }
+
     /// Whole values (lists of this Mac's displays, encoder ceilings) whose contents vary by
     /// machine: kept as their type's empty or zero value.
     private static let machineKeys: Set<String> = [
@@ -391,6 +485,7 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         var out = message
         let type = message["type"] as? String ?? ""
         for (key, value) in standInValues[type] ?? [:] { out[key] = value }
+        for (key, value) in momentValues[type] ?? [:] where out[key] != nil { out[key] = value }
         for key in machineKeys where out[key] != nil {
             switch out[key] {
             case is [Any]: out[key] = [Any]()
