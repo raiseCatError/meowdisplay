@@ -1,5 +1,8 @@
 # Handoff (read this first when resuming)
 
+**Session 7 stopped early (usage limit): read SESSION-7-CHECKPOINT.md first.** dev = 039ece89 (#381, with #379, merged).
+#383 is held on a DEBUG-gating finding. #384, #375 and #382 have CI in flight. Nothing else changed.
+
 Last updated: 2026-12-07, session 6 end. **Read SESSION-6-REPORT.md next**, then SESSION-6-LOG.md,
 SESSION-5-REPORT.md and MERGE-MANIFEST.md.
 
