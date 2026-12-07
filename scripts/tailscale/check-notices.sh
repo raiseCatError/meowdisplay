@@ -31,11 +31,16 @@ export PATH="$work/go$GO_VERSION/go/bin:$PATH" GOTOOLCHAIN=local GOENV=off GOPRO
   GOMODCACHE="$work/gopath/pkg/mod" GOCACHE="$work/gocache" GOFLAGS="-mod=readonly -trimpath -tags=$tags"
 [[ "$(go env GOVERSION)" == "go$GO_VERSION" ]] || fail "the toolchain is not go$GO_VERSION"
 (cd "$src" && go mod verify >/dev/null) || fail "the module cache does not match libtailscale's go.sum"
+# The build's overlay adds files to libtailscale's package main, so the packages listed are the ones
+# the build linked. Written here from the source, not taken from the build's work directory.
+overlay=$(mktemp "$work/check-notices-overlay.XXXXXX")
+trap 'rm -f "$overlay"' EXIT
+printf '{"Replace":{"%s":"%s"}}\n' "$patched/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" > "$overlay"
 
-python3 -I - "$out" "$src" "$patched" "$GOMODCACHE" "$(go env GOROOT)" "$LIBTAILSCALE_COMMIT" "$GO_VERSION" <<'PY'
+python3 -I - "$out" "$src" "$patched" "$GOMODCACHE" "$(go env GOROOT)" "$LIBTAILSCALE_COMMIT" "$GO_VERSION" "$overlay" <<'PY'
 import json, os, re, subprocess, sys
 
-out, src, patched, modcache, goroot, commit, go_version = sys.argv[1:]
+out, src, patched, modcache, goroot, commit, go_version, overlay = sys.argv[1:]
 LICENSE = re.compile(r"(licen[cs]e|copying|notice|patents)", re.I)
 ROOT_LICENSE = re.compile(r"(licen[cs]e|copying)", re.I)
 
@@ -58,7 +63,7 @@ def section(title, root, names):
 
 def linked(goos, arch):
     env = dict(os.environ, GOOS=goos, GOARCH=arch, CGO_ENABLED="1")
-    listing = subprocess.run(["go", "list", "-deps", "-json", "."], cwd=patched, env=env,
+    listing = subprocess.run(["go", "list", "-overlay", overlay, "-deps", "-json", "."], cwd=patched, env=env,
                              check=True, capture_output=True, text=True).stdout
     decoder, pos, packages = json.JSONDecoder(), 0, []
     while pos < len(listing):

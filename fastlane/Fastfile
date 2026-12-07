@@ -203,18 +203,28 @@ platform :ios do
     )
   end
 
-  # The release candidate pipeline (release-ios.yml) in two steps, with a check between them on a
-  # runner of its own: build_candidate builds and signs the binary, numbered one above every build
-  # App Store Connect already has for this version, so a re-run never collides, and writes the
-  # build number and IPA path to build/ios-candidate.json; upload_verified_ipa uploads the IPA the
-  # verify-ipa job checked ($IPA) and builds nothing. Review submission and release belong to the
-  # release monitor and publish workflows; nothing here submits.
-  desc "Build and sign the iOS release candidate binary (no upload)"
-  lane :build_candidate do
+  # The release candidate pipeline (release-ios.yml) in three steps, each in a job of its own:
+  # next_build_number (App Store Connect key only) picks one above every build App Store Connect
+  # already has for this version, so a re-run never collides; build_candidate (signing only, no App
+  # Store Connect key) builds and signs the binary with that number ($APP_BUILD_NUMBER) and writes
+  # the IPA path to build/ios-candidate.json; upload_verified_ipa uploads the IPA the verify-ipa job
+  # checked ($IPA) and builds nothing. Review submission and release belong to the release monitor
+  # and publish workflows; nothing here submits.
+  desc "The iOS release candidate's build number, to build/ios-build-number.txt"
+  lane :next_build_number do
     version = ENV.fetch("APP_MARKETING_VERSION")
     latest = latest_testflight_build_number(api_key: asc_api_key, app_identifier: IOS_BUNDLE_ID, version: version,
                                             initial_build_number: 0)
-    ENV["APP_BUILD_NUMBER"] = (latest.to_i + 1).to_s
+    sh(<<~BASH)
+      set -euo pipefail
+      cd "$(git rev-parse --show-toplevel)"
+      mkdir -p build && printf '%s\n' "#{latest.to_i + 1}" > build/ios-build-number.txt
+    BASH
+  end
+
+  desc "Build and sign the iOS release candidate binary ($APP_BUILD_NUMBER; no upload)"
+  lane :build_candidate do
+    UI.user_error!("APP_BUILD_NUMBER must be a build number") unless ENV["APP_BUILD_NUMBER"].to_s.match?(/\A[1-9][0-9]*\z/)
     ipa = build_app_store_ipa
     sh(<<~BASH)
       set -euo pipefail
@@ -239,7 +249,10 @@ platform :ios do
   # Shared by both lanes: App Store-signed Release build of the iOS app.
   private_lane :build_app_store_ipa do
     setup_ci if is_ci
-    key = asc_api_key
+    # Read-only match needs only the certificates repository; the release candidate's build job has
+    # no App Store Connect key (it can't upload), the manual lanes pass theirs.
+    key = ENV["APP_STORE_CONNECT_KEY_ID"].to_s.empty? ? nil : asc_api_key
+    UI.user_error!("match can create or renew profiles only with an App Store Connect key") if key.nil? && !is_ci
     match(
       type:           "appstore",
       app_identifier: IOS_BUNDLE_ID,

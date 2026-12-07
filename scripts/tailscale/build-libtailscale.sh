@@ -213,7 +213,7 @@ notices() {   # GOOS ARCH... -> stdout
   notice_section "github.com/tailscale/libtailscale $LIBTAILSCALE_COMMIT" "$src" $(license_files "$src")
   for a in "$@"; do
     [[ "$a" == x86_64 ]] && a=amd64
-    (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -deps \
+    (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -overlay "$overlay" -deps \
         -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}} {{end}}{{end}}{{.Dir}}' .)
   done | awk 'NF == 4' | LC_ALL=C sort -u >"$work/notice-packages"
   while read -r path version dir; do

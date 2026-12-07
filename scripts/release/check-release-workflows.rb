@@ -74,8 +74,33 @@ def steps(job)
   job["steps"] || []
 end
 
+# A step's commands without their comments: a rule that requires a command must not be satisfied by
+# a commented-out copy of it (review R-017 Medium 3). Drops comment lines and an unquoted ` #` to the
+# end of a line; a reading aid for the rules below, not a shell parser.
+def strip_comments(text)
+  text.lines.map do |line|
+    next "\n" if line.lstrip.start_with?("#")
+
+    quote = nil
+    cut = nil
+    prev = " "
+    line.each_char.with_index do |c, i|
+      if quote
+        quote = nil if c == quote && !(quote == '"' && prev == "\\")
+      elsif c == "'" || c == '"'
+        quote = c
+      elsif c == "#" && prev.match?(/\s/)
+        cut = i
+        break
+      end
+      prev = c
+    end
+    cut ? "#{line[0...cut].rstrip}\n" : line
+  end.join
+end
+
 def run_text(step)
-  step["run"].to_s
+  strip_comments(step["run"].to_s)
 end
 
 def env_name(job)
@@ -122,7 +147,7 @@ end
 # a shell without -e, or masked (|| true, set +e) would satisfy it without doing anything (review
 # R-011 Medium 7). GitHub runs a step with `bash -e`; one with a pipeline and more than one command
 # must also start with `set -euo pipefail`, or a failure inside the pipeline would be ignored.
-MASKED = /\|\|\s*(true|:|exit\s+0)\b|\bset\s+\+[a-z]*e/
+MASKED = /\|\|\s*(\{\s*)?(true\b|:(?![\w-])|exit(\s+0)?\s*(?=$|[;)}&|]))|\bset\s+\+[a-z]*e/
 def unconditional?(step)
   return false if step.key?("if") || step.key?("continue-on-error") || !step["run"]
   return false if step.key?("shell") && step["shell"] != "bash"
@@ -219,6 +244,19 @@ def release_ref_guard?(step, version_from_input:)
     text.include?('"refs/heads/release/$VERSION"')
   else
     text.include?("refs/heads/release/") && text.include?('[0-9]+\.[0-9]+\.[0-9]+')
+  end
+end
+
+# A workflow or job default shell other than bash would run every step the rules below require with
+# a shell they don't account for (review R-017 Medium 3).
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  next unless (doc = load(name))
+
+  shells = [["the workflow", doc.dig("defaults", "run", "shell")]]
+  doc.fetch("jobs", {}).each { |id, job| shells << ["job #{id}", job.is_a?(Hash) ? job.dig("defaults", "run", "shell") : nil] }
+  shells.each do |where, shell|
+    err(name, "#{where} sets the default shell to #{shell.inspect}; leave it to bash") if shell && shell != "bash"
   end
 end
 
@@ -323,13 +361,13 @@ if (mac = load("release-mac.yml"))
   # The release state records only what verify-artifacts and verify-feeds checked.
   rec = jobs["record"] || {}
   rtext = steps(rec).map { |x| run_text(x) }
-  bound = rtext.index { |t| t.include?('"$SENDER_SHA256" "dist/$SENDER_DMG" "$RECEIVER_SHA256" "dist/$RECEIVER_DMG"') && t.include?("shasum -a 256 -c -") }
+  bound = rtext.index { |t| t.include?('"$SENDER_SHA256" "dist/$SENDER_DMG" "$RECEIVER_SHA256" "dist/$RECEIVER_DMG"') && t.include?("shasum -a 256 --strict -c -") }
   recorded = rtext.index { |t| t.include?("--artifact") }
   rstep = bound && steps(rec)[bound]
   unless needs(rec).include?("verify-artifacts") && bound && recorded && bound <= recorded &&
          rstep.dig("env", "SENDER_SHA256") == "${{ needs.verify-artifacts.outputs.sender_sha256 }}" &&
          rstep.dig("env", "RECEIVER_SHA256") == "${{ needs.verify-artifacts.outputs.receiver_sha256 }}" &&
-         rtext[bound].index("shasum -a 256 -c -") < rtext[bound].index("--artifact").to_i
+         rtext[bound].index("shasum -a 256 --strict -c -") < rtext[bound].index("--artifact").to_i
     err(name, "record must check the DMGs against verify-artifacts' digests before recording them")
   end
 end
@@ -345,7 +383,27 @@ if (ios = load("release-ios.yml"))
   else
     btext = steps(build).map { |x| run_text(x) }.join("\n")
     err(name, "build must build and sign, not upload") if btext.match?(/upload_verified_ipa|upload_to_testflight|\baltool\b|\bpilot\b/)
-    err(name, "build must run fastlane ios build_candidate") unless btext.include?("bundle exec fastlane ios build_candidate")
+    bgo = steps(build).find { |x| run_text(x).include?("bundle exec fastlane ios build_candidate") }
+    err(name, "build must run fastlane ios build_candidate") unless bgo
+    # The build holds the signing credentials only: the App Store Connect key, which can upload, is
+    # in number (the build number) and upload alone (review R-017 Medium 1).
+    asc = /secrets\.APP_STORE_CONNECT_/
+    err(name, "build must not hold the App Store Connect key") if build.to_s.match?(asc)
+    number = jobs["number"]
+    ntext = steps(number || {}).map { |x| run_text(x) }.join("\n")
+    unless number && ntext.include?("bundle exec fastlane ios next_build_number") && !number.to_s.match?(/secrets\.(MATCH_|DEVELOPMENT_TEAM)/) &&
+           !ntext.match?(/build_candidate|build_app|\bmatch\b|xcodebuild|upload_verified_ipa|upload_to_testflight/) &&
+           number.dig("outputs", "build").to_s.match?(/\A\$\{\{ steps\.[\w-]+\.outputs\.build \}\}\z/)
+      err(name, "number must look up the build number (fastlane ios next_build_number) with the App Store Connect key only")
+    end
+    unless needs(build).include?("number") && bgo && bgo.dig("env", "APP_BUILD_NUMBER") == "${{ needs.number.outputs.build }}"
+      err(name, "build must build with number's build number (APP_BUILD_NUMBER)")
+    end
+    jobs.each do |id, j|
+      next if %w[number upload].include?(id)
+
+      err(name, "job #{id} must not hold the App Store Connect key; only number and upload may") if j.to_s.match?(asc)
+    end
     ipa_up = steps(build).find { |x| x["uses"].to_s.start_with?("actions/upload-artifact@") && x.dig("with", "name") == "ios-ipa" }
     unless ipa_up && ipa_up["id"] && build.dig("outputs", "ipa_artifact_id") == "${{ steps.#{ipa_up['id']}.outputs.artifact-id }}"
       err(name, "build must upload the IPA as ios-ipa and export its artifact id")
@@ -364,6 +422,21 @@ if (ios = load("release-ios.yml"))
            vsteps[vcheck].dig("env", "IPA_SHA256") == "${{ needs.build.outputs.ipa_sha256 }}"
       err(name, "verify-ipa must take the IPA by artifact id, stage its own MeowTailnet reference by digest, then verify the IPA")
     end
+    # What later jobs and the release state take from verify-ipa is what its check step wrote, after
+    # checking it: the digest, and the app, version and build read from the IPA (review R-017 Medium 4).
+    vid = vcheck && vsteps[vcheck]["id"]
+    vt = vcheck ? vtext[vcheck] : ""
+    out_at = vt.index('{ echo "ipa_sha256=$IPA_SHA256"; echo "build=$BUILD"; } >> "$GITHUB_OUTPUT"')
+    unless vid && %w[ipa_sha256 build].all? { |o| verify_ipa.dig("outputs", o) == "${{ steps.#{vid}.outputs.#{o} }}" } && out_at &&
+           [vt.index("verify-app-bundle.sh present"), vt.index("verify-app-bundle.sh absent"), vt.index("CFBundleVersion")].all? { |i| i && i < out_at } &&
+           vt.include?("CFBundleIdentifier)\" == com.raisecaterror.meowdisplay.ios") && vt.include?('CFBundleShortVersionString)" == "$VERSION"') &&
+           vsteps[vcheck].dig("env", "VERSION") == "${{ inputs.version }}" && vsteps[vcheck].dig("env", "BUILD") == "${{ needs.number.outputs.build }}"
+      err(name, "verify-ipa's outputs must be written by its check step after it verified the IPA, its bundle id, version and build")
+    end
+    [verify_ipa, upload].each_with_index do |j, n|
+      ok = steps(j).any? { |x| x.dig("env", "IPA_ARTIFACT_ID") == "${{ needs.build.outputs.ipa_artifact_id }}" && run_text(x).include?('[[ "$IPA_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]') && unconditional?(x) }
+      err(name, "#{%w[verify-ipa upload][n]} must refuse an empty or non-numeric IPA artifact id before downloading") unless ok
+    end
     require_unconditional(name, "verify-ipa", vsteps[vstage], "staging the MeowTailnet reference") if vstage
     require_unconditional(name, "verify-ipa", vsteps[vcheck], "verifying the IPA") if vcheck
     # upload: the verified bytes only.
@@ -381,6 +454,10 @@ if (ios = load("release-ios.yml"))
     require_unconditional(name, "upload", usteps[ucheck], "checking the IPA's digest") if ucheck
     err(name, "upload must not build or sign") if utext.join("\n").match?(/build_candidate|build_app|\bmatch\b|xcodebuild/) || upload.to_s.include?("MATCH_")
     err(name, "only upload may upload the IPA") if jobs.any? { |id, j| id != "upload" && steps(j).any? { |x| run_text(x).include?("upload_verified_ipa") } }
+    rec = steps(jobs["record"] || {}).find { |x| run_text(x).include?("state record STATE --platform ios --stage \"$stage\"") }
+    unless rec && rec.dig("env", "BUILD") == "${{ needs.verify-ipa.outputs.build }}" && rec.dig("env", "IPA_SHA256") == "${{ needs.verify-ipa.outputs.ipa_sha256 }}"
+      err(name, "record must record the build and digest verify-ipa read from the IPA")
+    end
   end
 end
 
@@ -398,8 +475,20 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
       next unless s["uses"].to_s.start_with?("actions/upload-artifact@")
 
       err(name, "job #{id}: no artifact upload may overwrite another") if s.fetch("with", {}).key?("overwrite")
-      owner = BOUND_ARTIFACTS[s.dig("with", "name").to_s]
-      err(name, "job #{id} uploads #{s.dig('with', 'name')}, which only #{owner.join(' ')} may") if owner && owner != [name, id]
+      artifact = s.dig("with", "name").to_s
+      owner = BOUND_ARTIFACTS[artifact]
+      err(name, "job #{id} uploads #{artifact}, which only #{owner.join(' ')} may") if owner && owner != [name, id]
+      # A bound artifact's upload must happen, or the run must fail (review R-017 Medium 3).
+      if owner && (s.key?("if") || s.key?("continue-on-error"))
+        err(name, "job #{id}: the #{artifact} upload must run unconditionally (no if or continue-on-error)")
+      end
+      # A name computed at run time could be a bound one: its literal prefix must rule that out.
+      if artifact.include?("${{")
+        prefix = artifact[0...artifact.index("${{")]
+        if prefix.empty? || BOUND_ARTIFACTS.keys.any? { |b| b.start_with?(prefix) || prefix.start_with?(b) }
+          err(name, "job #{id}: artifact name #{artifact.inspect} needs a literal prefix no verified artifact's name shares")
+        end
+      end
     end
   end
 end
@@ -418,7 +507,7 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
 
       # The digests are the candidate's verify-artifacts' own (mac-verified-dmgs, from that run), not
       # the release state's.
-      digest = text.index("shasum -a 256 -c verified/verified-dmgs.sha256")
+      digest = text.index("shasum -a 256 --strict -c verified/verified-dmgs.sha256")
       fetched = steps(job).any? do |x|
         x["uses"].to_s.start_with?("actions/download-artifact@") && x["with"].is_a?(Hash) &&
           x["with"]["name"] == "mac-verified-dmgs" && x["with"]["path"] == "verified" &&
@@ -428,6 +517,17 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
 
       err(name, "job #{id} skips the MeowTailnet identity check without first proving the DMGs are the verified candidate's")
     end
+  end
+end
+
+# Set in job- or workflow-level env, the skip would cover steps the proof above does not precede.
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  next unless (doc = load(name))
+
+  err(name, "MEOW_TAILNET_CHECKED_BY_DIGEST may not be set in workflow-level env") if (doc["env"] || {}).to_s.include?("MEOW_TAILNET_CHECKED_BY_DIGEST")
+  doc.fetch("jobs", {}).each do |id, job|
+    err(name, "job #{id}: MEOW_TAILNET_CHECKED_BY_DIGEST may not be set in job-level env") if job.is_a?(Hash) && (job["env"] || {}).to_s.include?("MEOW_TAILNET_CHECKED_BY_DIGEST")
   end
 end
 

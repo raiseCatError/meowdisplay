@@ -65,7 +65,7 @@ release-publish.yml ── [your approval] gate · Mac release (draft→verify�
 by the release PR). Build identifiers stay independent and only grow:
 
 - **Mac:** `CFBundleVersion` = the marketing version (`2.0.0`). Sparkle compares it; 1.20.0 shipped as `1`, and the candidate refuses a build number not above every live feed's.
-- **iOS:** one above every build App Store Connect has for this version (`fastlane ios build_candidate`), so re-runs never collide.
+- **iOS:** one above every build App Store Connect has for this version (`fastlane ios next_build_number`, job `number`), so re-runs never collide.
 - **Android:** `versionCode` = major×1,000,000 + minor×10,000 + patch×100 + build (1–99), above everything Google Play has (`meow-release next-build android`).
 
 **Release state.** Every release has one record, `releases/<version>.json`
@@ -212,10 +212,13 @@ feeds against the published key) before the draft is created.
 
 ## Stores
 
-**App Store Connect.** `fastlane ios build_candidate` builds and signs the IPA (job `build`), `verify-ipa`
-checks it on a runner of its own with no credentials (its MeowTailnet against a reference staged there
-from the framework job's digest), and `fastlane ios upload_verified_ipa` uploads exactly those bytes
-(job `upload`, no submission). The monitor attaches it to the App Store version and submits it through
+**App Store Connect.** `fastlane ios next_build_number` picks the build number (job `number`, the App
+Store Connect key only), `fastlane ios build_candidate` builds and signs the IPA with it (job `build`,
+signing credentials only, so nothing it runs can upload), `verify-ipa` checks it on a runner of its own
+with no credentials (its MeowTailnet against a reference staged there from the framework job's digest,
+and its bundle id, version and build read from the IPA), and `fastlane ios upload_verified_ipa` uploads
+exactly those bytes (job `upload`, no submission). The release state records the build and digest
+`verify-ipa` read. The monitor attaches it to the App Store version and submits it through
 `reviewSubmissions` once processing is `VALID`; processing finished is
 never treated as approval. **Before every submission the version is set to
 manual release** (`releaseType: MANUAL`, no earliest release date; created
@@ -534,7 +537,8 @@ reference sync never imports tags.
 | `mac notarize_app app:<sender\|receiver>` | Stage 2: notarize and staple that .app |
 | `mac package_dmg app:<sender\|receiver>` | Stage 3: signed, notarized, stapled DMG |
 | `mac build_release` / `build_receiver_release` | The three stages for one app, locally |
-| `ios build_candidate` | Release candidate: build number above every existing one for the version, App Store-signed IPA, nothing uploaded |
+| `ios next_build_number` | Release candidate: one above every build App Store Connect has for the version (App Store Connect key only) |
+| `ios build_candidate` | Release candidate: App Store-signed IPA with that build number (`APP_BUILD_NUMBER`), signing credentials only, nothing uploaded |
 | `ios upload_verified_ipa` | Release candidate: uploads the IPA `verify-ipa` checked (`IPA`), builds nothing, submits nothing |
 | `ios release` | Manual: upload a binary to App Store Connect without submitting |
 | `ios beta` | Optional TestFlight upload for testers |

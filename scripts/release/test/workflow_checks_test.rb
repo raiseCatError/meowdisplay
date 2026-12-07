@@ -201,10 +201,10 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught(msg, "release-mac.yml" => ['echo "$SHA256  $RUNNER_TEMP/meowtailnet/meowtailnet.tgz" | shasum -a 256 -c -' + "\n          reference=\"$RUNNER_TEMP/meowtailnet-reference\"\n          rm -rf \"$reference\" && mkdir -p \"$reference\"\n          tar -xzf \"$RUNNER_TEMP/meowtailnet/meowtailnet.tgz\" -C \"$reference\"\n          scripts/tailscale/verify-framework.sh \"$reference\"\n          echo \"MEOW_TAILNET_REFERENCE", "reference=x\n          echo \"MEOW_TAILNET_REFERENCE"])
     skip = "skips the MeowTailnet identity check without first proving the DMGs are the verified candidate's"
     assert_caught("release-publish.yml: job publish-mac #{skip}",
-                  "release-publish.yml" => ["shasum -a 256 -c verified/verified-dmgs.sha256\n", "true\n"])
+                  "release-publish.yml" => ["shasum -a 256 --strict -c verified/verified-dmgs.sha256\n", "true\n"])
     # The release state's digests (expected.sha256) are not verify-artifacts' own.
     assert_caught("release-publish.yml: job publish-mac #{skip}",
-                  "release-publish.yml" => ["shasum -a 256 -c verified/verified-dmgs.sha256\n", "shasum -a 256 -c expected.sha256\n"])
+                  "release-publish.yml" => ["shasum -a 256 --strict -c verified/verified-dmgs.sha256\n", "shasum -a 256 -c expected.sha256\n"])
     assert_caught("release-publish.yml: job publish-mac #{skip}",
                   "release-publish.yml" => ["name: mac-verified-dmgs\n          path: verified", "name: mac-verified-dmgs\n          path: elsewhere"])
     assert_caught("release-publish.yml: job publish-mac #{skip}",
@@ -232,7 +232,7 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught(rec, "release-mac.yml" => ["needs: [verify-artifacts, verify-feeds]\n    if: always()", "needs: verify-feeds\n    if: always()"])
     assert_caught(rec, "release-mac.yml" => ["SENDER_SHA256: ${{ needs.verify-artifacts.outputs.sender_sha256 }}\n          RECEIVER_SHA256: ${{ needs.verify-artifacts.outputs.receiver_sha256 }}\n          SENDER_FEED",
                                              "SENDER_SHA256: ${{ needs.verify-feeds.outputs.sender_feed_sha256 }}\n          RECEIVER_SHA256: ${{ needs.verify-artifacts.outputs.receiver_sha256 }}\n          SENDER_FEED"])
-    assert_caught(rec, "release-mac.yml" => ['"$RECEIVER_FEED_SHA256" "dist/$RECEIVER_FEED" | shasum -a 256 -c -', '"$RECEIVER_FEED_SHA256" "dist/$RECEIVER_FEED" | true'])
+    assert_caught(rec, "release-mac.yml" => ['"$RECEIVER_FEED_SHA256" "dist/$RECEIVER_FEED" | shasum -a 256 --strict -c -', '"$RECEIVER_FEED_SHA256" "dist/$RECEIVER_FEED" | true'])
   end
 
   # Review R-011 Medium 3: the IPA is checked on a runner the build never touched, then exactly those
@@ -243,9 +243,9 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught("build must build and sign, not upload",
                   "release-ios.yml" => ["bundle exec fastlane ios build_candidate\n", "bundle exec fastlane ios build_candidate\n          bundle exec fastlane ios upload_verified_ipa\n"])
     assert_caught("verify-ipa must hold no credential",
-                  "release-ios.yml" => ["  verify-ipa:\n    needs: [build, tailnet-framework]\n", "  verify-ipa:\n    needs: [build, tailnet-framework]\n    environment: ios-upload\n"])
+                  "release-ios.yml" => ["  verify-ipa:\n    needs: [number, build, tailnet-framework]\n", "  verify-ipa:\n    needs: [number, build, tailnet-framework]\n    environment: ios-upload\n"])
     v = "verify-ipa must take the IPA by artifact id, stage its own MeowTailnet reference by digest, then verify the IPA"
-    assert_caught(v, "release-ios.yml" => ["  verify-ipa:\n    needs: [build, tailnet-framework]\n", "  verify-ipa:\n    needs: [build]\n"])
+    assert_caught(v, "release-ios.yml" => ["  verify-ipa:\n    needs: [number, build, tailnet-framework]\n", "  verify-ipa:\n    needs: [number, build]\n"])
     assert_caught(v, "release-ios.yml" => ['echo "$IPA_SHA256  $ipa" | shasum -a 256 -c -', "true"])
     assert_caught(v, "release-ios.yml" => ["      - name: Verify the IPA\n        id: verify\n        env:\n          IPA_SHA256: ${{ needs.build.outputs.ipa_sha256 }}",
                                            "      - name: Verify the IPA\n        id: verify\n        env:\n          IPA_SHA256: ${{ needs.verify-ipa.outputs.ipa_sha256 }}"])
@@ -263,9 +263,77 @@ class WorkflowChecksTest < Minitest::Test
                                         "        with:\n          name: ios-ipa\n          path: x\n      - name: Verify the IPA\n"])
   end
 
+  # Review R-017: the findings on the R-011 corrections.
+  def test_the_build_holds_no_upload_credential
+    key = "          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}\n"
+    assert_caught("build must not hold the App Store Connect key",
+                  "release-ios.yml" => ["          APP_BUILD_NUMBER: ${{ needs.number.outputs.build }}\n", "          APP_BUILD_NUMBER: ${{ needs.number.outputs.build }}\n#{key}"])
+    assert_caught("job verify-ipa must not hold the App Store Connect key",
+                  "release-ios.yml" => ["          IPA_SHA256: ${{ needs.build.outputs.ipa_sha256 }}\n          VERSION", "          IPA_SHA256: ${{ needs.build.outputs.ipa_sha256 }}\n#{key}          VERSION"])
+    n = "number must look up the build number (fastlane ios next_build_number) with the App Store Connect key only"
+    assert_caught(n, "release-ios.yml" => ["  number:\n", "  build-number:\n"])
+    assert_caught(n, "release-ios.yml" => ["          APP_MARKETING_VERSION: ${{ inputs.version }}\n          APP_STORE_CONNECT_KEY_ID",
+                                           "          APP_MARKETING_VERSION: ${{ inputs.version }}\n          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}\n          APP_STORE_CONNECT_KEY_ID"])
+    assert_caught(n, "release-ios.yml" => ["bundle exec fastlane ios next_build_number\n", "bundle exec fastlane ios next_build_number\n          bundle exec fastlane ios build_candidate\n"])
+    assert_caught("build must build with number's build number (APP_BUILD_NUMBER)",
+                  "release-ios.yml" => ["APP_BUILD_NUMBER: ${{ needs.number.outputs.build }}", "APP_BUILD_NUMBER: '7'"])
+  end
+
+  def test_verify_ipas_outputs_come_from_its_checked_ipa
+    o = "verify-ipa's outputs must be written by its check step after it verified the IPA, its bundle id, version and build"
+    assert_caught(o, "release-ios.yml" => ["      ipa_sha256: ${{ steps.verify.outputs.ipa_sha256 }}\n", "      ipa_sha256: ${{ needs.build.outputs.ipa_sha256 }}\n"])
+    assert_caught(o, "release-ios.yml" => ["      build: ${{ steps.verify.outputs.build }}\n", "      build: ${{ needs.number.outputs.build }}\n"])
+    assert_caught(o, "release-ios.yml" => ['[[ "$(plist CFBundleIdentifier)" == com.raisecaterror.meowdisplay.ios ]]', "true"])
+    assert_caught(o, "release-ios.yml" => ['[[ "$(plist CFBundleShortVersionString)" == "$VERSION" ]]', "true"])
+    assert_caught(o, "release-ios.yml" => ['"$(plist CFBundleVersion)" == "$BUILD"', "true"])
+    assert_caught(o, "release-ios.yml" => ["          BUILD: ${{ needs.number.outputs.build }}\n", "          BUILD: ${{ needs.build.outputs.build }}\n"])
+    assert_caught("record must record the build and digest verify-ipa read from the IPA",
+                  "release-ios.yml" => ["BUILD: ${{ needs.verify-ipa.outputs.build }}", "BUILD: ${{ needs.build.outputs.build }}"])
+    assert_caught("verify-ipa must refuse an empty or non-numeric IPA artifact id before downloading",
+                  "release-ios.yml" => ["      - name: The IPA's artifact id is an id\n", "      - name: The IPA's artifact id is an id\n        continue-on-error: true\n"])
+  end
+
+  def test_malformed_digest_lines_are_refused
+    assert_caught("skips the MeowTailnet identity check without first proving",
+                  "release-publish.yml" => ["shasum -a 256 --strict -c verified/verified-dmgs.sha256\n", "shasum -a 256 -c verified/verified-dmgs.sha256\n"])
+    assert_caught("record must check the DMGs against verify-artifacts' digests before recording them",
+                  "release-mac.yml" => ['"dist/$RECEIVER_FEED" | shasum -a 256 --strict -c -', '"dist/$RECEIVER_FEED" | shasum -a 256 -c -'])
+  end
+
+  def test_the_checker_reads_past_masking_comments_and_default_shells
+    env = "release-ios.yml: job number: check-environment.sh ios-upload must run unconditionally"
+    assert_caught(env, "release-ios.yml" => ["run: scripts/release/check-environment.sh ios-upload", "run: 'scripts/release/check-environment.sh ios-upload || :'"])
+    assert_caught(env, "release-ios.yml" => ["run: scripts/release/check-environment.sh ios-upload", "run: scripts/release/check-environment.sh ios-upload || exit"])
+    assert_caught(env, "release-ios.yml" => ["run: scripts/release/check-environment.sh ios-upload", "run: scripts/release/check-environment.sh ios-upload || { exit 0; }"])
+    assert_caught("upload must check the IPA against verify-ipa's digest before uploading it",
+                  "release-ios.yml" => ['echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -' + "\n          bundle exec", '# echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -' + "\n          bundle exec"])
+    assert_caught("upload must check the IPA against verify-ipa's digest before uploading it",
+                  "release-ios.yml" => ['echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -' + "\n          bundle exec", 'true # echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -' + "\n          bundle exec"])
+    assert_caught("the workflow sets the default shell to \"sh\"", "release-ios.yml" => ["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: sh\n"])
+    assert_caught("job verify-ipa sets the default shell to \"sh\"",
+                  "release-ios.yml" => ["  verify-ipa:\n    needs: [number, build, tailnet-framework]\n", "  verify-ipa:\n    needs: [number, build, tailnet-framework]\n    defaults:\n      run:\n        shell: sh\n"])
+    ok, out = check("release-ios.yml" => ["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: bash\n"])
+    assert ok, out
+  end
+
+  def test_verified_artifacts_cannot_be_skipped_or_shadowed
+    assert_caught("the mac-verified-dmgs upload must run unconditionally",
+                  "release-mac.yml" => ["        with:\n          name: mac-verified-dmgs\n", "        continue-on-error: true\n        with:\n          name: mac-verified-dmgs\n"])
+    assert_caught("the ios-ipa upload must run unconditionally",
+                  "release-ios.yml" => ["        id: ipa\n        with:\n          name: ios-ipa\n", "        id: ipa\n        if: ${{ success() }}\n        with:\n          name: ios-ipa\n"])
+    assert_caught("needs a literal prefix no verified artifact's name shares",
+                  "release-ios.yml" => ["name: meowtailnet-ios-${{ github.run_attempt }}", "name: ${{ steps.build.outputs.artifact }}"])
+    assert_caught("needs a literal prefix no verified artifact's name shares",
+                  "release-mac.yml" => ["name: meowtailnet-mac-${{ github.run_attempt }}", "name: mac-${{ github.run_attempt }}"])
+    assert_caught("job publish-mac: MEOW_TAILNET_CHECKED_BY_DIGEST may not be set in job-level env",
+                  "release-publish.yml" => ["  publish-mac:\n", "  publish-mac:\n    env:\n      MEOW_TAILNET_CHECKED_BY_DIGEST: 1\n"])
+    assert_caught("MEOW_TAILNET_CHECKED_BY_DIGEST may not be set in workflow-level env",
+                  "release-publish.yml" => ["permissions: {}\n", "permissions: {}\nenv:\n  MEOW_TAILNET_CHECKED_BY_DIGEST: 1\n"])
+  end
+
   # Review R-011 Medium 7: a required step must run, and its failure must fail the job.
   def test_required_entry_points_run_unconditionally
-    assert_caught("release-ios.yml: job build: check-environment.sh ios-upload must run unconditionally",
+    assert_caught("release-ios.yml: job number: check-environment.sh ios-upload must run unconditionally",
                   "release-ios.yml" => ["      - name: Environment is protected\n        env:", "      - name: Environment is protected\n        if: ${{ false }}\n        env:"])
     assert_caught("release-mac.yml: job key-continuity: check-environment.sh release-build must run unconditionally",
                   "release-mac.yml" => ["run: scripts/release/check-environment.sh release-build", "run: scripts/release/check-environment.sh release-build || true"])

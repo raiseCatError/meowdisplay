@@ -237,11 +237,12 @@ jobs:
           # the verified framework by the candidate's verify-artifacts: the DMGs
           # must be the bytes that job verified, by the digests it wrote itself
           # (the release state's are not evidence), before that check is skipped.
+          # Exactly two well-formed lines, one digest for each DMG; --strict refuses any other line.
           [ "$(wc -l < verified/verified-dmgs.sha256)" -eq 2 ] &&
-            [ "$(grep -c " dist/$SENDER_DMG\$" verified/verified-dmgs.sha256)" = 1 ] &&
-            [ "$(grep -c " dist/$RECEIVER_DMG\$" verified/verified-dmgs.sha256)" = 1 ] ||
+            [ "$(grep -cxE "[0-9a-f]{64}  dist/$SENDER_DMG" verified/verified-dmgs.sha256)" = 1 ] &&
+            [ "$(grep -cxE "[0-9a-f]{64}  dist/$RECEIVER_DMG" verified/verified-dmgs.sha256)" = 1 ] ||
             { echo "::error::the candidate's verified digests do not name exactly both DMGs"; exit 1; }
-          shasum -a 256 -c verified/verified-dmgs.sha256
+          shasum -a 256 --strict -c verified/verified-dmgs.sha256
           export MEOW_TAILNET_CHECKED_BY_DIGEST=1
           scripts/release/published-baseline.sh "$RUNNER_TEMP/baseline"
           for role in sender receiver; do
