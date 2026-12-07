@@ -2,7 +2,7 @@
 
 ## Current session 7 checkpoint
 
-Read [SESSION-7-CHECKPOINT.md](SESSION-7-CHECKPOINT.md) from its latest entry. #383 merged at `cfcb8752802cc22ca8cfbfc4d0d10308b2243147`. #384 is targeting dev at approved, tree-identical head `f16787bd9e3eedeeaffc1fd2a033a9dbac9ef34b`; [its current-base CI](https://github.com/raiseCatError/meowdisplay/actions/runs/47865920391) is pending. After that gate, incorporate dev into #375, then #375 into #382. Both remain owner-gated.
+#383 and #384 are merged into dev at 710451ec8d9eff0f369dbd9dff8eb30609ac6230. The updated Tailscale PR heads are #375 `26ed01507ae8084e481ba9508712223e93d425ee` and #382 `6f6f8c64131c648378fc8da735e17de87c55a53a`. The combined QA branch `codex/23-session7-qa` is at `3576db03b354223ca8a93585512c3e2992dc738d`. Consult [SESSION-7-CHECKPOINT.md](SESSION-7-CHECKPOINT.md) for CI and remaining owner gates.
 
 Adaptive implementation and regression results are in [SESSION-7-ADAPTIVE.md](SESSION-7-ADAPTIVE.md), with the physical test matrix in [SESSION-7-QA.md](SESSION-7-QA.md). See [SESSION-7-ENVIRONMENTS.md](SESSION-7-ENVIRONMENTS.md) for the signing/upload split and [SESSION-7-HOTFIX.md](SESSION-7-HOTFIX.md) for the #370 Mac-only hotfix plan.
 
