@@ -41,6 +41,25 @@ Owner decision needed: is that small change still inside the #383 authorization,
 - the clipboard consent path in #384 (7b8f2877 vs 6b33f78a: tests and fixtures only, no production Swift);
 - the Kotlin replay.
 
+## Owner authorization recorded after the checkpoint (2026-12-07)
+
+The owner's words:
+
+> #383 remains approved if the only additional change is fully isolating the test seam behind #if DEBUG.
+> Verify that no test-only property, setter or override exists in release builds, preserve production consent
+> and access controls, and require green CI on the corrected head before merging.
+>
+> The existing conditional approval for #384 remains valid.
+
+What this means:
+- #383's new head may merge without asking again, on four conditions:
+  - the only change from 6b33f78a puts `remoteFileRootsForTesting`, `useRemoteFileRootsForTesting` and the override's use inside `#if DEBUG`;
+  - a Release-configuration check shows none of them exists in release builds;
+  - production consent and access controls are unchanged;
+  - CI is green on that exact head.
+- #384's approval is unchanged: verify its exact head (after the merge with the corrected #383 and the retarget to dev), its checks and the review findings.
+- The owner said not to resume implementation in this session. The next session (Claude or Codex) starts from "Exact next steps" below.
+
 ## Not started this session
 
 - Section 2: Tailscale reconciliation. Merge origin/dev 039ece89 into #375, then into #382 (no force-push), and build the combined candidate.
@@ -73,7 +92,7 @@ Storage at the start of the session:
 2. #383: apply the DEBUG-gating fix in `23-android`.
    - Check out `android/23-granted-remote-finder`; #384's branch is stacked on it.
    - Commit and push the fix. Then merge it into `android/23-clipboard-transfer` (no force-push).
-   - Ask the owner to approve the new #383 head, or record their ruling.
+   - Approved in advance (see the owner authorization above): verify the diff from 6b33f78a is DEBUG-gating only and that the symbols are absent from a Release build, then wait for green CI on the new head.
    - After the merge, retarget #384 to dev (`gh pr edit 384 --base dev`). Verify its diff is the tests and fixtures only, then verify its checks and merge with `--match-head-commit`.
    - Confirm the #384 clipboard tests use the stored Always Allow policy path and never touch NSPasteboard.general.
 3. Tailscale: merge dev into #375, then #375 into #382. Prepare the exact heads and the combined run for owner approval. Do not merge either.
