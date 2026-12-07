@@ -194,6 +194,17 @@ class WorkflowChecksTest < Minitest::Test
                                         "          name: feeds\n          path: feeds/\n          retention-days: 3"])
   end
 
+  def test_credentialed_jobs_take_tools_pinned
+    assert_caught("release-mac.yml: job sign (environment release-build) installs from a mutable source (brew install)",
+                  "release-mac.yml" => ['xcodegen=$(scripts/ci/install-xcodegen.sh)', "brew install xcodegen\n          xcodegen=$(scripts/ci/install-xcodegen.sh)"])
+    assert_caught("release-ios.yml: job upload (environment ios-upload) installs from a mutable source (pip install)",
+                  "release-ios.yml" => ['xcodegen=$(scripts/ci/install-xcodegen.sh)', "pip install xcodegen\n          xcodegen=$(scripts/ci/install-xcodegen.sh)"])
+    assert_caught("release-mac.yml: job sign runs xcodegen without the pinned scripts/ci/install-xcodegen.sh",
+                  "release-mac.yml" => ['xcodegen=$(scripts/ci/install-xcodegen.sh)', "xcodegen generate\n          xcodegen=$(scripts/ci/install-xcodegen.sh)"])
+    assert_caught("tests.yml: job mac-tests runs xcodegen without the pinned scripts/ci/install-xcodegen.sh",
+                  "tests.yml" => ["scripts/ci/install-xcodegen.sh\n          xcodebuild -version", "brew install xcodegen\n          xcodebuild -version"])
+  end
+
   def test_secrets_outside_a_checked_environment_are_caught
     assert_caught("uses secrets outside an allowed environment",
                   "release-pr.yml" => ["    environment: release-pr\n", ""])
