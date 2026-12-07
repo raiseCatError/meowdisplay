@@ -1,5 +1,11 @@
 package com.raisecaterror.meowdisplay.core
 
+import com.raisecaterror.meowdisplay.core.clipboard.ClipBlobFetch
+import com.raisecaterror.meowdisplay.core.clipboard.ClipBlobWire
+import com.raisecaterror.meowdisplay.core.clipboard.ClipEvent
+import com.raisecaterror.meowdisplay.core.clipboard.ClipHash
+import com.raisecaterror.meowdisplay.core.clipboard.ClipKind
+import com.raisecaterror.meowdisplay.core.clipboard.ClipboardSync
 import com.raisecaterror.meowdisplay.core.clipboard.ClipboardWire
 import com.raisecaterror.meowdisplay.core.clipboard.MacClipState
 import com.raisecaterror.meowdisplay.core.remote.RemoteEndpointsWire
@@ -202,6 +208,49 @@ class MacToAndroid20Test {
             val state = m.getValue("state").jsonPrimitive.content
             assertTrue("Android 2.0 doesn't know clipboard state $state", MacClipState.entries.any { it.wire == state })
         }
+        fun clipIn(name: String) = step(name).filter { it.type() == ClipboardWire.TYPE }
+        fun op(m: JsonObject) = m["op"]?.jsonPrimitive?.content
+        val ready = clipIn("clipboard ready").single()
+        assertEquals(MacClipState.Ready, MacClipState.of(ready.getValue("state").jsonPrimitive.content))
+        assertEquals(listOf(true, true), listOf("toDevice", "toMac").map { ready.getValue(it).jsonPrimitive.content.toBoolean() })
+        // Copies on the Mac, as 2.0's ClipboardModel takes them: parsed, then applied in order.
+        val sync = ClipboardSync(ANDROID_ID)
+        fun event(name: String): ClipEvent =
+            requireNotNull(ClipEvent.parse(clipIn(name).single { op(it) == "event" })) { "Android 2.0 drops the event in $name" }
+        val small = event("clipboard Mac copy")
+        assertEquals(ClipboardSync.Decision.Apply, sync.receive(small.header))
+        val smallText = requireNotNull(small.items.single().rep(ClipKind.Text))
+        assertEquals(SMALL_COPY.toList(), requireNotNull(smallText.inline).toList())
+        assertEquals(ClipHash.of(SMALL_COPY), smallText.hash)
+        assertEquals(ClipEvent.contentHash(small.items, small.files), small.header.contentHash)
+        val large = event("clipboard large Mac copy")
+        assertEquals(ClipboardSync.Decision.Apply, sync.receive(large.header))
+        val largeText = requireNotNull(large.items.single().rep(ClipKind.Text))
+        assertEquals(null, largeText.inline)
+        assertEquals(LARGE_COPY.size to 0, largeText.size to largeText.blob)
+        // The range, read the way 2.0 reads it (ClipBlobFetch): the read it asks for, then every part and readEnd.
+        val fetch = ClipBlobFetch(1, large.id, 0, largeText.size.toLong(), largeText.hash)
+        // The recording's read (AndroidReceiverCompatibilityTests) asks for what 2.0 asks for: all 28,000 bytes at once.
+        val asked = requireNotNull(fetch.nextRead())
+        assertEquals(0L to LARGE_COPY.size.toLong(), asked.getValue("off").jsonPrimitive.content.toLong() to asked.getValue("n").jsonPrimitive.content.toLong())
+        val range = clipIn("clipboard read by Android")
+        var copied = ByteArray(0)
+        for (m in range) when (val s = fetch.handle(m)) {
+            is ClipBlobFetch.Step.Failed -> throw AssertionError("Android 2.0 refuses the range: ${s.code}")
+            is ClipBlobFetch.Step.RangeDone -> copied = s.bytes
+            ClipBlobFetch.Step.More -> {}
+        }
+        assertTrue(fetch.done)
+        assertEquals(LARGE_COPY.toList(), copied.toList())
+        // A copy on Android 2.0: the Mac asks for it in a read 2.0 answers (ClipBlobWire.answer).
+        val macRead = clipIn("clipboard Android copy").single { op(it) == "read" }
+        assertEquals(ANDROID_ID to 1L, macRead.getValue("o").jsonPrimitive.content to macRead.getValue("s").jsonPrimitive.content.toLong())
+        assertEquals(0, macRead.getValue("b").jsonPrimitive.content.toInt())
+        val off = macRead.getValue("off").jsonPrimitive.content.toLong()
+        val n = macRead.getValue("n").jsonPrimitive.content.toInt()
+        assertTrue(off == 0L && n in 1..ClipboardWire.READ_MAX && n == LARGE_COPY.size)
+        val answer = ClipBlobWire.answer(macRead.getValue("req").jsonPrimitive.content.toInt(), off, LARGE_COPY.reversedArray())
+        assertEquals("readEnd", op(answer.last()))
     }
 
     private class Link(override val peerID: String) : MediaLink {
@@ -217,6 +266,9 @@ class MacToAndroid20Test {
         const val MAC = "mac-under-test"
         /** The recording's shared file (AndroidReceiverCompatibilityTests.noteText) and its fixed dates. */
         val NOTE = "Hello from the Mac\n".toByteArray()
+        /** The recording's clipboard copies (AndroidReceiverCompatibilityTests.smallCopy and largeCopy). */
+        val SMALL_COPY = "Copied on the Mac".toByteArray()
+        val LARGE_COPY = "MeowDisplay clipboard range ".repeat(1_000).toByteArray()
         const val FIXED_DATE = 1_700_000_000L
         /** Sender messages Android 2.0.0 neither parses nor reads as a stream setting, so ignores. */
         val IGNORED_BY_20 = setOf("macDisplaySleep", "macLockState")
