@@ -163,10 +163,14 @@ PY
 }
 
 # Names the pins, the Go runtime, libtailscale, and only modules of this build; covers every module
-# the binaries record; gives each section a text.
+# the binaries record; gives each section at least one license file and each file a text; and is
+# the text BUILD-INFO.txt records, which the build job compared byte for byte with the verified
+# module sources (check-notices.sh): this job has no sources to compare with.
 check_notices() {   # ID FILE THIN_DIR ARCH...
   local id=$1 file=$2 thin_dir=$3 sections module a; shift 3
   [[ -s "$file" ]] || fail "$id: no NOTICES.txt"
+  grep -qx "notices $id $(shasum -a 256 "$file" | cut -d' ' -f1)" "$info" ||
+    fail "$id: NOTICES.txt is not the one BUILD-INFO.txt records"
   [[ "$(head -1 "$file")" == "MeowTailnet third-party notices (libtailscale $LIBTAILSCALE_COMMIT, Go $GO_VERSION)" ]] ||
     fail "$id: NOTICES.txt names other pins"
   grep -qx "==== Go (runtime and standard library) $GO_VERSION" "$file" || fail "$id: NOTICES.txt lacks Go"
@@ -181,9 +185,13 @@ check_notices() {   # ID FILE THIN_DIR ARCH...
       grep -qxF "==== $module" "$file" || fail "$id/$a: links $module, which NOTICES.txt doesn't cover"
     done <"$thin_dir/$a.modules"
   done
-  # Every section has a text: a header followed only by blank lines is no license.
-  awk '/^==== /{if (h != "" && !t) {print h; exit 1}; h=$0; t=0; next} /[^[:space:]]/{t=1}
-       END{if (h != "" && !t) {print h; exit 1}}' "$file" >"$thin_dir/empty" ||
+  # Every section has a file and every file a text: a header followed only by blank lines is no license.
+  awk 'function done_file() { if (f != "" && !t) { print f; exit 1 } }
+       function done_section() { done_file(); if (h != "" && !n) { print h; exit 1 } }
+       /^==== / { done_section(); h = $0; n = 0; f = ""; next }
+       /^---- / { done_file(); f = $0; t = 0; n++; next }
+       /[^[:space:]]/ { if (h == "") next; if (f == "") { print h ": text outside a file"; exit 1 }; t = 1 }
+       END { done_section() }' "$file" >"$thin_dir/empty" ||
     fail "$id: NOTICES.txt has an empty section: $(cat "$thin_dir/empty")"
 }
 

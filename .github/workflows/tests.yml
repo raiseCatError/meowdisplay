@@ -570,13 +570,18 @@ jobs:
           path: |
             build/tailscale/MeowTailnet.xcframework
             build/tailscale/BUILD-INFO.txt
-          key: meowtailnet-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.xcode-version', 'scripts/tailscale/pins.sh', 'scripts/tailscale/build-libtailscale.sh', 'scripts/tailscale/test-libtailscale-patches.sh', 'scripts/tailscale/patches/**', 'scripts/tailscale/overlay/**', 'scripts/tailscale/framework/**') }}
+          key: meowtailnet-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.xcode-version', 'scripts/tailscale/pins.sh', 'scripts/tailscale/build-libtailscale.sh', 'scripts/tailscale/test-libtailscale-patches.sh', 'scripts/tailscale/check-notices.sh', 'scripts/tailscale/patches/**', 'scripts/tailscale/overlay/**', 'scripts/tailscale/framework/**') }}
       - name: Build MeowTailnet.xcframework from the pins
         if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
         run: scripts/tailscale/build-libtailscale.sh build/tailscale macos ios ios-sim xcframework
       - name: libtailscale tests with the carried patches
         if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
         run: scripts/tailscale/test-libtailscale-patches.sh build/tailscale
+      # Only where the sources are: a restored framework's notices were checked when it was built (the
+      # cache key covers this script), and verify-framework.sh holds it to that text by digest.
+      - name: The notices are the license texts of what each slice links
+        if: ${{ steps.framework-cache.outputs.cache-hit != 'true' }}
+        run: scripts/tailscale/check-notices.sh build/tailscale
       # The apps are compared with a copy the builds can't write (review R-009 High 2), as release does.
       - name: Verify the framework against the pins and keep a reference copy
         run: |

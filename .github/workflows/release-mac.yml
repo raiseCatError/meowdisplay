@@ -72,7 +72,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ steps.build.outputs.ships == 'true' }}
         with:
-          name: ${{ steps.build.outputs.artifact }}
+          name: meowtailnet-mac-${{ github.run_attempt }}
           path: ${{ runner.temp }}/meowtailnet.tgz
           retention-days: 3
           compression-level: 0
@@ -376,8 +376,24 @@ jobs:
           scripts/release/published-baseline.sh "$RUNNER_TEMP/baseline"
           scripts/release/verify-mac-artifact.sh "dist/$SENDER_DMG" sender "$VERSION" "$VERSION" "$RUNNER_TEMP/baseline"
           scripts/release/verify-mac-artifact.sh "dist/$RECEIVER_DMG" receiver "$VERSION" "$VERSION" "$RUNNER_TEMP/baseline"
-          echo "sender_sha256=$(shasum -a 256 "dist/$SENDER_DMG" | cut -c1-64)" >> "$GITHUB_OUTPUT"
-          echo "receiver_sha256=$(shasum -a 256 "dist/$RECEIVER_DMG" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          # The digests of exactly the bytes verified above: every later job, and publication, holds
+          # the DMGs to these.
+          mkdir -p "$RUNNER_TEMP/mac-verified"
+          shasum -a 256 "dist/$SENDER_DMG" "dist/$RECEIVER_DMG" > "$RUNNER_TEMP/mac-verified/verified-dmgs.sha256"
+          sender=$(grep " dist/$SENDER_DMG\$" "$RUNNER_TEMP/mac-verified/verified-dmgs.sha256" | cut -c1-64)
+          receiver=$(grep " dist/$RECEIVER_DMG\$" "$RUNNER_TEMP/mac-verified/verified-dmgs.sha256" | cut -c1-64)
+          [[ "$sender" =~ ^[0-9a-f]{64}$ && "$receiver" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no digest for a verified DMG"; exit 1; }
+          { echo "sender_sha256=$sender"; echo "receiver_sha256=$receiver"; } >> "$GITHUB_OUTPUT"
+      # Publication reads the candidate's digests from here, not from the release state: it lets the
+      # shipped DMGs skip the MeowTailnet identity check only when they are these bytes (review
+      # R-011 Medium 2). A run holds one artifact of a name and no job may overwrite it
+      # (check-release-workflows.rb), so an earlier job that took the name fails this upload.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-verified-dmgs
+          path: ${{ runner.temp }}/mac-verified/verified-dmgs.sha256
+          retention-days: 30
+          if-no-files-found: error
 
   sign-feeds:
     needs: verify-artifacts
@@ -410,7 +426,8 @@ jobs:
         run: |
           set -euo pipefail
           . scripts/release/baseline.env
-          printf '%s  %s\n' "$SENDER_SHA256" "dist/$SENDER_DMG" "$RECEIVER_SHA256" "dist/$RECEIVER_DMG" | shasum -a 256 -c -
+          [[ "$SENDER_SHA256" =~ ^[0-9a-f]{64}$ && "$RECEIVER_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::verify-artifacts reported no digests"; exit 1; }
+          printf '%s  %s\n' "$SENDER_SHA256" "dist/$SENDER_DMG" "$RECEIVER_SHA256" "dist/$RECEIVER_DMG" | shasum -a 256 --strict -c -
           curl -fsSL -o "$RUNNER_TEMP/sparkle.tar.xz" \
             "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_TOOLS_VERSION}/Sparkle-${SPARKLE_TOOLS_VERSION}.tar.xz"
           echo "${SPARKLE_TOOLS_SHA256}  $RUNNER_TEMP/sparkle.tar.xz" | shasum -a 256 -c -
@@ -439,6 +456,9 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
+    outputs:
+      sender_feed_sha256: ${{ steps.verify.outputs.sender_feed_sha256 }}
+      receiver_feed_sha256: ${{ steps.verify.outputs.receiver_feed_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -456,6 +476,7 @@ jobs:
           name: feeds
           path: dist
       - name: Verify both feeds against the PUBLISHED key
+        id: verify
         env:
           VERSION: ${{ inputs.version }}
           SENDER_SHA256: ${{ needs.verify-artifacts.outputs.sender_sha256 }}
@@ -469,13 +490,14 @@ jobs:
             select_app "$role"
             scripts/release/verify-feed.sh "dist/$FEED" "dist/$DMG" "$(cat "$RUNNER_TEMP/baseline/$role.key")" "$VERSION" "$VERSION" \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$DMG"
+            echo "${role}_feed_sha256=$(shasum -a 256 "dist/$FEED" | cut -c1-64)" >> "$GITHUB_OUTPUT"
           done
 
   # The verified DMGs and feeds, with their SHA-256s and this run's id (the
   # publish workflow downloads exactly these), become the Mac record of the
   # candidate: approved (ready), since the Mac has no store review.
   record:
-    needs: verify-feeds
+    needs: [verify-artifacts, verify-feeds]
     if: always()
     runs-on: ubuntu-latest
     environment: release-state
@@ -511,6 +533,10 @@ jobs:
           SHA: ${{ inputs.sha }}
           RESULT: ${{ needs.verify-feeds.result }}
           RUN_ID: ${{ github.run_id }}
+          SENDER_SHA256: ${{ needs.verify-artifacts.outputs.sender_sha256 }}
+          RECEIVER_SHA256: ${{ needs.verify-artifacts.outputs.receiver_sha256 }}
+          SENDER_FEED_SHA256: ${{ needs.verify-feeds.outputs.sender_feed_sha256 }}
+          RECEIVER_FEED_SHA256: ${{ needs.verify-feeds.outputs.receiver_feed_sha256 }}
         run: |
           set -euo pipefail
           state() { scripts/release/release-state.sh "$VERSION" "$@"; }
@@ -518,8 +544,21 @@ jobs:
             state record STATE --platform mac --stage failed --sha "$SHA" --set "blockers=Mac pipeline $RESULT (run $RUN_ID)"
             exit 1
           fi
+          # Recorded are exactly the four files verify-artifacts and verify-feeds checked, as those
+          # jobs saw them: this job downloaded by pattern, so anything else is refused.
+          # A missing digest would make a malformed line, which plain `shasum -c` skips with a warning
+          # (review R-017 Medium 2): each must be a digest, and --strict refuses any malformed line.
+          . scripts/release/baseline.env
+          for d in "$SENDER_SHA256" "$RECEIVER_SHA256" "$SENDER_FEED_SHA256" "$RECEIVER_FEED_SHA256"; do
+            [[ "$d" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::a verified file has no digest"; exit 1; }
+          done
+          printf '%s  %s\n' "$SENDER_SHA256" "dist/$SENDER_DMG" "$RECEIVER_SHA256" "dist/$RECEIVER_DMG" \
+            "$SENDER_FEED_SHA256" "dist/$SENDER_FEED" "$RECEIVER_FEED_SHA256" "dist/$RECEIVER_FEED" | shasum -a 256 --strict -c -
+          present=$(cd dist && find . -type f | sed 's#^\./##' | LC_ALL=C sort | paste -sd' ' -)
+          want=$(printf '%s\n' "$SENDER_DMG" "$RECEIVER_DMG" "$SENDER_FEED" "$RECEIVER_FEED" | LC_ALL=C sort | paste -sd' ' -)
+          [ "$present" = "$want" ] || { echo "::error::dist holds '$present', expected '$want'"; exit 1; }
           artifacts=()
-          for f in dist/*.dmg dist/*.xml; do artifacts+=(--artifact "$f"); done
+          for f in "$SENDER_DMG" "$RECEIVER_DMG" "$SENDER_FEED" "$RECEIVER_FEED"; do artifacts+=(--artifact "dist/$f"); done
           for stage in signed uploaded approved; do
             state record STATE --platform mac --stage "$stage" --sha "$SHA" --set "build=$VERSION" --set "runId=$RUN_ID" "${artifacts[@]}"
           done
