@@ -253,6 +253,124 @@
     {
       "messages" : [
         {
+          "grant" : {
+            "caps" : [
+              "browse",
+              "download"
+            ],
+            "duration" : "session",
+            "hidden" : false,
+            "scope" : "selectedFolders"
+          },
+          "op" : "state",
+          "roots" : [
+            {
+              "id" : "shared",
+              "name" : "Shared With Android"
+            }
+          ],
+          "state" : "ready",
+          "type" : "files"
+        }
+      ],
+      "step" : "files granted"
+    },
+    {
+      "messages" : [
+        {
+          "entries" : [
+            {
+              "dir" : true,
+              "kind" : "folder",
+              "made" : 1700000000,
+              "mod" : 1700000000,
+              "name" : "Photos"
+            },
+            {
+              "dir" : false,
+              "kind" : "text",
+              "made" : 1700000000,
+              "mod" : 1700000000,
+              "name" : "notes.txt",
+              "size" : 19
+            }
+          ],
+          "ok" : true,
+          "op" : "list",
+          "path" : [
+
+          ],
+          "req" : 3,
+          "root" : "shared",
+          "type" : "files"
+        }
+      ],
+      "step" : "files list"
+    },
+    {
+      "messages" : [
+        {
+          "mime" : "text\/plain",
+          "mod" : 1700000000,
+          "name" : "notes.txt",
+          "ok" : true,
+          "op" : "download",
+          "req" : 4,
+          "size" : 19,
+          "type" : "files",
+          "uti" : "public.plain-text",
+          "x" : 1
+        }
+      ],
+      "step" : "files download"
+    },
+    {
+      "messages" : [
+        {
+          "d" : "SGVsbG8gZnJvbSB0aGUgTWFjCg==",
+          "o" : 0,
+          "op" : "data",
+          "type" : "files",
+          "x" : 1
+        },
+        {
+          "n" : 19,
+          "o" : 0,
+          "ok" : true,
+          "op" : "read",
+          "req" : 5,
+          "sha" : "9e6bb2798458d74c",
+          "type" : "files",
+          "x" : 1
+        }
+      ],
+      "step" : "files read"
+    },
+    {
+      "messages" : [
+        {
+          "ok" : true,
+          "op" : "state",
+          "state" : "revoked",
+          "type" : "files"
+        }
+      ],
+      "step" : "files revoked"
+    },
+    {
+      "messages" : [
+        {
+          "op" : "state",
+          "req" : 6,
+          "state" : "asking",
+          "type" : "files"
+        }
+      ],
+      "step" : "files asking again"
+    },
+    {
+      "messages" : [
+        {
           "op" : "state",
           "state" : "denied",
           "type" : "files"
@@ -266,7 +384,7 @@
           "error" : "denied",
           "ok" : false,
           "op" : "list",
-          "req" : 3,
+          "req" : 7,
           "type" : "files"
         }
       ],

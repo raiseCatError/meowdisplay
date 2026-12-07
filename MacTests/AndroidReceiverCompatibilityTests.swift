@@ -8,7 +8,9 @@ import XCTest
 /// Mac locking and unlocking, Video Off and On (the app's handler stood in by
 /// `setVideoEnabled`, which it ends in), Audio Off and On, and a Max Frame Rate request: the
 /// requests 2.0 sends that the sender answers itself. Then what 2.0 asks of Remote Finder (Files
-/// switch off, the owner asked, the owner declining, a listing after that) and its clipboard join
+/// switch off, the owner asked and allowing read-only: the folder list, a folder's listing and a
+/// file downloaded, over a temporary folder of the test's own with fixed dates; then the owner
+/// revoking, 2.0 asking again, the owner declining, a listing after that) and its clipboard join
 /// (answered by a `ClipboardHub` of the test's own, with this Mac's clipboard sharing at its
 /// default, off). The receiver's hello is exactly what Android 2.0.0 sends
 /// (`ReceiverMessages.hello` in its core; the CI harness checks that against the tag).
@@ -91,9 +93,32 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         super.tearDown()
     }
 
+    /// The folder Remote Finder offers in the recording, never one of this Mac's: a file and a folder
+    /// with fixed dates, so a listing reads the same on every Mac.
+    static let sharedFolderName = "Shared With Android"
+    static let noteText = "Hello from the Mac\n"
+    static let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func makeSharedFolder() throws -> (root: URL, home: URL) {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(clipboardSuite, isDirectory: true)
+            .appendingPathComponent("home", isDirectory: true)
+        let root = home.appendingPathComponent(Self.sharedFolderName, isDirectory: true)
+        let photos = root.appendingPathComponent("Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        let note = root.appendingPathComponent("notes.txt")
+        try Data(Self.noteText.utf8).write(to: note)
+        for url in [note, photos, root] {
+            try FileManager.default.setAttributes([.creationDate: Self.fixedDate, .modificationDate: Self.fixedDate],
+                                                  ofItemAtPath: url.path)
+        }
+        return (root, home)
+    }
+
     /// Every step's messages, in order, after the stand-ins.
     private func recordSession() async throws -> [[String: Any]] {
         let sender = try XCTUnwrap(sender)
+        let shared = try makeSharedFolder()
+        try await sender.useRemoteFileRootsForTesting([RemoteFileRoot(id: "shared", path: shared.root.path)], home: shared.home)
         let hello = try JSONSerialization.data(withJSONObject: Self.androidHello)
         var steps: [[String: Any]] = []
         // The Mac's display list is built asynchronously (`sendMirrorDisplayState` asks
@@ -166,12 +191,13 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
 
         // Before Video On: that restarts capture, whose state messages arrive whenever it is up
         // (on a Mac that allows screen recording).
-        // Remote Finder, as 2.0 asks (`RemoteFilesWire.request`). Never granted here: a granted
-        // state lists this Mac's folders.
-        func files(_ op: String, req: Int) async throws {
+        // Remote Finder, as 2.0 asks (`RemoteFilesWire.request`). Granted below over the test's own
+        // folder (`useRemoteFileRootsForTesting`), never this Mac's.
+        func files(_ op: String, req: Int, _ body: [String: Any] = [:]) async throws {
             try await sender.receiveControlForTesting(try JSONSerialization.data(
-                withJSONObject: ["type": WireMessage.filesRequest, "op": op, "req": req]))
-            await sent.waitFor(WireMessage.files)
+                withJSONObject: body.merging(["type": WireMessage.filesRequest, "op": op, "req": req]) { $1 }))
+            // Answered on Remote Finder's own queue: wait for the reply to this request itself.
+            await sent.waitFor(WireMessage.files) { $0["req"] as? Int == req }
             try await sender.settleForTesting()
         }
         UserDefaults.standard.set(false, forKey: RemoteFilesPolicy.enabledKey)
@@ -184,11 +210,36 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         step("files asking")
         let firstAsk = await consent.first()
         let asked = try XCTUnwrap(firstAsk, "a state request with Files on asks the owner")
-        sender.resolveFilesConsent(nil, generation: asked)
-        await sent.waitFor(WireMessage.files)
+
+        // The owner allows this session read-only (the prompt's default): the folder list, a
+        // folder's listing and a file downloaded as 2.0's transfer queue fetches one.
+        sender.resolveFilesConsent(.session(), generation: asked)
+        await sent.waitFor(WireMessage.files) { $0["state"] as? String == "ready" }
+        try await sender.settleForTesting()
+        step("files granted")
+        try await files("list", req: 3, ["root": "shared", "path": [String]()])
+        step("files list")
+        try await files("download", req: 4, ["root": "shared", "path": ["notes.txt"], "purpose": "download"])
+        let download = step("files download")
+        let x = try XCTUnwrap(download.first { $0["op"] as? String == "download" }?["x"] as? Int, "the download is opened")
+        // Its first range: the bytes as `data`, then `read` with the range's digest.
+        try await files("read", req: 5, ["x": x, "o": 0, "n": 65_536])
+        step("files read")
+
+        // The owner revokes the session's access in Settings; 2.0 asks again and is declined.
+        sender.revokeFiles()
+        await sent.waitFor(WireMessage.files) { $0["state"] as? String == "revoked" }
+        try await sender.settleForTesting()
+        step("files revoked")
+        try await files("state", req: 6)
+        step("files asking again")
+        let secondAsk = await consent.second()
+        let askedAgain = try XCTUnwrap(secondAsk, "asking again after a revocation asks the owner again")
+        sender.resolveFilesConsent(nil, generation: askedAgain)
+        await sent.waitFor(WireMessage.files) { $0["state"] as? String == "denied" }
         try await sender.settleForTesting()
         step("files declined")
-        try await files("list", req: 3)
+        try await files("list", req: 7, ["root": "shared", "path": [String]()])
         step("files list declined")
 
         // The clipboard, as 2.0 joins it (`ClipboardModel`): the app's wiring, to a hub of its own.
@@ -294,6 +345,17 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         XCTAssertEqual(answered("files asking", WireMessage.files).compactMap { $0["state"] as? String }, ["asking"])
         XCTAssertEqual(answered("files declined", WireMessage.files).compactMap { $0["state"] as? String }, ["denied"])
         XCTAssertEqual(answered("files list declined", WireMessage.files).compactMap { $0["error"] as? String }, ["denied"])
+        XCTAssertEqual(answered("files revoked", WireMessage.files).compactMap { $0["state"] as? String }, ["revoked"])
+        XCTAssertEqual(answered("files asking again", WireMessage.files).compactMap { $0["state"] as? String }, ["asking"])
+        let granted = try XCTUnwrap(answered("files granted", WireMessage.files).first { $0["state"] as? String == "ready" })
+        XCTAssertEqual((granted["roots"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["shared"],
+                       "the granted state lists the test's folder, never this Mac's")
+        let entries = answered("files list", WireMessage.files).first?["entries"] as? [[String: Any]] ?? []
+        XCTAssertEqual(entries.compactMap { $0["name"] as? String }, ["Photos", "notes.txt"])
+        let read = answered("files read", WireMessage.files)
+        let data = read.filter { $0["op"] as? String == "data" }.compactMap { ($0["d"] as? String).flatMap { Data(base64Encoded: $0) } }
+        XCTAssertEqual(String(decoding: data.reduce(Data(), +), as: UTF8.self), Self.noteText, "the file arrives whole")
+        XCTAssertEqual(read.last?["op"] as? String, "read")
         XCTAssertEqual(answered("clipboard join", ClipboardWire.type).compactMap { $0["state"] as? String }, ["off"])
         let welcome = try XCTUnwrap(messages.first { $0["type"] as? String == "welcome" })
         XCTAssertLessThanOrEqual(try XCTUnwrap(welcome["min"] as? Int), 22, "Android 2.0 speaks pv 22")
@@ -353,6 +415,15 @@ private final class ConsentRequests: @unchecked Sendable {
         }
         return nil
     }
+
+    /// The generation of the second ask.
+    func second() async -> UInt64? {
+        for _ in 0..<200 {
+            if let second = lock.withLock({ generations.count >= 2 ? generations[1] : nil }) { return second }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return nil
+    }
 }
 
 private final class VideoRequests: @unchecked Sendable {
@@ -375,10 +446,11 @@ private final class RecordedFrames: @unchecked Sendable {
         }
     }
 
-    /// Waits (2 s at most) until a frame of `type` was sent: some answers come from another queue.
-    func waitFor(_ type: String) async {
+    /// Waits (2 s at most) until a frame of `type` (and matching `where`) was sent: some answers
+    /// come from another queue.
+    func waitFor(_ type: String, where matches: @escaping ([String: Any]) -> Bool = { _ in true }) async {
         for _ in 0..<200 {
-            if lock.withLock({ frames.contains { $0["type"] as? String == type } }) { return }
+            if lock.withLock({ frames.contains { $0["type"] as? String == type && matches($0) } }) { return }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }

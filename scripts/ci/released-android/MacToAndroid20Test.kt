@@ -15,8 +15,11 @@ import com.raisecaterror.meowdisplay.core.session.SessionEvent
 import com.raisecaterror.meowdisplay.core.session.StreamSettings
 import com.raisecaterror.meowdisplay.core.session.StreamSettingsWire
 import com.raisecaterror.meowdisplay.core.session.WireProtocol
+import com.raisecaterror.meowdisplay.core.workspace.RemoteFileKind
+import com.raisecaterror.meowdisplay.core.workspace.RemoteFileRoot
 import com.raisecaterror.meowdisplay.core.workspace.RemoteFilesReply
 import com.raisecaterror.meowdisplay.core.workspace.RemoteFilesWire
+import com.raisecaterror.meowdisplay.core.workspace.RemoteTransferQueue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -28,6 +31,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
 
 /**
  * Not part of the Android app. CI (the `android` job in .github/workflows/tests.yml) copies this
@@ -157,6 +162,38 @@ class MacToAndroid20Test {
         assertEquals(listOf("state" to "asking"), files("files asking").map { it.op to it.state })
         assertEquals(listOf("state" to "denied"), files("files declined").map { it.op to it.state })
         assertEquals(listOf(Triple("list", false, "denied")), files("files list declined").map { Triple(it.op, it.ok, it.error) })
+        // Granted read-only over the recording's own folder; later revoked and asked again (then declined, above).
+        assertEquals(listOf("state" to "revoked"), files("files revoked").map { it.op to it.state })
+        assertEquals(listOf("state" to "asking"), files("files asking again").map { it.op to it.state })
+        val granted = files("files granted").single { it.state == "ready" }
+        assertEquals(listOf(RemoteFileRoot("shared", "Shared With Android")), granted.roots)
+        val grant = requireNotNull(granted.grant) { "Android 2.0 reads no grant" }
+        assertFalse(grant.always)
+        assertFalse(grant.allFiles)
+        assertTrue(grant.readOnly && grant.canDownload)
+        val list = files("files list").single()
+        assertEquals("shared", list.root)
+        assertEquals(listOf("Photos" to RemoteFileKind.Folder, "notes.txt" to RemoteFileKind.Text), list.entries.map { it.name to it.kind })
+        val note = list.entries.single { it.name == "notes.txt" }
+        assertEquals(NOTE.size.toLong(), note.size)
+        assertEquals(FIXED_DATE, note.modified)
+        assertEquals(FIXED_DATE, note.created)
+        assertFalse(note.readOnly)
+        val download = files("files download").single()
+        assertEquals(Triple("download", "notes.txt", NOTE.size.toLong()), Triple(download.op, download.name, download.size))
+        assertEquals("text/plain", download.mime)
+        val x = requireNotNull(download.x)
+        // The range as 2.0's transfer queue takes it: every part for this transfer, then `read` with
+        // the range's digest, checked the way 2.0 checks it.
+        val read = files("files read")
+        val parts = read.filter { it.op == "data" }
+        assertTrue(parts.isNotEmpty() && parts.all { it.x == x })
+        val bytes = parts.fold(ByteArray(0)) { acc, part -> acc + Base64.getDecoder().decode(requireNotNull(part.dataBase64)) }
+        assertEquals(NOTE.toList(), bytes.toList())
+        val done = read.last()
+        assertEquals(listOf("read", true), listOf(done.op, done.ok))
+        assertEquals(0L to NOTE.size, done.offset to done.length)
+        assertEquals(RemoteTransferQueue.hex(MessageDigest.getInstance("SHA-256").digest(bytes), 8), done.sha)
         val clip = step("clipboard join").filter { it.type() == ClipboardWire.TYPE }
         assertEquals(listOf("state"), clip.map { it.getValue("op").jsonPrimitive.content })
         assertEquals(listOf("off"), clip.map { it.getValue("state").jsonPrimitive.content })
@@ -178,6 +215,9 @@ class MacToAndroid20Test {
     private companion object {
         const val ANDROID_ID = "11111111-2222-3333-4444-555555555555"
         const val MAC = "mac-under-test"
+        /** The recording's shared file (AndroidReceiverCompatibilityTests.noteText) and its fixed dates. */
+        val NOTE = "Hello from the Mac\n".toByteArray()
+        const val FIXED_DATE = 1_700_000_000L
         /** Sender messages Android 2.0.0 neither parses nor reads as a stream setting, so ignores. */
         val IGNORED_BY_20 = setOf("macDisplaySleep", "macLockState")
 

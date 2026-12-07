@@ -1019,6 +1019,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var suppressCaptureRecoveryTimerForTesting = false
     /// Every capture start fails, as on a Mac without Screen Recording permission (CI's runners).
     private var refuseCaptureForTesting = false
+    /// Remote Finder's folders and home folder, in place of the owner's (`useRemoteFileRootsForTesting`).
+    private var remoteFileRootsForTesting: (roots: [RemoteFileRoot], home: URL)?
     #endif
     // Display sleep and screen lock make every recovery attempt fail until
     // the user is back, so rounds are deferred instead of spent on them —
@@ -8990,6 +8992,12 @@ extension MacSender {
     private func ensureFileBrowser() -> RemoteFileBrowser {
         if let fileBrowser { return fileBrowser }
         let browser = RemoteFileBrowser()
+        #if DEBUG
+        if let override = remoteFileRootsForTesting {
+            browser.roots = { override.roots }
+            browser.home = override.home
+        }
+        #endif
         let selfBox = self.selfBox
         let queue = self.queue
         let generation = activeConnectionGeneration
@@ -9431,6 +9439,14 @@ extension MacSender {
     }
 
     struct CaptureRefusedForTesting: Error {}
+
+    /// Remote Finder offers `roots` (a test's own folders) instead of the folders the owner approved
+    /// in Settings, and checks protected locations against `home`. Only where files are: whether
+    /// and how much a device may see still comes from the owner's answer
+    /// (`resolveFilesConsent`) or the device's stored policy. Set before the first files request.
+    func useRemoteFileRootsForTesting(_ roots: [RemoteFileRoot], home: URL) async throws {
+        try await onQueue { $0.remoteFileRootsForTesting = (roots, home) }
+    }
 
     /// Waits for everything already queued on the sender queue.
     func settleForTesting() async throws {
