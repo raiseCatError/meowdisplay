@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-07",
+  "updated": "2026-12-07 session 6",
   "tasks": [
     {
       "id": "CI-01",
@@ -177,10 +177,10 @@
     {
       "id": "TS-07",
       "priority": "P2",
-      "title": "Publish a relay's peer record before the loopback connect (pre-existing, fails closed)",
-      "status": "open_owner",
+      "title": "Relay peer record vs. the app's accept (pre-existing, not observable)",
+      "status": "closed_by_analysis",
       "acceptance": "The app cannot accept a bridged loopback connection before its tailnet peer is recorded; deterministic test",
-      "evidence": "REVIEWS.md R-016 finding 2"
+      "evidence": "REVIEWS.md R-018, R-019, R-020; SESSION-6-LOG.md section 4. No production lookup can run before the record: all are at TLS .ready or later, which needs relayed bytes. Record-first redesign dropped (patches T7 scratch/23-mission/s6/ts07/redesign/)."
     },
     {
       "id": "PERF-02",
@@ -243,9 +243,13 @@
       "id": "AND-04",
       "priority": "P2",
       "title": "Android 2.0 gaps: granted Remote Finder, clipboard transfer, Window-mode workspace",
-      "status": "planned_needs_seams",
+      "status": "partial_two_of_three",
       "acceptance": "Each recorded and replayed in the v2.0.0 core through a DEBUG-only seam, consent path reviewed",
-      "evidence": "COMPATIBILITY.md session 5 (seam per gap)"
+      "evidence": "Granted Remote Finder: PR #383 6b33f78a. Clipboard transfer both directions: PR #384 7b8f2877 (stacked). Window Mode: deferred, needs an injectable capture/window-source protocol (SESSION-6-LOG.md section 5). Kotlin replay against v2.0.0 passes locally; no consent presenter injected.",
+      "prs": [
+        383,
+        384
+      ]
     }
   ]
 }

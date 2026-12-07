@@ -98,3 +98,25 @@ the next session can add each one with its own review:
 
 Remote Finder and clipboard are the next two to do, each in its own PR with a review of the consent path.
 No physical Android device was used.
+
+## Session 6 (2026-12-07): granted Remote Finder and clipboard transfer recorded; Window Mode deferred
+
+Corrections to the session 5 table:
+- The granted Remote Finder state on the wire is `state: "ready"`, not `granted`.
+- Clipboard needed **no** presenter. The owner's stored Always Allow policy (`ClipboardDevicePolicyStore`) is
+  the real production grant path. The recording sets that policy in a private defaults suite and turns the
+  hub on. No consent code path was added or bypassed.
+
+| Gap | PR | Seam | Replayed in v2.0.0's core |
+| --- | --- | --- | --- |
+| Granted Remote Finder | #383 (6b33f78a, base dev) | DEBUG-only `MacSender.useRemoteFileRootsForTesting` (roots and home); consent goes through `FileBrowserService` as in production | roots, read-only grant, entries (kinds, sizes, dates), download mime type, ranged read reassembled with 2.0's digest; revoke, ask again, decline |
+| Clipboard transfer | #384 (7b8f2877, stacked on #383) | none in product code: a `ClipboardHub` with its own pasteboard and defaults suite, wired as the app wires it | events parse and apply in order (`ClipboardSync`); inline text; a 28,000-byte range through `ClipBlobFetch` (range and whole digests); the Mac's read of Android's copy is one `ClipBlobWire.answer` serves; Android's copy lands on the Mac |
+| Window-mode workspace | none | the capture-engine protocol (unchanged from session 5): `WindowWorkspaceEngine` and `WindowBrowserService` use ScreenCaptureKit and Accessibility directly | not recorded; only the welcome's `workspaceFeatures` and the layout vectors |
+
+Evidence:
+- Swift compare mode passed 3 runs out of 3 on each branch.
+- Kotlin against v2.0.0, run locally the way CI's `android` job runs it: 5 tests, 0 failures. A mutant
+  with a corrupted clipboard range digest fails it.
+- Both fixtures were checked for paths, names and addresses from this Mac; none are present.
+
+No Android device, emulator or simulator was used.

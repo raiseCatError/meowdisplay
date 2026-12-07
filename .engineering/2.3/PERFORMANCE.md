@@ -108,3 +108,28 @@ Host only. Not measured on a device: an iPad's absolute numbers differ, but the 
 It applies only to QUIC sessions; TCP framing does not use the assembler. Test:
 `testInterleavedPartialFramesOnTwoChannelsEachArriveWhole` (partial video and audio frames interleaved across
 receives). CI builds and runs it. The local disk is below the build floor.
+
+## Session 6: what is retained after a frame (#381, d2102a14), and what was checked without change
+
+**#381 (stacked on #379, needs owner approval).** In place, removing a delivered frame's prefix keeps the
+buffer's allocation. A 6 MB keyframe that straddles reads leaves 7,328 KiB allocated until the buffer next
+drains (`malloc_zone_statistics`, T7 `scratch/23-mission/s6/qmem/`). The fix moves the remainder (at most the
+chunk just appended) into a fresh buffer:
+
+| Variant | Held after a 6 MB keyframe | 6 MB keyframe assembly |
+| --- | ---: | ---: |
+| dev (before #379) | n/a | 3.6-5.5 ms |
+| #379 alone | 7,328 KiB | 1.00-1.04 ms |
+| #379 + #381 | 1 KiB | 1.59-1.85 ms |
+| reserve the declared length (rejected) | 64 KiB | 0.86 ms |
+
+Rejected: reserving the declared length is faster, but a 4-byte header could then allocate up to 32 MiB
+before any payload arrives. #381's test fails without the fix (2,637,824 bytes held).
+
+**Checked, no change:**
+- The TCP deframer copies once per frame; there is no quadratic term.
+- Send backpressure is bounded: the queue has a byte cap, and the drop policy prefers non-keyframes.
+
+**Adaptive bitrate, fps and resolution: not tuned.** The simulated traces show weak spots under jitter and
+thermal ramps, but with no device trace there is no evidence that a change helps. That needs the #123
+hardware protocol.

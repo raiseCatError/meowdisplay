@@ -1,7 +1,30 @@
 # Handoff (read this first when resuming)
 
-Last updated: 2026-12-07, session 5 checkpoint. **Read SESSION-5-REPORT.md next**, then MERGE-MANIFEST.md,
-then SESSION-4-REPORT.md, SESSION-3-REPORT.md, SESSION-2-REPORT.md and FINAL-REPORT.md.
+Last updated: 2026-12-07, session 6 end. **Read SESSION-6-REPORT.md next**, then SESSION-6-LOG.md,
+SESSION-5-REPORT.md and MERGE-MANIFEST.md.
+
+## Session 6 heads
+
+dev = **04835458** (the authorized 9-PR stack, merged in order; integration run 47757079595 all green incl. Duo).
+
+| Branch | Head | PR | Worktree (`/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/...`) | State |
+| --- | --- | --- | --- | --- |
+| `perf/23-quic-media-assembly` | da4d4c43 | #379 (draft) | `23-perf-quic` | green; held (memory finding) |
+| `perf/23-quic-assembly-release` | d2102a14 | #381 (draft, stacked on #379) | `23-perf-quic2` | green; needs owner approval |
+| `feature/23-embedded-tailscale` | 8ad59b03 | #375 (draft) | `23-ts375` | a77e72ef green (47701552701); 8ad59b03 replaces the scanned dummy key (needs CI); not authorized to merge |
+| `feature/23-tailscale-release-integrity` | 9fc28b90 | #382 (draft, base #375's branch) | `23-tailscale` | 9fc28b90 fixes the bash 3.2 SIGTRAP in the notices build; CI pending |
+| `android/23-granted-remote-finder` | 6b33f78a | #383 (draft, base dev) | `23-android` | Swift + Kotlin pass locally |
+| `android/23-clipboard-transfer` | 7b8f2877 | #384 (draft, base #383's branch) | `23-android` | Swift + Kotlin pass locally |
+| `fix/23-tailnet-peer-record-first` | 17184cc5 | none, **not pushed, dropped** | `23-ts07` | TS-07 closed by analysis (R-020) |
+
+Do not merge: #374, #378 (stale integration candidates), #375 (owner), #379/#381 (owner decision on #381).
+
+Local runners this session:
+- Released Android core: T7 `scratch/23-mission/released-android/AndroidReceiver` (v2.0.0 extract). Copy the
+  fixtures and `scripts/ci/released-android/*.kt` in, then run
+  `t7run ./gradlew --no-daemon :core:test --tests 'com.raisecaterror.meowdisplay.core.MacToAndroid20Test'`.
+- Xcode in `23-android`: the project is generated with the pinned xcodegen (`scripts/ci/install-xcodegen.sh`).
+  DerivedData is `/Volumes/XcodeBuilds/DerivedData/23-android`.
 
 ## Session 5 heads
 

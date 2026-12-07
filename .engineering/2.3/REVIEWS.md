@@ -290,3 +290,56 @@ shutdown. The token check, per-peer slot and relay bound are unchanged.
 Evidence: widening the old window by 100 ms in a scratch copy fails the CI test 20 of 20. The fixed code passes
 300 of 300 runs, and 20 of 20 with the same window widened. The 54 tailnet host tests pass (swiftc + xctest,
 stable Xcode 27.1). Scripts: T7 `scratch/23-mission/s5/relay/`.
+
+## R-017 (2026-12-07, session 6): Codex, release integrity for #375 (`a77e72ef..bfcebe0e`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s6-release-integrity-{brief,codex}.md`. **No High.**
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| M1 | Medium | The iOS `build` job held the App Store Connect key | **Fixed** (02ddd99d): a `number` job alone reads the next build number with the key; `build` signs only and has no ASC secret (checker-enforced) |
+| M2 | Medium | A malformed digest line passes plain `shasum -c` | **Fixed** (02ddd99d): `--strict` plus 64-hex line checks in record, sign-feeds and publication. Confirmed locally: exit 0 without `--strict`, exit 1 with it |
+| M3 | Medium | Checker gaps: `\|\| :`, commented commands, default shells, verify-ipa outputs, bound-upload conditions, run-time artifact names, job/workflow env | **Fixed** (02ddd99d): a rule and a regression test for each; workflow checker tests 37 |
+| M4 | Medium | The recorded iOS build number was the build job's claim | **Fixed** (02ddd99d): `verify-ipa` reads bundle id, version and build from the IPA; `record` records what it read |
+| L1 | Low | `go list` in notices ignored the quiet-logs overlay | **Fixed** (02ddd99d) |
+| L2 | Low | Notice header ambiguity; artifact names collide on rerun | Accepted, documented: both fail closed. Tailnet artifacts are now named per `run_attempt` |
+
+## R-018 (2026-12-07, session 6): Codex, TS-07 record-first redesign (`2a5e559d`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s6-ts07-{brief.md,codex.log}`.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | Binding 127.0.0.1:0 and publishing before `connect()` lets a same-user `SO_REUSEADDR` wildcard bind take the port; a local socket that connects first would be named as the tailnet peer | Fixed in 17184cc5 (pending record, made live only after the bridge's own connect succeeds; impostor test, EADDRINUSE confirmed with a Python probe), then **dropped with the redesign** (R-020) |
+| 2 | Low | `closeAll()` can return while an in-flight delivery still has a visible record | Pre-existing start-before-cancel ordering; cleaned up through `onEnding`. Accepted |
+
+## R-019 (2026-12-07, session 6): Codex, TS-07 pending-record fix (`17184cc5`)
+
+Brief and output: T7 `scratch/23-mission/reviews/s6-ts07b-{brief.md,codex.log}`.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | A lookup waiting on a pending record can outlive the connection it was asked for: if that connection ends and the bridge's connect then succeeds on the reused tuple, the waiter returns the bridge's peer for the old connection. Source-level; not reproduced on Darwin | **Dropped with the redesign** (R-020) |
+| 2 | Low | The 1 s synchronous wait could stall the main actor or the `receiver.video` queue on a pending collision | Dropped with the redesign |
+| 3 | Low | The impostor test does not order lookup entry, accepts any error, and its bridge capture is a retain cycle | Dropped with the redesign |
+
+## R-020 (2026-12-07, session 6): Codex, TS-07 closure at `a77e72ef`
+
+Brief and output: T7 `scratch/23-mission/reviews/s6-ts07c-{brief.md,codex.log}`. **No actionable findings: close
+TS-07 by analysis and drop both redesign commits.**
+
+The accept-before-record gap exists at the TCP level, but no production lookup can observe it:
+
+- The Mac's remote connect-request looks up the peer in its pinned TLS `.ready` handler
+  (`Mac/OpenSidecarMacApp.swift` ~1891-1919).
+- The receiver holds incoming connections until TLS is ready and installs its path handler only when it adopts
+  the connection (`Shared/ReceiverPipelineActor.swift` ~602-641, 762-769). Its `.ready` work classifies the route
+  again (`Shared/StreamReceiver.swift` ~2854-2856). Both host effects run on one serial queue, and each looks
+  the peer up when it runs.
+- `.ready` needs handshake bytes. They flow only through the relay, which starts after the record
+  (`Shared/TailnetRelay.swift` ~175-194).
+
+This corrects R-016 finding 2: no caller refuses a connection because of the gap, and no label shows it
+transiently. The impostor issue (R-018) existed only in the redesign; the baseline publishes after the
+bridge's own `connect()` succeeds. Redesign patches: T7 `scratch/23-mission/s6/ts07/redesign/`; the local branch
+`fix/23-tailnet-peer-record-first` (worktree `23-ts07`) is not pushed.

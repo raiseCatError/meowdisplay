@@ -38,7 +38,9 @@ cancelled.
 Rule learned: a `workflow_dispatch` Tests run on dev shares the `tests-refs/heads/dev` concurrency group
 and displaced the pending dev push run for the same commit (47757053339, cancelled).
 
-Integration validation: Tests `workflow_dispatch` on dev 04835458 = run 47757079595 (see section 1b).
+Integration validation: Tests `workflow_dispatch` on dev 04835458 = run 47757079595: **all green**
+(changes, mac-tests, apple-builds, duo-tests (1) and (2), mac, android, release-tooling, press-kit). This is
+the complete suite, the full iPhone Duo UI suite in both shards, on the exact merged dev commit.
 
 ## 2. #379 (QUIC assembly): held, finding
 
@@ -76,3 +78,109 @@ most the chunk just appended) goes into a fresh buffer. 1 KiB held; 6 MB keyfram
   no PATH xcodegen in credentialed jobs, bound artifacts uploaded once, never overwritten). Release
   tooling suite 207 runs, 0 failures; workflow checker tests 32.
 - Codex review: brief/output T7 `scratch/23-mission/reviews/s6-release-integrity-*`.
+- Codex R-017 on a77e72ef..bfcebe0e (brief/output T7 `scratch/23-mission/reviews/s6-release-integrity-*`): no High.
+  M1 the iOS build job held the App Store Connect key; M2 malformed digest lines pass plain `shasum -c`
+  (confirmed locally: exit 0 with a malformed line, exit 1 with `--strict`); M3 checker gaps (`|| :`, commented
+  commands, default shells, verify-ipa outputs, bound-upload conditions, expression names, job/workflow env);
+  M4 the recorded build number was the build job's claim, not read from the IPA. Lows: overlay in `go list`;
+  notice header ambiguity and artifact-name collisions on rerun (both fail closed: accepted, documented).
+- 02ddd99d fixes all four Mediums and the overlay Low: `number` job (key only) / `build` (signing only, no ASC
+  key, read-only match) / `verify-ipa` (reads bundle id, version, build from the IPA; outputs bound to its check
+  step; artifact id must be numeric) / `upload` / `record` (records what verify-ipa read); `--strict` and
+  64-hex digest checks in record, sign-feeds and publication; checker rules for every M3 gap with regression
+  tests. Checker passes the real workflows; workflow checker tests 37 (the commit message says 42: wrong, 37 is
+  right); release suite 212 runs, 0 failures; check-notices OK on all three slices; packaging 37/37.
+- Pushed; draft PR #382 (base `feature/23-embedded-tailscale`), CI run 47762872191.
+- Left for the owner: `build` still runs in environment `ios-upload` (it references no ASC secret, enforced by
+  the checker); a signing-only environment is a repository settings change.
+
+## 4. TS-07 (relay peer-record race): closed by analysis, no product change
+
+A record-first redesign was built and tested (`fix/23-tailnet-peer-record-first`, 2a5e559d and 17184cc5 on
+a77e72ef, worktree T7 `worktrees/meowdisplay/23-ts07`): bind 127.0.0.1:0, publish a pending record, connect,
+mark it live; lookups wait up to 1 s on a pending record. Mutants failed its tests 20/20 and the relay class
+passed 100/100. Codex found a Medium in each version (R-018: a wildcard `SO_REUSEADDR` bind can take the bridge's
+port, fixed in 17184cc5; R-019: a waiting lookup can cross connection lifetimes on a reused tuple, plus a
+synchronous wait on the main actor or `receiver.video`).
+
+Then the question changed: can any production lookup observe the baseline's gap? Codex R-020 confirmed no.
+The Mac's connect-request and the receiver both look up the peer at TLS `.ready` or later. The receiver holds
+connections until TLS is ready, and `.ready` needs bytes that flow only after the record exists. R-016
+finding 2's "refuses a connection" was wrong: nothing refuses, and no label shows the gap even briefly.
+**Outcome: no bridge change. TS-07 closed by analysis; the redesign is dropped** (patches in T7
+`scratch/23-mission/s6/ts07/redesign/`, branch not pushed).
+
+## 5. Android 2.0 seams
+
+- **Remote Finder, granted** (AND-04a): draft PR #383 (`android/23-granted-remote-finder`, 6b33f78a, base dev).
+  - A DEBUG-only `MacSender.useRemoteFileRootsForTesting`; the product path is unchanged.
+  - The recording now covers the test folder granted read-only (`state: "ready"`), a listing, a download and a
+    ranged read. It then covers revocation, asking again and declining.
+  - Kotlin checks these against the v2.0.0 core: the roots, the read-only grant, entry kinds, sizes and dates,
+    the download's mime type, and the reassembled bytes with 2.0's range digest.
+  - No consent presenter was injected: the owner's grant goes through `FileBrowserService`'s own decision.
+  - CI run 47764818735: success (PR title). The Tests run was queued at the time of writing.
+- **Clipboard transfer** (AND-04b): draft PR #384 (`android/23-clipboard-transfer`, 7b8f2877, stacked on #383).
+  - The owner's stored Always Allow policy is the real grant path: no prompt, no presenter. The hub uses its
+    own pasteboard and defaults suite, never this Mac's clipboard.
+  - The recording covers join, ready, a small inline copy, and a 28,000-byte copy that Android reads as a
+    range. It also covers a 28,000-byte copy on Android: the Mac reads it back and it lands on the hub's
+    pasteboard.
+  - Event `at` is replaced by a fixed moment.
+  - Swift compare mode passed 3/3.
+  - Kotlin against v2.0.0 (locally, as CI runs it) passed 5 tests. A corrupted range digest fails it.
+  - Kotlin checks:
+    - the events parse and apply in order through `ClipboardSync`;
+    - the range is reassembled through `ClipBlobFetch`, with the range and whole digests;
+    - the Mac's read is one that 2.0's `ClipBlobWire.answer` serves.
+- **Window Mode: deferred, needs its own design.**
+  - `WindowWorkspaceEngine` and `WindowBrowserService` call ScreenCaptureKit and Accessibility directly. The
+    test host also has no screen-capture permission.
+  - Recording a 2.0 Window Mode session needs a capture and window-source protocol injected into both.
+    That is a capture-engine refactor, not a narrow seam.
+  - Today's coverage: the welcome's `workspaceFeatures`, and the layout vectors (`fixtures/workspace`) that
+    the 2.0 core replays.
+  - Not covered: the Window Mode message flow (window lists, workspace state, menus).
+
+## 6. CI at the end of the session
+
+- dev 04835458, integration run 47757079595: all green, both Duo shards included.
+- #379 da4d4c43: latest run 47758164671 success, Duo included. The earlier `ios-duo` failure did not recur.
+  Still **held** for the memory finding (section 2).
+- #381 d2102a14: run 47759755478 success. Needs owner approval.
+- #375 a77e72ef: run 47701552701 success. **Not merged** (owner).
+- #382 02ddd99d: run 47762872191 `tailnet-apps` failed in "Build MeowTailnet.xcframework from the pins": exit 133
+  (SIGTRAP), no output, about 2.5 min after `go mod verify`, on a cache miss.
+  - This was af2cd118's bug, not the runner's. The same crash happened locally under `t7run` (section 3 had
+    noted it as a t7run quirk).
+  - `~/Library/Logs/DiagnosticReports/bash-2026-12-07-*.ips` shows `/bin/bash` 3.2 with
+    `EXC_BREAKPOINT` / "BUG IN CLIENT OF LIBMALLOC: memory corruption of free block" in a fork child.
+  - The process died during `notices()`: NOTICES.txt was cut off after the gvisor section.
+  - Fix 9fc28b90: awk walks the directories and `find` runs in one xargs batch; no per-directory forks and
+    no growing string.
+  - Its output equals the old algorithm's (a Python re-implementation over the 312-row package list:
+    35 = 35 files).
+  - Full build (macos ios ios-sim xcframework) under `t7run`: exit 0. NOTICES.txt is byte-identical to
+    the 10:12 build on all three slices; check-notices and verify-framework are OK. Build output: T7
+    `scratch/23-mission/s6/ts-build`.
+- #383 6b33f78a and #384 7b8f2877: Tests runs queued.
+
+## 7. Secret scanning alert #1: false positive, fixture replaced
+
+- **Alert.** GitHub secret scanning alert #1 (`tailscale_api_key`, opened 2026-12-06) points at
+  `MacTests/IntegratedTailnetTests.swift:495` in commit 2f05ab38.
+- **What it is.** The value was `tskey-auth-should-never-be-used`, a made-up string in
+  `testTailscaleEnvironmentVariablesNeverReachTheNode`. That test sets `TS_AUTHKEY` and checks that
+  `TailnetLibrary.scrubTailscaleEnvironment()` removes it. It was never a real key. It only had a key's
+  `tskey-auth-` prefix. **This is a false positive.**
+- **Fix.** 8ad59b03 on `feature/23-embedded-tailscale` (#375's head is now **8ad59b03**) uses
+  `invalid-auth-fixture`. The scrub removes every `TS_*` variable by name, never by value, so the
+  assertions check the same thing. No other `tskey` string is on the branch.
+- **Test.** `IntegratedTailnetTests/testTailscaleEnvironmentVariablesNeverReachTheNode` passes. It was built
+  with the full MacTests source set (`scratch/23-mission/s6/ts375-full-only.sh`, log `s6/ts375-full.log`).
+- **Not done, by instruction.** History was not rewritten, so the old string stays in earlier commits. Secret
+  scanning was not disabled. The alert was left open: closing it as a false positive or "used in tests" is
+  the owner's call in GitHub's UI.
+- **Effect on #375.** Its head changed, so it needs a new CI run. #382's branch is based on a77e72ef and
+  still carries the old line in its tree. Merging into #375's branch takes the new line, because #382 does
+  not touch that file.
