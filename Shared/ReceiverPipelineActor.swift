@@ -174,11 +174,15 @@ actor ReceiverPipelineActor {
     /// too, so a QUIC Control stream's whole connection — Video and Audio
     /// included — can never outlive its place as the session connection.
     nonisolated let quicGroups: QUICReceiverGroupRegistry
+    /// How long each quick reconnect attempt waits, relative to `nextReconnectDelay`. Always 1 in
+    /// the apps; tests that only need the attempts to run out (about 23.5 s) shorten them.
+    nonisolated let reconnectDelayScale: Double
 
     init(queue: DispatchQueue, sendTargetBox: StreamReceiver.SendTargetBox,
          reconnectContext: ReconnectContext, uiEffects: UIEffects, hostEffects: HostControlEffects,
          framePipeline: ReceiverFramePipeline,
-         quicGroups: QUICReceiverGroupRegistry = QUICReceiverGroupRegistry()) {
+         quicGroups: QUICReceiverGroupRegistry = QUICReceiverGroupRegistry(),
+         reconnectDelayScale: Double = 1) {
         self.queue = queue
         self.sendTargetBox = sendTargetBox
         self.reconnectContext = reconnectContext
@@ -186,6 +190,7 @@ actor ReceiverPipelineActor {
         self.hostEffects = hostEffects
         self.framePipeline = framePipeline
         self.quicGroups = quicGroups
+        self.reconnectDelayScale = reconnectDelayScale
     }
 
     /// The one way this actor drops a connection: cancel it and, when it is
@@ -911,7 +916,7 @@ actor ReceiverPipelineActor {
         }
         knockOrDeferForLocalRoute(generation: generation)
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + delay)
+        timer.schedule(deadline: .now() + delay * reconnectDelayScale)
         timer.setEventHandler { [weak self] in
             Task { await self?.reconnectAttemptTimedOut(generation: generation) }
         }
