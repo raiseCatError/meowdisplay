@@ -433,12 +433,14 @@ actor ReceiverFramePipeline {
             return false
         }
         syncState.recordDataReceived(Date())
-        var assembler = mediaAssemblers[channel.rawValue] ?? QUICFrameAssembler(channel: channel)
+        // Taken out, not copied: while the dictionary still held it, each append copied every byte
+        // buffered so far (copy-on-write), quadratic in a keyframe's chunks
+        // (scripts/perf/quic-media-assembly-bench.swift).
+        var assembler = mediaAssemblers.removeValue(forKey: channel.rawValue) ?? QUICFrameAssembler(channel: channel)
         let payloads: [Data]
         do {
             payloads = try assembler.append(data)
         } catch {
-            mediaAssemblers[channel.rawValue] = nil
             failQUIC(connection, .protocolViolation, "\(channel) framing: \(error)")
             return false
         }

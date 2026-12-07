@@ -377,6 +377,26 @@ final class QUICReceiverAuthorityTests: XCTestCase {
         group.close(nil)
     }
 
+    /// Each channel keeps its own partial frame between receives (the pipeline takes a channel's
+    /// assembler out while it appends, then puts it back).
+    func testInterleavedPartialFramesOnTwoChannelsEachArriveWhole() async throws {
+        let (pipeline, recorder) = makeFramePipeline()
+        let group = try XCTUnwrap(admitGroup(QUICReceiverGroupRegistry()))
+        recorder.admit(true)
+        await pipeline.beginAdoption(generation: 1)
+        let state = Data(#"{"type":"videoState","enabled":true,"width":8,"height":8}"#.utf8)
+        let video = frame(state), audio = frame(audioConfig) + frame(audioConfig)
+        for (v, a) in [(0..<3, 0..<5), (3..<20, 5..<6), (20..<video.count, 6..<audio.count)] {
+            let videoOK = await pipeline.ingestQUICMedia(video.subdata(in: v), channel: .video, generation: 1, connection: group)
+            let audioOK = await pipeline.ingestQUICMedia(audio.subdata(in: a), channel: .audio, generation: 1, connection: group)
+            XCTAssertTrue(videoOK && audioOK)
+        }
+        XCTAssertEqual(recorder.controlMessages, [state])
+        XCTAssertEqual(recorder.audioPayloads, [audioConfig, audioConfig])
+        XCTAssertFalse(group.isClosed)
+        group.close(nil)
+    }
+
     func testVideoChannelMediaStateIsOrderedAndAllowedBeforeAdmission() async throws {
         let (pipeline, recorder) = makeFramePipeline()
         let group = try XCTUnwrap(admitGroup(QUICReceiverGroupRegistry()))
