@@ -1,8 +1,9 @@
 # iPhone Duo UI tests in Xcode Cloud
 
-Xcode Cloud runs the iPhone Duo UI tests on Apple's simulators. It runs the same three classes as
-the GitHub `ios-duo` job (`AdaptiveLayoutTests`, `DemoModeSmokeTests` and
-`LocalCalculatorTourTests`), with no live Mac (`MEOW_NO_LIVE_MAC=1`). The GitHub job stays as it is.
+Xcode Cloud runs the iPhone Duo UI tests on Apple's simulators. It runs the same classes as the
+GitHub `ios-duo` job (`AdaptiveLayoutTests` and `DemoModeSmokeTests`), with no live Mac
+(`MEOW_NO_LIVE_MAC=1`). The GitHub job stays as it is. `LocalCalculatorTourTests` is an on-demand
+screenshot tour: run it with `-only-testing:OpenSidecariOSUITests/LocalCalculatorTourTests`.
 
 ## What is in the repository
 
