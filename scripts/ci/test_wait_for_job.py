@@ -17,16 +17,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 STEP = "Upload the simulator products"
+UPLOAD_LABEL = STEP + " (attempt ${{ github.run_attempt }})"
 
 
 def job(status="completed", conclusion="success", attempt=1, name="apple-builds", steps=None):
     if steps is None:
         # A finished job's upload step ended as the job did (skipped, here, when the job was).
-        steps = [] if status != "completed" else [step(conclusion or "unknown")]
+        steps = [] if status != "completed" else [step(conclusion or "unknown", attempt=attempt)]
     return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt, "steps": steps}
 
 
-def step(conclusion="success", status="completed", name=STEP):
+def step(conclusion="success", status="completed", name=None, attempt=1):
+    if name is None:
+        name = f"{STEP} (attempt {attempt})"
     return {"name": name, "status": status, "conclusion": conclusion if status == "completed" else None}
 
 
@@ -104,8 +107,15 @@ class Wait(unittest.TestCase):
 
     def test_a_reused_earlier_attempt_names_that_attempt(self):
         # Re-running only ios-duo keeps attempt 1's apple-builds and its artifact.
-        passed, _, attempt = FakeRun([[job(attempt=1), job("in_progress", None, 2, "ios-duo")]]).wait()
+        passed, _, attempt = FakeRun([[job(attempt=2, steps=[step(attempt=1)]), job("in_progress", None, 2, "ios-duo")]]).wait()
         self.assertEqual((passed, attempt), (True, 1))
+
+    def test_missing_invalid_or_future_upload_attempt_fails_closed(self):
+        for label in [STEP, f"{STEP} (attempt 0)", f"{STEP} (attempt 3)", f"{STEP} (attempt x)"]:
+            with self.subTest(label=label):
+                passed, _, attempt = FakeRun([[job(attempt=2, steps=[step(name=label)])]]).wait()
+                self.assertFalse(passed)
+                self.assertIsNone(attempt)
 
     def test_a_job_that_never_appears_fails_after_the_grace_period(self):
         run = FakeRun([[job(name="mac-tests")]])
@@ -179,8 +189,8 @@ class Workflow(unittest.TestCase):
         self.assertIn(f"python3 -I scripts/ci/wait_for_job.py apple-builds \"{STEP}\" \"$GITHUB_OUTPUT\"", duo)
         # The step it waits for is apple-builds' upload, and nothing it needs comes after it.
         builds = self.block("apple-builds")
-        self.assertIn(f"- name: {STEP}\n", builds)
-        after = builds[builds.index(f"- name: {STEP}\n"):]
+        self.assertIn(f"- name: {UPLOAD_LABEL}\n", builds)
+        after = builds[builds.index(f"- name: {UPLOAD_LABEL}\n"):]
         self.assertNotIn("ios-sim-products", after[after.index("\n      - name:", 10):])
         self.assertIn("name: ios-sim-products-${{ steps.build.outputs.attempt }}", duo)
         self.assertIn("actions: read", duo)
@@ -195,7 +205,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("name: ios-sim-products-${{ github.run_attempt }}", builds)
         self.assertIn("if-no-files-found: error", builds)
         # The iOS build runs whenever ios-duo might, so its products always exist for it.
-        upload_if = re.search(r"- name: Upload the simulator products\n\s+if: \$\{\{ (.*?) \}\}", builds).group(1)
+        upload_if = re.search(re.escape(f"- name: {UPLOAD_LABEL}") + r"\n\s+if: \$\{\{ (.*?) \}\}", builds).group(1)
         duo_if = re.search(r"^    if: \$\{\{ (.*?) \}\}$", self.block("ios-duo"), re.M).group(1)
         self.assertIn("needs.changes.result != 'success'", upload_if)
         self.assertIn("needs.changes.outputs.ios_ui != 'false'", upload_if)
