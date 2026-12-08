@@ -450,7 +450,7 @@ jobs:
           ls "$products"/*.xctestrun
           tar -C "$products" -czf "$RUNNER_TEMP/ios-sim-products.tgz" .
           ls -lh "$RUNNER_TEMP/ios-sim-products.tgz"
-      - name: Upload the simulator products
+      - name: Upload the simulator products (attempt ${{ github.run_attempt }})
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
