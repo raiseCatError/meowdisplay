@@ -2,6 +2,8 @@
 
 ## Session 7 QA handoff
 
+**Installation, 8 December:** see [SESSION-7-INSTALL.md](SESSION-7-INSTALL.md). Mac sender installed; Mac receiver and iPhone builds wait on T7Tmp space.
+
 **Integration review and owner prep, 8 December.** Use the [independent review ranges and two-device sequence](SESSION-7-QA.md#owner-pass--8-december-2026) and [development-signed build procedure](SESSION-7-OWNER-BUILD.md). Hardware confirmed for this pass: M2 MacBook Air and iPhone 14 Pro Max. No installable device artifact was retained by the verified CI run. T7Tmp is below its floor. First clear the storage prerequisite through owner-managed space, then compare existing signing identities before preparing an in-place update. The next independent verdict, physical installation, enrollment and integrations each remain pending.
 
 Start with [SESSION-7-REPORT.md](SESSION-7-REPORT.md). The combined candidate is `codex/23-session7-qa` at `3576db03b354223ca8a93585512c3e2992dc738d`. Full development CI passed. Both Android compatibility PRs merged into `dev` at `710451ec8d9eff0f369dbd9dff8eb30609ac6230`. Drafts #375, #382 and #385 are ready for owner review. Draft #387 separately fixes the CI artifact lookup on partial reruns. The next action is to review the exact ranges and run [physical QA](SESSION-7-QA.md) on this candidate.
