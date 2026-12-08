@@ -6,16 +6,18 @@ Version 2.3.0 (9000103), Debug, Xcode 27.1 (27A9275).
 
 ## State
 
-| App | Build | Installed |
+| App | Installed (2.3.0, 9000103) | Launch check |
 | --- | --- | --- |
-| Mac sender | succeeded | yes, `~/Applications/MeowDisplay Dev.app`, launched and running |
-| Mac receiver | interrupted at 16:16 | no |
-| iPhone receiver | not started | no (phone still has 2.2.1 build 1, a developer install) |
+| Mac sender | `~/Applications/MeowDisplay Dev.app` | running |
+| Mac receiver | `~/Applications/MeowDisplay Receiver Dev.app` (first install) | launched, then quit |
+| iPhone receiver | iPhone 14 Pro Max, in place over 2.2.1 (1) | not verified, phone was locked |
 
-The previous builder's script was interrupted during the receiver build. It had also been started
-while `t7run --check` refused (T7Tmp 2.8 GiB free, floor 5 GiB). T7Tmp is full inside its disk image;
-the physical T7 has 222 GiB free and XcodeBuilds 146 GiB. The remaining two builds wait for the owner.
-Smallest proposed cleanup: `/Volumes/T7Tmp/ai-dev/caches/go-build` (4.1 GiB, rebuildable cache).
+The previous builder's script was interrupted during the receiver build. With owner approval,
+`/Volumes/T7Tmp/ai-dev/caches/go-build` was deleted (T7Tmp 2.8 to 6.9 GiB free), then both remaining
+builds ran through `t7run`. Receiver and iPhone apps are signed by team `CZ8BW9J896` with Apple
+Development; the iPhone profile includes the phone and expires 2027-09-29. Their framework slices show
+the same one-byte difference described below. A copy of the phone app's `Library` from before the
+update is in `rollback/phone-data-2.2.1`; there is no copy of the 2.2.1 phone binary.
 
 ## Sender verification
 

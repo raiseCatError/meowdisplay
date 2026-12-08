@@ -2,7 +2,7 @@
 
 ## Session 7 QA handoff
 
-**Installation, 8 December:** see [SESSION-7-INSTALL.md](SESSION-7-INSTALL.md). Mac sender installed; Mac receiver and iPhone builds wait on T7Tmp space.
+**Installation, 8 December:** see [SESSION-7-INSTALL.md](SESSION-7-INSTALL.md). all three QA apps are installed; owner QA is next.
 
 **Integration review and owner prep, 8 December.** Use the [independent review ranges and two-device sequence](SESSION-7-QA.md#owner-pass--8-december-2026) and [development-signed build procedure](SESSION-7-OWNER-BUILD.md). Hardware confirmed for this pass: M2 MacBook Air and iPhone 14 Pro Max. No installable device artifact was retained by the verified CI run. T7Tmp is below its floor. First clear the storage prerequisite through owner-managed space, then compare existing signing identities before preparing an in-place update. The next independent verdict, physical installation, enrollment and integrations each remain pending.
 
