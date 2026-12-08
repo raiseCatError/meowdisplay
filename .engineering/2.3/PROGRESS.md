@@ -47,3 +47,8 @@
 ## 2026-12-08, session 7 QA handoff
 
 The two Android PRs merged. #375, #382 and #385 remain drafts. Combined 3576db03 passed full development CI. See [SESSION-7-REPORT.md](SESSION-7-REPORT.md) for exact heads, reviews, benchmarks, owner gates and the device QA plan.
+
+
+## 2026-12-08, integration review and owner QA preparation
+
+Reverified all four open draft heads, the complete candidate tree, the exact adaptive file/blob comparison and five successful CI runs. Added the exact reviewer ranges, the separate #387 approval packet and the confirmed MacBook/iPhone run order to SESSION-7-QA.md. SESSION-7-OWNER-BUILD.md provides guarded, fail-closed development builds for all three apps and preservation checks. Candidate CI retained only simulator test products. Space guard refused local work at 2,966,552 KiB free on T7Tmp. The owner build instructions were checked against the pinned source and shell syntax, without executing a build. The 2.2.2 plan and environment migration retain their separate approvals. No new CI run, device action or release action was needed.
