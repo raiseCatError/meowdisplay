@@ -55,7 +55,11 @@ def completed_upload(job: dict, step: str) -> Optional[tuple[str, int]]:
     for entry in job.get("steps") or []:
         match = re.fullmatch(pattern, entry.get("name", ""))
         if match and entry.get("status") == "completed":
-            return entry.get("conclusion") or "unknown", int(match[1])
+            attempt = int(match[1])
+            latest = job.get("run_attempt")
+            if not isinstance(latest, int) or attempt > latest:
+                return "inconsistent upload and job attempts", attempt
+            return entry.get("conclusion") or "unknown", attempt
     return None
 
 
@@ -87,9 +91,6 @@ def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float,
                     why = (f"{name}'s step \"{step}\" is {done}" if done is not None
                            else f"{name} is {job.get('conclusion')} without its step \"{step}\" passing")
                     return False, why, None
-                latest = job.get("run_attempt")
-                if not isinstance(latest, int) or not 1 <= attempt <= latest:
-                    return False, f"{name} has inconsistent upload and job attempts", None
                 return True, f"{name}'s step \"{step}\" passed (attempt {attempt}) after {int(elapsed)} s", attempt
             else:
                 state = job.get("status")

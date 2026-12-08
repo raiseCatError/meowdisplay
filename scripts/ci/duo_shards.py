@@ -49,6 +49,11 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+# Isolated (-I) CI invocations still need the modules next to this script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ui_selection
+import wait_for_job
+
 TARGET = "OpenSidecariOSUITests"
 SHARDS = (1, 2)
 SHARD_JOB = "duo-tests"
@@ -105,10 +110,6 @@ PLATFORM_MARK = "platform-suite"
 
 
 def ci_classes() -> tuple[str, ...]:
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import ui_selection
     return ui_selection.CI_CLASSES
 
 
@@ -184,12 +185,13 @@ def plan(shard: int, chosen: list[str], methods: list[str], platform: bool = Fal
 
 def verdict(jobs: list[dict], plans: dict[int, dict[str, str]]) -> tuple[bool, str, int | None]:
     """(passed, why, apple-builds' attempt) from the run's latest jobs and each shard's plan."""
-    builds = [j for j in jobs if j.get("name") == BUILDS_JOB]
-    if not builds:
+    producer = wait_for_job.find(jobs, BUILDS_JOB)
+    if producer is None:
         return False, f"{BUILDS_JOB} is missing", None
-    built = max(j.get("run_attempt") or 0 for j in builds)
-    if built < 1:
-        return False, f"{BUILDS_JOB} has no attempt number", None
+    upload = wait_for_job.completed_upload(producer, "Upload the simulator products")
+    if upload is None or upload[0] != "success":
+        return False, f"{BUILDS_JOB} has no verified simulator upload", None
+    built = upload[1]
     problems = []
     for shard in SHARDS:
         name = f"{SHARD_JOB} ({shard})"

@@ -23,6 +23,9 @@ PLANS = {s: duo_shards.plan(s, FULL, METHODS) for s in duo_shards.SHARDS}
 
 def job(name, conclusion="success", attempt=1, status="completed", tested=None, step="success"):
     out = {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt}
+    if name == "apple-builds":
+        out["steps"] = [{"name": f"Upload the simulator products (attempt {attempt})",
+                         "status": "completed", "conclusion": conclusion}]
     if name.startswith("duo-tests ("):
         products = attempt if tested is None else tested
         out["steps"] = [{"name": "Choose the UI tests", "conclusion": "success"},
@@ -254,6 +257,21 @@ class Verdict(unittest.TestCase):
         # A shard re-run after the build is fine; so is a re-run of both.
         self.assertEqual(duo_shards.verdict(passing(builds=1, shards=(1, 2)), PLANS)[0::2], (True, 1))
         self.assertEqual(duo_shards.verdict(passing(builds=2, shards=(2, 2)), PLANS)[0::2], (True, 2))
+
+    def test_copied_producer_keeps_its_original_upload_attempt(self):
+        jobs = passing(builds=1, shards=(2, 1), tested=1)
+        jobs[0]["run_attempt"] = 2
+        self.assertEqual(duo_shards.verdict(jobs, PLANS)[0::2], (True, 1))
+
+    def test_a_missing_failed_or_future_upload_cannot_validate_shards(self):
+        for steps in ([], [{"name": "Upload the simulator products (attempt 1)",
+                            "status": "completed", "conclusion": "failure"}],
+                      [{"name": "Upload the simulator products (attempt 2)",
+                        "status": "completed", "conclusion": "success"}]):
+            with self.subTest(steps=steps):
+                jobs = passing()
+                jobs[0]["steps"] = steps
+                self.assertFalse(duo_shards.verdict(jobs, PLANS)[0])
 
     def test_a_shard_that_tested_other_products_fails(self):
         # Re-run after the build, but it downloaded the older upload: its step says so.
