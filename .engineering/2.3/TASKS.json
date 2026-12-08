@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-07 session 7 takeover",
+  "updated": "2026-12-08 session 7 QA handoff",
   "tasks": [
     {
       "id": "CI-01",
@@ -20,7 +20,8 @@
       "depends": [
         "CI-01"
       ],
-      "evidence": "PR #363 runs 7, 8, 9 green (CI-RESULTS.md); probe #369 for non-Duo PRs. Not merged: owner decision."
+      "evidence": "PR #363 runs 7, 8, 9 green (CI-RESULTS.md); probe #369 for non-Duo PRs. Not merged: owner decision.",
+      "rerun_followup": "Draft #387 78b45022 fixes producer artifact identity for the downloader and verdict. Targeted aggregate rerun 48003763347 attempt 2 passed."
     },
     {
       "id": "CI-03",
@@ -154,9 +155,9 @@
       "id": "TS-04",
       "priority": "P0",
       "title": "Packaging and supply-chain review (Codex)",
-      "status": "reviewed_open_findings",
+      "status": "verified_development_artifacts_pending_owner",
       "acceptance": "Every finding fixed or recorded for the owner",
-      "evidence": "REVIEWS.md R-009 and R-011. Open: publication digest binding (R-011 2), iOS fresh-job verify (R-011 3), license text comparison (R-011 6), checker enforces order not execution (R-011 7)"
+      "evidence": "Release-integrity #382 6f6f8c64. Combined 3576db03 passed framework, patch, notices, true DMG fixture and workflow checks. Isolated IPA rehearsal used the same verifier. Final signed artifacts and environment actions: SESSION-7-REPORT.md."
     },
     {
       "id": "TS-05",
@@ -243,9 +244,9 @@
       "id": "AND-04",
       "priority": "P2",
       "title": "Android 2.0 gaps: granted Remote Finder, clipboard transfer, Window-mode workspace",
-      "status": "partial_two_of_three",
+      "status": "merged_two_paths_window_mode_needs_device",
       "acceptance": "Each recorded and replayed in the v2.0.0 core through a DEBUG-only seam, consent path reviewed",
-      "evidence": "Granted Remote Finder: PR #383 6b33f78a. Clipboard transfer both directions: PR #384 7b8f2877 (stacked). Window Mode: deferred, needs an injectable capture/window-source protocol (SESSION-6-LOG.md section 5). Kotlin replay against v2.0.0 passes locally; no consent presenter injected.",
+      "evidence": "Merged #383 cfcb8752 and #384 710451ec. Released v2.0.0 core replay and macOS host checks passed. Window Mode remains in SESSION-7-QA.md.",
       "prs": [
         383,
         384
@@ -255,9 +256,9 @@
       "id": "PERF-04",
       "priority": "P0",
       "title": "Verify adaptive behavior under mixed sender, network and thermal pressure",
-      "status": "verified_host_pending_combined_qa",
+      "status": "verified_host_and_combined_pending_device",
       "branch": "codex/23-adaptive-feedback",
-      "evidence": "SESSION-7-ADAPTIVE.md; aefe711610c74f58551de7a4134d54f5739cbda7; 147 focused macOS host tests; 44 Performance Lab selftests and golden comparison."
+      "evidence": "SESSION-7-ADAPTIVE.md and SESSION-7-REPORT.md. PR #385 and full QA 3576db03 passed. Final independent review and physical calibration remain."
     }
   ]
 }

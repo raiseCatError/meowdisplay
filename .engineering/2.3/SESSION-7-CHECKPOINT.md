@@ -143,3 +143,7 @@ The dev retry reached the artifact download and failed before UI tests. Apple's 
 #382 passed on attempt 2 at reconciled head 6f6f8c64131c648378fc8da735e17de87c55a53a, including tailnet-apps and both Duo shards. #387's hosted release-tooling job ran 204 CI tests successfully. The dev push is rebuilding producer and consumer together on attempt 3. The remaining tooling proof is a consumer-only rerun of 47991430502 and a successful download of attempt 1's artifact under the copied producer record.
 
 The historical dev run passed on attempt 3. On #387's first revision a real consumer-only rerun successfully downloaded attempt 1 under copied job attempt 2 and passed UI tests, but ios-duo's verdict independently compared the copied job's run_attempt. Corrected both consumers to use the same successful upload step in `78b45022a3fea93ea1694f77520ba342d3317790`. Replaying the actual failed aggregator's job records now passes on attempt 1. Eight in-memory verdict tests passed. One earlier local CLI regression created and automatically removed a temporary output under macOS TMPDIR before the test was excluded from subsequent local runs. The full CLI test runs in hosted CI. Check 48003763347 at the final head, then rerun just ios-duo to confirm the copied-record verdict. Product QA head stays 3576db03.
+
+### Session 7 handoff
+
+#382 passed on attempt 2. Dev passed on attempt 3. The final #387 aggregate-only rerun passed on attempt 2. See [SESSION-7-REPORT.md](SESSION-7-REPORT.md) for final verification and owner actions.

@@ -1,10 +1,8 @@
 # Handoff (read this first when resuming)
 
-## Current session 7 checkpoint
+## Session 7 QA handoff
 
-#383 and #384 are merged into dev at 710451ec8d9eff0f369dbd9dff8eb30609ac6230. The updated Tailscale PR heads are #375 `26ed01507ae8084e481ba9508712223e93d425ee` and #382 `6f6f8c64131c648378fc8da735e17de87c55a53a`. The combined QA branch `codex/23-session7-qa` is at `3576db03b354223ca8a93585512c3e2992dc738d`. Consult [SESSION-7-CHECKPOINT.md](SESSION-7-CHECKPOINT.md) for CI and remaining owner gates.
-
-Adaptive implementation and regression results are in [SESSION-7-ADAPTIVE.md](SESSION-7-ADAPTIVE.md), with the physical test matrix in [SESSION-7-QA.md](SESSION-7-QA.md). See [SESSION-7-ENVIRONMENTS.md](SESSION-7-ENVIRONMENTS.md) for the signing/upload split and [SESSION-7-HOTFIX.md](SESSION-7-HOTFIX.md) for the #370 Mac-only hotfix plan.
+Start with [SESSION-7-REPORT.md](SESSION-7-REPORT.md). The combined candidate is `codex/23-session7-qa` at `3576db03b354223ca8a93585512c3e2992dc738d`. Full development CI passed. Both Android compatibility PRs merged into `dev` at `710451ec8d9eff0f369dbd9dff8eb30609ac6230`. Drafts #375, #382 and #385 are ready for owner review. Draft #387 separately fixes the CI artifact lookup on partial reruns. The next action is to review the exact ranges and run [physical QA](SESSION-7-QA.md) on this candidate.
 
 The earlier session snapshots below are retained for provenance.
 

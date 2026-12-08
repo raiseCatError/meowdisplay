@@ -43,3 +43,7 @@
 - Verified release isolation at the approved Finder source and merged #383 after current-base CI. #384 contains only the approved clipboard test, fixture and Kotlin replay. Current checks and merge evidence are tracked in SESSION-7-CHECKPOINT.md.
 - Corrected send-gate attribution and thermal state at reconnect in `aefe711610c74f58551de7a4134d54f5739cbda7`. See SESSION-7-ADAPTIVE.md for the independent findings, deterministic scenarios and hardware limits.
 - Prepared the isolated hotfix plan, owner environment migration and consolidated device QA. T7's free-space guard currently blocks further local builds. Hosted development CI remains available.
+
+## 2026-12-08, session 7 QA handoff
+
+The two Android PRs merged. #375, #382 and #385 remain drafts. Combined 3576db03 passed full development CI. See [SESSION-7-REPORT.md](SESSION-7-REPORT.md) for exact heads, reviews, benchmarks, owner gates and the device QA plan.
