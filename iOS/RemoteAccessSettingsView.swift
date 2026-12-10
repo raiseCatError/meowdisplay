@@ -67,7 +67,7 @@ struct RemoteAccessSettingsView: View {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
                 if !RemoteAddressSuggestion.connectsAutomatically {
-                    Text("On iPhone and iPad, Remote Access connects with the address saved above. An address your Mac shared appears there as Found Automatically, and is used only after you save it.")
+                    Text("On iPhone and iPad, Remote Access connects with the address saved above. Addresses your Mac shared appear there under Shared by Your Mac, and one is used only after you save it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -143,14 +143,19 @@ struct RemoteEndpointEditorView: View {
         return RemoteEndpointStore.endpoint(forPeerID: peerID, role: .receiverRole)?.host
     }
 
-    /// The address the selected Mac shared during an earlier connection, while its pin still
+    /// What the selected Mac shared about itself during an earlier connection, while its pin still
     /// matches and the report is fresh. Offered only, never saved or used by itself
     /// (`RemoteAddressSuggestion`).
-    private var suggestedHost: String? {
-        guard !peerID.isEmpty, AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
-              let entry = AutomaticRemoteEndpointStore(role: .receiverRole)
-                .entry(forPeerID: peerID, currentPin: TrustStore.receiverRole.pin(peerID: peerID)) else { return nil }
-        return RemoteAddressSuggestion.host(sharedNames: entry.names, sharedIPs: entry.ips, saved: savedHost)
+    private var sharedEntry: AutomaticRemoteEndpointStore.Entry? {
+        _ = storeRevision
+        guard !peerID.isEmpty, AutomaticRemoteAccessPreference.isEnabled(.receiverRole) else { return nil }
+        return AutomaticRemoteEndpointStore(role: .receiverRole)
+            .entry(forPeerID: peerID, currentPin: TrustStore.receiverRole.pin(peerID: peerID))
+    }
+
+    private func sharedCandidates(_ entry: AutomaticRemoteEndpointStore.Entry) -> [RemoteAddressCandidate] {
+        RemoteAddressSuggestion.candidates(sharedNames: entry.names, sharedIPs: entry.ips,
+                                           nodeIPs: entry.node ?? [], saved: savedHost)
     }
 
     var body: some View {
@@ -176,18 +181,20 @@ struct RemoteEndpointEditorView: View {
             }
 
             if !peerID.isEmpty {
-                if let suggestedHost {
-                    LabeledContent("Found Automatically") {
-                        Text(verbatim: suggestedHost).textSelection(.enabled)
+                if let entry = sharedEntry {
+                    let candidates = sharedCandidates(entry)
+                    if !candidates.isEmpty {
+                        Text("Shared by Your Mac")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(candidates) { candidate in
+                            sharedAddressRow(candidate)
+                        }
+                        Text("Last shared \(entry.updatedAt, format: .relative(presentation: .named)). An address only finds your Mac; whether it answers shows when you connect.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Button("Use This Address") {
-                        host = suggestedHost
-                        errorMessage = nil
-                        savedConfirmation = false
-                        UIAccessibility.post(notification: .announcement,
-                                             argument: String(localized: "Address filled in. Tap Save to use it."))
-                    }
-                    .accessibilityHint(Text("Fills in the address. Nothing is saved until you tap Save."))
                 }
 
                 // No port: this device always knocks on the Mac's connect-request port
@@ -220,6 +227,39 @@ struct RemoteEndpointEditorView: View {
                 Button("Remove Address", role: .destructive) { remove() }
                     .disabled(savedHost == nil)
             }
+        }
+    }
+
+    /// One shared address: where it comes from, and a tap that fills it in (never saves it).
+    @ViewBuilder
+    private func sharedAddressRow(_ candidate: RemoteAddressCandidate) -> some View {
+        let label = HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: candidate.host).textSelection(.enabled)
+                Text(candidate.source.label).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if candidate.isSaved {
+                Text("Saved").font(.caption).foregroundStyle(.secondary)
+            } else if host.caseInsensitiveCompare(candidate.host) == .orderedSame {
+                Text("Not Saved").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if candidate.isSaved {
+            label.accessibilityElement(children: .combine)
+        } else {
+            Button {
+                host = candidate.host
+                errorMessage = nil
+                savedConfirmation = false
+                UIAccessibility.post(notification: .announcement,
+                                     argument: String(localized: "Address filled in. Tap Save to use it."))
+            } label: {
+                label.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(Text("Fills in the address. Nothing is saved until you tap Save."))
         }
     }
 

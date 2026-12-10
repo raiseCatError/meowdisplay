@@ -26,14 +26,21 @@ enum RemoteEndpointsWire {
     struct Report: Equatable, Sendable {
         var names: [String] = []
         var ips: [String] = []
+        /// Which of `ips` belong to the reporting side's built-in Tailscale node (the rest are its
+        /// Tailscale app's). Additive `node` key: a receiver that ignores it still gets every address.
+        var node: [String] = []
 
         /// Nothing to report (no Tailscale, or automatic Remote Access turned off): the receiving
         /// side forgets what it learned from this peer.
         var isEmpty: Bool { names.isEmpty && ips.isEmpty }
     }
 
+    static let nodeField = "node"
+
     static func message(_ report: Report) -> [String: Any] {
-        ["type": type, "names": report.names, "ips": report.ips]
+        var message: [String: Any] = ["type": type, "names": report.names, "ips": report.ips]
+        if !report.node.isEmpty { message[nodeField] = report.node }
+        return message
     }
 
     /// The report in a control frame, filtered, or nil when the frame is dropped.
@@ -41,9 +48,16 @@ enum RemoteEndpointsWire {
         guard frame.count <= maxFrameBytes,
               let object = try? JSONSerialization.jsonObject(with: frame) as? [String: Any],
               object["type"] as? String == type,
-              let names = list(object["names"]), let ips = list(object["ips"]) else { return nil }
+              let names = list(object["names"]), let ips = list(object["ips"]),
+              let node = list(object[nodeField]) else { return nil }
         let kept = TailnetEndpointFilter.filter(names: names, addresses: ips, tailnet: tailnet)
-        return Report(names: kept.names, ips: kept.addresses)
+        return Report(names: kept.names, ips: kept.addresses, node: nodeSubset(node, of: kept.addresses))
+    }
+
+    /// The `node` entries that are also kept `ips`, in their normalized form.
+    static func nodeSubset(_ node: [String], of ips: [String]) -> [String] {
+        let normalized = Set(TailnetEndpointFilter.filter(names: [], addresses: node).addresses)
+        return ips.filter { normalized.contains($0) }
     }
 
     private static func list(_ value: Any?) -> [String]? {
@@ -82,7 +96,8 @@ extension RemoteEndpointsWire {
     static func ownReport(_ role: RolePreferences,
                           integrated: [String] = TailnetRoute.current?.tailnetAddresses ?? []) -> Report {
         guard AutomaticRemoteAccessPreference.isEnabled(role) else { return Report() }
-        return Report(ips: ownAddresses(system: TailnetInterfaces.current(), integrated: integrated))
+        let ips = ownAddresses(system: TailnetInterfaces.current(), integrated: integrated)
+        return Report(ips: ips, node: nodeSubset(integrated, of: ips))
     }
 
     /// The integrated node's addresses, then the system's tunnel addresses, IPv4 first, without
@@ -97,16 +112,19 @@ extension RemoteEndpointsWire {
     }
 }
 
-/// This side's own reports: once per connection, and never two within the peer's rate limit (a
-/// report the limit would drop is not sent; the next connection sends it).
+/// This side's own reports: once per connection and again whenever its addresses change (a
+/// built-in node that starts mid-session), never two within the peer's rate limit (a report the
+/// limit would drop waits for a later check).
 struct RemoteEndpointsOutbox: Equatable {
     private(set) var lastSentAt: TimeInterval?
     private(set) var lastConnection: UInt64?
+    private(set) var lastReport: RemoteEndpointsWire.Report?
 
-    mutating func shouldSend(connection: UInt64, now: TimeInterval) -> Bool {
-        if lastConnection == connection { return false }
+    mutating func shouldSend(connection: UInt64, report: RemoteEndpointsWire.Report, now: TimeInterval) -> Bool {
+        if lastConnection == connection, lastReport == report { return false }
         if let lastSentAt, now >= lastSentAt, now - lastSentAt < RemoteEndpointsWire.minInterval { return false }
         lastConnection = connection
+        lastReport = report
         lastSentAt = now
         return true
     }
