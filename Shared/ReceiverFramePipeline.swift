@@ -138,6 +138,9 @@ actor ReceiverFramePipeline {
         /// at) `CMSampleBufferCreateReady`. Decode/presentation (C4/D) and
         /// all per-frame telemetry stay entirely host-side.
         var presentationFrame: @Sendable (FrameMediaBox<CMSampleBuffer>, _ captureMs: Double?, _ sendMs: Double?) -> Void
+        /// A whole video frame stamped `snd` arrived (before decode): the host may receipt it to
+        /// the Mac (`VideoReceiptWire`, `VideoDeliveryWindow`).
+        var videoArrived: @Sendable (_ sendStamp: Int64) -> Void = { _ in }
         /// The live connection's `receive` reported an error. Treated
         /// exactly like EOF by the host — see the original `receive error`
         /// handling this replaces.
@@ -514,6 +517,7 @@ actor ReceiverFramePipeline {
             captureMs = meta["cap"] as? Double
             sendMs = meta["snd"] as? Double
         }
+        if let sendMs, sendMs.isFinite, abs(sendMs) < 1e15 { outputEffects.videoArrived(Int64(sendMs)) }
 
         var vclNALUs: [Data] = []
         // Codec-aware NAL classification — `codec` is the AUTHORITATIVE
