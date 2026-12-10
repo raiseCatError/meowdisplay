@@ -5177,6 +5177,21 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// device's identity changed (transportQUICFailed).
     private var quicDialUsedDiscoveryHint = false
 
+    /// The once-a-second log's receipt part: round trips this second and the window's state.
+    /// `rcpt(n p50 p95 max)` are milliseconds from send to receipt; `win(on out old holds)` says
+    /// whether receipts drive admission, how many frames await receipts and the oldest one's age.
+    static func deliveryLogSuffix(_ state: MacSenderPipelineState) -> String {
+        let trips = state.takeReceiptRoundTrips().sorted()
+        func pct(_ p: Double) -> String {
+            guard !trips.isEmpty else { return "-" }
+            return String(format: "%.0f", trips[min(trips.count - 1, Int((Double(trips.count) * p).rounded(.up)) - 1)])
+        }
+        let w = state.deliverySnapshot
+        return " rcpt(n=\(trips.count) p50=\(pct(0.5)) p95=\(pct(0.95)) max=\(trips.last.map { String(format: "%.0f", $0) } ?? "-"))"
+            + " win(on=\(w.active ? 1 : 0) out=\(w.outstanding) old=\(w.oldestAgeMs.map { String(format: "%.0f", $0) } ?? "-")"
+            + " base=\(w.baseRoundTripMs.map { String(format: "%.0f", $0) } ?? "-") holds=\(w.holds))"
+    }
+
     private func connect() {
         guard !stopped else { return }
         Log.info("connectDebug: senderStartRequested peer=\(endpointName)")
@@ -8631,7 +8646,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     + "audioMs(p50=\(String(format: "%.1f", audioP50)) p95=\(String(format: "%.1f", audioP95)) max=\(String(format: "%.1f", audioMax))) "
                     + "pendingAudio=\(self.pipelineState.pendingAudioSendsNow) "
                     + "protocol=\(protocolLabel) route=\(self.transportController.route?.rawValue ?? "none") "
-                    + "frames=\(frames) mbps=\(String(format: "%.2f", mbps))")
+                    + "frames=\(frames) mbps=\(String(format: "%.2f", mbps))"
+                    + Self.deliveryLogSuffix(self.pipelineState))
                 self.debugSCKWindow = 0
                 self.debugAdmittedWindow = 0
                 self.debugSendsStartedWindow = 0

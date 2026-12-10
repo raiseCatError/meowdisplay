@@ -309,6 +309,7 @@ targets:
       - Shared/LibTailscaleNode.swift
       - Shared/IntegratedTailnet.swift
       - Shared/TailnetRoute.swift
+      - Shared/QATestHooks.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift
       - Shared/MacSessionDiscovery.swift

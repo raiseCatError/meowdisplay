@@ -1,0 +1,62 @@
+{
+  "about": "Device QA cases (meowqa.py run). route: MEOW_ROUTE_POLICY; expectRoute: what the iPhone's Settings > Developer > Actual Route must read; expectMacRoute: the Mac journal's route; priority: the Mac's streamingPriority for this launch (auto = Balanced, preferLatency = Latency, preferFPS = Smoothness); shape: MEOW_QA_SHAPE on the Mac (built-in Tailscale path only); receiptGap: MEOW_QA_RECEIPT_GAP on the iPhone; limits: upper bounds on the latency summary; expect: session (default) or refused. A shaped case is an emulated condition on a real path, never a cellular measurement.",
+  "suites": {
+    "smoke": ["lan-balanced", "builtin-balanced"],
+    "routes": ["lan-balanced", "builtin-balanced", "external-balanced", "builtin-quic-refused"],
+    "latency": [
+      "builtin-latency", "builtin-balanced", "builtin-smoothness",
+      "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness",
+      "builtin-step-balanced", "builtin-stall-balanced", "builtin-receipt-gap-balanced"
+    ],
+    "full": [
+      "lan-balanced", "builtin-quic-refused", "external-balanced",
+      "builtin-latency", "builtin-balanced", "builtin-smoothness",
+      "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness",
+      "builtin-step-balanced", "builtin-stall-balanced", "builtin-receipt-gap-balanced",
+      "builtin-high-motion-8m-balanced"
+    ]
+  },
+  "cases": {
+    "lan-balanced": {"route": "local", "expectRoute": "LAN", "expectMacRoute": "LAN", "priority": "auto",
+                     "scenario": "mirror.frame-counter", "limits": {"receipt_p95_ms_p95": 250}},
+    "builtin-latency": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                        "priority": "preferLatency", "scenario": "mirror.frame-counter", "limits": {"receipt_p95_ms_p95": 300}},
+    "builtin-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                         "priority": "auto", "scenario": "mirror.frame-counter", "limits": {"receipt_p95_ms_p95": 350}},
+    "builtin-smoothness": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                           "priority": "preferFPS", "scenario": "mirror.frame-counter", "limits": {"receipt_p95_ms_p95": 450}},
+    "builtin-8m-latency": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                           "priority": "preferLatency", "shape": "rate=8000;delay=30;jitter=5",
+                           "scenario": "mirror.static-to-motion",
+                           "limits": {"receipt_p95_ms_p95": 900, "seconds_receipt_p95_over_1s": 2}},
+    "builtin-8m-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                            "priority": "auto", "shape": "rate=8000;delay=30;jitter=5",
+                            "scenario": "mirror.static-to-motion",
+                            "limits": {"receipt_p95_ms_p95": 1000, "seconds_receipt_p95_over_1s": 3}},
+    "builtin-8m-smoothness": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                              "priority": "preferFPS", "shape": "rate=8000;delay=30;jitter=5",
+                              "scenario": "mirror.static-to-motion",
+                              "limits": {"receipt_p95_ms_p95": 1200, "seconds_receipt_p95_over_1s": 4}},
+    "builtin-high-motion-8m-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                                        "priority": "auto", "shape": "rate=8000;delay=30;jitter=5",
+                                        "scenario": "mirror.high-motion",
+                                        "limits": {"receipt_p95_ms_p95": 1200, "seconds_receipt_p95_over_1s": 4}},
+    "builtin-step-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                              "priority": "auto", "shape": "delay=30;jitter=5;steps=45@20000,25@4000,90@20000",
+                              "scenario": "mirror.static-to-motion",
+                              "limits": {"seconds_receipt_p95_over_1s": 6}},
+    "builtin-stall-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                               "priority": "auto", "shape": "rate=12000;delay=30;stalls=50+8,100+8",
+                               "scenario": "mirror.static-to-motion",
+                               "limits": {"seconds_receipt_p95_over_1s": 6}},
+    "builtin-receipt-gap-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote",
+                                     "priority": "auto", "shape": "rate=8000;delay=30", "receiptGap": "50+12",
+                                     "scenario": "mirror.static-to-motion",
+                                     "limits": {"seconds_receipt_p95_over_1s": 4}},
+    "external-balanced": {"route": "external", "expectRoute": "Remote, Tailscale App or VPN", "expectMacRoute": "Remote",
+                          "priority": "auto", "requires": ["externalTailscale"], "scenario": "mirror.frame-counter",
+                          "limits": {"receipt_p95_ms_p95": 400}},
+    "builtin-quic-refused": {"route": "builtin", "transport": "quic", "expect": "refused",
+                             "expectLog": "explicit QUIC unavailable", "hold": 40}
+  }
+}
