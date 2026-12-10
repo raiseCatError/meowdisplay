@@ -13,6 +13,23 @@ This is the physical-device layer. It sits beside, and does not replace:
 | Live UI tests | `iOSUITests/Live*Tests` (`MEOW_LIVE_SESSION_TESTS=1`) | By hand or by this harness |
 | Device QA (this) | `tools/device-qa`, `LiveRemoteQATests`, `Mac/QAAutopilot.swift` | On request, never in CI |
 | Streaming benchmarks | Performance Lab (`docs/performance/performance-lab.md`) | Inside device QA cases, or by hand |
+| Transport and window experiments | `tools/net-lab` (`docs/testing/net-lab.md`): real libtailscale and DERP, shaped, no device | On the Mac, any time |
+
+## Keep the owner's iPhone for what needs it
+
+The iPhone is the owner's personal phone, so a device run takes it away from them. Run each question
+on the cheapest layer that can answer it, and keep device runs short (`--cases`, a few minutes).
+Announce a run before it starts, and stop at once if the owner needs the phone.
+
+| Question | Layer |
+| --- | --- |
+| Window, receipts, outages, bandwidth steps, pane fairness, offered bitrate, Tailscale netstack and DERP behaviour | net-lab, then unit tests (`VideoDeliveryWindowTests`, `MacSenderPipelineStateTests`) |
+| Protocol, hello, admission, route policy, transport selection, diagnostics | `MacTests` |
+| Layout, panes, tabs, Stage Peek, Overview, controls, settings, navigation | Demo UI tests on hosted simulators |
+| Wi-Fi radio timing, real receipt jitter, iPhone decode and presentation, thermal, touch and Natural Touch feel, the built-in node on iOS, Remote Access from another network, pairing between the real devices | The iPhone: `smoke`, then a few named cases |
+| Release candidates | The iPhone: `smoke` plus the cases a change touches |
+
+Never report net-lab or simulator numbers as iPhone performance.
 
 ## How it works
 
