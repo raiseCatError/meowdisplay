@@ -47,6 +47,34 @@ All three pass `codesign --verify --deep --strict`. On these bundles, the old `v
 all three ("not the verified slice"); the fixed one passes all three with `MEOW_TAILNET_REQUIRE_SIGNED=YES`.
 Not installed anywhere.
 
+## Installation (owner approved, 10 December)
+
+Found before installing: Mac sender and receiver Dev apps both 2.3.0 (9000103), team CZ8BW9J896; no
+9000110 anywhere on this Mac; `/Applications/MeowDisplay.app` 2.1.0 untouched. iPhone: `devicectl`
+lists it unavailable (not on USB or the network), so its build could not be read.
+
+Rollback: `/Volumes/XcodeBuilds/QA/rollback-9000103/` (sender, receiver and iPhone app from
+`3576db03`; all pass `codesign --verify --deep --strict`). Older rollbacks kept as they were
+(`meow-owner-qa-3576db03.*/rollback/`: 9000102 sender, 2.2.1 phone data).
+
+| Device | Installed | Source | Check |
+| --- | --- | --- | --- |
+| Mac sender `~/Applications/MeowDisplay Dev.app` | 2.3.0 (9000111), running | `a68490bb` | executable `59ae5a1f7e89193a` = QA copy; designated requirement and entitlements identical to 9000103 (keychain, pairings and TCC permissions carry over) |
+| Mac receiver `~/Applications/MeowDisplay Receiver Dev.app` | 2.3.0 (9000111), not running (as before) | `a68490bb` | same |
+| iPhone 14 Pro Max | pending: device unavailable | | |
+
+## CI (draft PRs, read 10 December)
+
+| PR | Passed | Pending | Skipped |
+| --- | --- | --- | --- |
+| #388 latency | changes, conventional, android, release-tooling, press-kit | mac-tests, apple-builds, duo-tests (1, 2) | |
+| #389 header | changes, conventional, android, release-tooling | mac-tests, apple-builds, duo-tests (1, 2) | press-kit |
+| #390 address | changes, conventional, android, release-tooling | mac-tests, apple-builds | tailnet-apps, duo-tests, press-kit |
+| #391 account | changes, conventional, android, release-tooling | mac-tests, apple-builds | tailnet-apps, duo-tests, press-kit |
+| #392 verifier | changes, conventional, mac, release-tooling | tailnet-apps | mac-tests, apple-builds, ios-duo, duo-tests, android, press-kit |
+
+No failures so far. The long jobs had not finished when read.
+
 ## Owner QA procedure (needs approval to install)
 
 1. **Install, keeping rollback.**
