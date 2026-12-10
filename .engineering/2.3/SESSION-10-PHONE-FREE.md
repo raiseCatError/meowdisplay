@@ -71,3 +71,24 @@ Owner: the device harness takes the personal iPhone for too long. Reserve it for
   /Volumes/XcodeBuilds/DerivedData/s10-qa/iphone/Build/Products. Not installed. Short check when the
   owner lends the phone (about 5 minutes): install with --rollback, then
   `meowqa run --suite latency --cases builtin-latency` and compare holds with mac9000112-latency.
+
+## 2026-12-11 (later): start-up backlog, #391 race, readiness
+- The "standing queue" finding was a misdiagnosis. Age is 1-2.5 s only in the first 2-4 s, then
+  130-150 ms. Trace (MEOW_TRACE=1): the window is off until the first receipt (~1 s on a 6 Mbit/s
+  deep-queue link), ~60 frames queue meanwhile, and the inflated first RTT is the base until the
+  queue drains. In the app the Mac asks for receipts only in its first periodic ping (~2 s), so it is
+  worse there. Fix: #397 (fix/23-receipt-start 9a30ac32, base #396). The receiver adds "vr":1 to its
+  hello; the Mac then sends a minimal vr ping at once and arms the window from the first frame (base 0
+  until the first receipt). Older peers unchanged. net-lab NETLAB_ARMED=1: Latency p95 1279/2291 ms ->
+  313/318; Balanced 938-3718 -> 521-555 (seeds 3, 5, 11; raw scratch/23-mission/s11-start-ab.txt).
+  196 focused MacTests pass. net-lab.md and #396's note corrected.
+- #391's mac-tests failure is a test race (lookup before the relay starts), not a product defect
+  (R-020). fix/23-tailnet-peer-record-first was the dropped redesign, not this. #398
+  (fix/23-tailnet-test-record-order 3b8e29b9, base #375): the test reads a relayed byte first.
+  IntegratedTailnetTests 50 x 31 pass.
+- CI: #396 and #393 "failures" were cancelled jobs (superseded); reruns requested.
+- Trial merge of all 15 PRs onto dev 710451ec: no conflicts. Checklist: RELEASE-READINESS.md.
+- QA candidate 9000116 (Mac sender + iPhone app/UI runner) from codex/23-session9-qa 0b054098,
+  signatures verified, team CZ8BW9J896; /Volumes/XcodeBuilds/QA/9000116, xctestrun under
+  /Volumes/XcodeBuilds/DerivedData/s11-qa/iphone/Build/Products. Not installed. Replaces 9000115 for
+  the short phone check (RELEASE-READINESS.md section 5).

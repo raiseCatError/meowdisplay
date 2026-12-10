@@ -1,5 +1,11 @@
 # Handoff (read this first when resuming)
 
+## Sessions 9-10 (11 December): start here
+
+[RELEASE-READINESS.md](RELEASE-READINESS.md) is the current merge order, CI, review queue, the short phone
+check and the release gates. Work log: [SESSION-10-PHONE-FREE.md](SESSION-10-PHONE-FREE.md), then
+[SESSION-9-CHECKPOINT.md](SESSION-9-CHECKPOINT.md). Nothing merged or published.
+
 ## Session 8 (10 December): owner QA findings
 
 Start with [SESSION-8-REPORT.md](SESSION-8-REPORT.md): branches, heads, tests, the QA build and the owner
