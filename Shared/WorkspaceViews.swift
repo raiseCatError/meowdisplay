@@ -765,15 +765,19 @@ struct WorkspaceChromeView: View {
                         && (multi || model.localFullscreen == id)
                     labelStrip(id: id, tile: tile, rect: row, active: active, sharesRow: barHere)
                 }
-                // At most the clear part of the row (tabs that don't fit scroll instead of running under
-                // a control), and no wider than the tabs: the end measured below is where they stop.
-                .frame(maxWidth: max(0, row.width), alignment: .leading)
-                .workspaceRailObstacle()
+                // Where the tabs stop, measured on the tabs themselves: the frame below grows to the
+                // proposed width (a frame with only a maximum takes the proposal, up to it), so measured
+                // there the tabs always "ended" at the row's right edge and the menu bar never fitted
+                // beside them (it took a row of its own below).
                 .background(GeometryReader { g in
                     Color.clear
                         .onAppear { labelStripEnd[id] = g.frame(in: .named("workspace")).maxX }
                         .onChange(of: g.frame(in: .named("workspace"))) { labelStripEnd[id] = $0.maxX }
                 })
+                // At most the clear part of the row: tabs that don't fit scroll instead of running under
+                // a control.
+                .frame(maxWidth: max(0, row.width), alignment: .leading)
+                .workspaceRailObstacle()
                 .padding(.leading, offset)
                 .padding(.top, drop)
                 // Drops aim at the row as drawn: below the pane's unsafe
@@ -992,6 +996,7 @@ struct WorkspaceChromeView: View {
         // land on an element that reports the whole pane's frame: VoiceOver outlines the pane,
         // and a UI test's press on it lands mid-pane, on the Mac picture in a live session.
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("paneTabLabel")
         .accessibilityLabel(text + (shown ? "" : ", tab"))
         .accessibilityHint(shown ? "Selects this pane for typing. Fullscreen and other options are in Actions." : "Shows this tab.")
         .accessibilityAddTraits(.isButton)
