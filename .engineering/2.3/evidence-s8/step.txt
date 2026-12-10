@@ -1,0 +1,4 @@
+tailnet legacy balanced s0 offered=12000kbps delivered=45.3fps 9.15Mbps age p50=78 p95=4985 max=6598 (after 5s p50=78 p95=5262) sent=1360 held=0 legacyDrops=440 per5s=[388 75 77 75 76 1412 2733 4286 5717 5409 1400 122 75 76 76]
+tailnet window balanced s0 offered=12000kbps delivered=42.2fps 8.46Mbps age p50=75 p95=572 max=1143 (after 5s p50=75 p95=630) sent=1265 held=535 legacyDrops=0 per5s=[77 75 75 75 75 694 407 445 367 405 76 75 75 75 75]
+tailnet window latency s0 offered=12000kbps delivered=37.4fps 7.55Mbps age p50=76 p95=410 max=784 (after 5s p50=76 p95=335) sent=1121 held=679 legacyDrops=0 per5s=[78 77 76 76 76 290 296 335 296 262 75 76 76 75 75]
+tcp legacy balanced s0 offered=12000kbps delivered=46.9fps 9.40Mbps age p50=40 p95=1938 max=2483 (after 5s p50=40 p95=1996) sent=1407 held=0 legacyDrops=393 per5s=[40 40 40 40 40 877 1923 1835 1847 1864 164 40 40 40 40]

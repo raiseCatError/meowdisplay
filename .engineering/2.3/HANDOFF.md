@@ -1,5 +1,13 @@
 # Handoff (read this first when resuming)
 
+## Session 8 (10 December): owner QA findings
+
+Read [SESSION-8-LATENCY.md](SESSION-8-LATENCY.md) first. Remote video delay through built-in Tailscale is
+reproduced on real nodes and fixed on `fix/23-video-delivery-window` (`5d8df71e`, base dev). QA integration:
+`codex/23-session8-qa` (worktree `23-s8-qa`, build output `/Volumes/XcodeBuilds/DerivedData/meow-s8-qa`,
+QA build number 9000111). Harness: `tools/s8-latency/` (scratch copy `scratch/23-mission/s8/repro`).
+T7Tmp was detached at session start (`mountt7 --only nmsh-tmp`).
+
 ## Session 7 QA handoff
 
 **Installation, 8 December:** see [SESSION-7-INSTALL.md](SESSION-7-INSTALL.md). all three QA apps are installed; owner QA is next.

@@ -1,0 +1,5 @@
+tcp legacy balanced s0 offered=40000kbps delivered=60.0fps 40.16Mbps age p50=3 p95=4 max=15 (after 5s p50=3 p95=4) sent=900 held=0 legacyDrops=0 per5s=[3 3 3]
+tcp window balanced s0 offered=40000kbps delivered=60.0fps 40.16Mbps age p50=3 p95=4 max=15 (after 5s p50=3 p95=4) sent=900 held=0 legacyDrops=0 per5s=[3 3 3]
+tcp window latency s0 offered=40000kbps delivered=60.0fps 40.16Mbps age p50=3 p95=3 max=15 (after 5s p50=3 p95=3) sent=900 held=0 legacyDrops=0 per5s=[3 3 3]
+tailnet legacy balanced s0 offered=40000kbps delivered=60.0fps 40.16Mbps age p50=9 p95=12 max=64 (after 5s p50=9 p95=12) sent=900 held=0 legacyDrops=0 per5s=[9 9 9]
+tailnet window balanced s0 offered=40000kbps delivered=59.2fps 39.65Mbps age p50=8 p95=9 max=226 (after 5s p50=8 p95=9) sent=888 held=12 legacyDrops=0 per5s=[8 8 8]
