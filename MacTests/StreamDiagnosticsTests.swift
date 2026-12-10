@@ -20,8 +20,8 @@ final class StreamDiagnosticsTests: XCTestCase {
         XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 0.25), 0)
         XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 0.26), 1)
         XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 16.7), DiagnosticsHistogram.upperEdgesMs.firstIndex(of: 17))
-        XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 10_000), DiagnosticsHistogram.upperEdgesMs.count - 1)
-        XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 10_001), DiagnosticsHistogram.upperEdgesMs.count)
+        XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 60_000), DiagnosticsHistogram.upperEdgesMs.count - 1)
+        XCTAssertEqual(DiagnosticsHistogram.bucketIndex(for: 60_001), DiagnosticsHistogram.upperEdgesMs.count)
         XCTAssertEqual(DiagnosticsHistogram.upperEdgesMs, DiagnosticsHistogram.upperEdgesMs.sorted())
     }
 
