@@ -38,9 +38,10 @@ Read SESSION-9-HANDOFF.md first for what existed before this resume. Not merged,
 - When the phone app died, receipts stopped; after 5 s the window turned off and frames flowed at
   ~31 fps into the dead connection: the silence hand-back mechanism behaves as the code reads.
 
-## Receipt-silence fix (prepared, not yet measured on device)
-Branch `fix/23-receipt-silence` off fix/23-video-delivery-window (#388), worktree
-/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-s9-silence (uncommitted until unit tests run):
+## Receipt-silence fix (unit-tested; device measurement in progress)
+Branch `fix/23-receipt-silence` (1b31f33b, pushed) off fix/23-video-delivery-window (#388), worktree
+/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-s9-silence. 177 focused Mac tests pass (incl. the
+Performance Lab catalog test). Behaviour:
 once a receipt arrives on a transport the window stays in charge until reset (new transport);
 silence keeps holding with the 500 ms probes. Older receivers never establish receipts, so they
 keep the legacy gate. Tests: testSilenceAfterReceiptsKeepsHoldingWithProbes,
@@ -56,3 +57,22 @@ old 5 s hand-back); PROTOCOL.md 8.3 updated.
 - Shaper wraps only TailnetRelay (built-in path); stalls pace the Mac to phone direction only.
 - PR 391 mac-tests failure: IntegratedTailnetTests peer-naming race, which
   fix/23-tailnet-peer-record-first (17184cc5, no PR yet) targets.
+
+## State at 21:25
+- Smoke PASS on 9000113 (/Volumes/XcodeBuilds/QA/results/9000113-smoke): LAN quic 36 fps 0.2 Mbit/s
+  receipt p50 9 / p95 175 ms; built-in tcp 45 fps 2.1 Mbit/s receipt p50 14 / p95 120 ms.
+  Both ends agreed on the route.
+- 9000114 (32d7bc9d = session9-qa + harness + silence fix) built, copy /Volumes/XcodeBuilds/QA/9000114.
+  iPhone has 9000114; the Mac deliberately stays 9000112 (unfixed) for the latency baseline:
+  /Volumes/XcodeBuilds/QA/results/mac9000112-latency. Next: install Mac 9000114
+  (`meowqa install --qa /Volumes/XcodeBuilds/QA/9000114 --rollback .../rollback-mac9000112 --mac`)
+  and rerun stall, receipt-gap and the three healthy priorities into results/mac9000114-latency.
+- Performance Lab trials were `incomplete: noReceiverSummary` before 9000114: the phone's
+  diagnostics were off. The QA UI test now passes `-streamDiagnosticsEnabled YES` (argument
+  domain, not saved). The catalog lacked `fixture.draw_interval_ms`, so `perf_lab report` refused
+  every real fixture bundle: fixed on feat/23-device-qa.
+- Harness has `uitest` cases (live and demo suites) and regression/comprehensive suites; not yet run.
+- Draft PRs: #393 route policy (base feature/23-embedded-tailscale), #394 device QA
+  (base codex/23-session8-qa). Codex reviewer out of quota until 12 December; do not retry before.
+- Static check: no QA/route-policy symbol is reachable outside `#if DEBUG` (Mac, Shared, iOS,
+  MacReceiver). A Release binary `strings` check was not run.
