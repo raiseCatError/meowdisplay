@@ -1,6 +1,7 @@
 import XCTest
 import Network
 import Security
+import os
 
 /// Real loopback QUIC between two ISOLATED temporary identities, built with
 /// the production `TLSConfigurator.pinnedQUICOptions` — never the
@@ -176,6 +177,73 @@ final class QUICSecureTransportTests: XCTestCase {
     }
 
     // MARK: - Tests
+
+    /// The test route policy's QUIC check on a real inbound group: its remote end is the dialing
+    /// socket (loopback, so USB), a policy that excludes that route refuses the group before it is
+    /// adopted, every time the dialing side retries, so it never becomes ready (refused before the
+    /// handshake ends, it gets no close and keeps retrying until its own timeout). Automatic adopts
+    /// the same dial.
+    func testRoutePolicyRefusesAnInboundQUICGroupBeforeAdoption() throws {
+        let server = try makeIdentity()
+        let client = try makeIdentity()
+        defer { RouteTestPolicy.current = .automatic }
+        for (policy, admitted) in [(RouteTestPolicy.builtInTailscale, false), (.local, false), (.automatic, true)] {
+            RouteTestPolicy.current = policy
+            let decision = Outcome()
+            let remote = OSAllocatedUnfairLock<NWEndpoint?>(initialState: nil)
+            let options = try XCTUnwrap(TLSConfigurator.pinnedQUICOptions(
+                identity: server.identity, pinnedSPKIs: { [client.spki] }, isListener: true, queue: queue))
+            QUICReceiverListener.configureStreamLimits(options)
+            let listener = try NWListener(using: QUICReceiverListener.listenerParameters(quic: options), on: .any)
+            let queue = self.queue
+            listener.newConnectionGroupHandler = { group in
+                remote.withLock { $0 = (group.descriptor as? NWMultiplexGroup)?.members.first }
+                guard RouteTestPolicy.admitsInbound(group: group, listenerPort: QUICTransport.udpPort) else {
+                    decision.peerRejected()
+                    group.cancel()
+                    return
+                }
+                decision.peerAccepted()
+                group.newConnectionHandler = { stream in
+                    decision.keep(stream)
+                    stream.start(queue: queue)
+                    stream.receive(minimumIncompleteLength: 8, maximumLength: 8) { data, _, _, _ in
+                        guard let data, case .parsed(let preface, _) = QUICStreamPreface.parse(data),
+                              preface.channel == .control else { return }
+                        stream.receive(minimumIncompleteLength: 5, maximumLength: 64) { payload, _, _, _ in
+                            if let payload { decision.control(payload) }
+                        }
+                    }
+                }
+                group.start(queue: queue)
+            }
+            listener.start(queue: queue)
+            waitUntil(5) { listener.port != nil && listener.state == .ready }
+            guard listener.state == .ready else { throw securityTestUnavailable("loopback QUIC listener unavailable") }
+            let outcome = Outcome()
+            let group = dial(port: try XCTUnwrap(listener.port),
+                             options: try clientOptions(client, pinning: server.spki), outcome: outcome)
+            waitUntil(8) { admitted ? decision.controlPayload != nil : decision.wasPeerRejected }
+            if !admitted { waitUntil(3) { false } }   // the dialing side's retries are refused too
+            group.cancel()
+            decision.cancelServerStreams()
+            listener.cancel()
+
+            let seen = try XCTUnwrap(remote.withLock { $0 }, "\(policy): the group's remote end")
+            XCTAssertTrue(String(describing: seen).contains("127.0.0.1"), "\(policy): remote end \(seen)")
+            let route = RouteTestPolicy.inboundRoute(remote: seen, listenerPort: QUICTransport.udpPort)
+            XCTAssertEqual(route.route, .usb, "\(policy)")
+            XCTAssertFalse(route.throughTailnetNode, "\(policy)")
+            XCTAssertEqual(decision.wasPeerAccepted, admitted, "\(policy): adopted")
+            XCTAssertEqual(decision.wasPeerRejected, !admitted, "\(policy): refused")
+            if admitted {
+                XCTAssertNotNil(decision.controlPayload, "automatic: the control stream arrives")
+            } else {
+                XCTAssertNil(decision.controlPayload, "\(policy): nothing reaches the receiver")
+                XCTAssertFalse(outcome.isClientReady, "\(policy): the dialing side never becomes ready")
+            }
+        }
+    }
 
     func testCorrectMutualPinsConnectAndMultiplex() throws {
         let server = try makeIdentity()
