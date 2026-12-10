@@ -79,8 +79,9 @@ final class VideoDeliveryWindowTests: XCTestCase {
             if !window.shouldHold(nowMs: now) { sent += 1; window.noteSent(snd: Int64(2 + sent), nowMs: now) }
             now += 1_000.0 / 60
         }
-        XCTAssertLessThanOrEqual(sent, 61, "about two probes a second through 30 s of silence")
-        XCTAssertGreaterThanOrEqual(sent, 55)
+        // The frames before the oldest turns late (base + slack), then about two probes a second.
+        XCTAssertLessThanOrEqual(sent, 70, "about two probes a second through 30 s of silence")
+        XCTAssertGreaterThanOrEqual(sent, 58)
         // The link returns: the receipt for the newest probe releases the window at once.
         window.noteReceipt(snd: Int64(2 + sent), nowMs: now)
         XCTAssertEqual(window.outstandingCount, 0)
