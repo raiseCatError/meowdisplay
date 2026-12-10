@@ -76,3 +76,21 @@ old 5 s hand-back); PROTOCOL.md 8.3 updated.
   (base codex/23-session8-qa). Codex reviewer out of quota until 12 December; do not retry before.
 - Static check: no QA/route-policy symbol is reachable outside `#if DEBUG` (Mac, Shared, iOS,
   MacReceiver). A Release binary `strings` check was not run.
+
+## Paused at 21:42 (owner needed the iPhone)
+- Baseline latency suite on Mac 9000112 (unfixed #388), results/mac9000112-latency:
+  builtin-latency PASS (receiver arrivals 30-47 fps, fixture 59.8; window holds 8/s median, ~20% of
+  the ~40 admitted frames/s, receipt p95 97 ms vs base 7 ms), builtin-balanced PASS (holds ~0/s),
+  builtin-smoothness PASS. builtin-8m-latency and builtin-8m-balanced FAILED while the owner was
+  using or stopping the phone: invalid, rerun with --rerun. Not run: 8m-smoothness, step, stall,
+  receipt-gap.
+- Capture admits only ~40-45 frames/s of a 60 fps fixture on this Mac: most of the fps shortfall
+  is upstream of #388. Latency priority's 40 ms slack against Wi-Fi receipt jitter costs ~20% of
+  frames with no latency benefit; Balanced is unaffected. Owner decision, not changed.
+- Resume: phone unlocked, Auto-Lock off, then
+  `meowqa run --suite latency --rerun --cases builtin-8m-latency,builtin-8m-balanced,builtin-8m-smoothness,builtin-step-balanced,builtin-stall-balanced,builtin-receipt-gap-balanced --out /Volumes/XcodeBuilds/QA/results/mac9000112-latency`
+  (xctestrun under /Volumes/XcodeBuilds/DerivedData/s9-qa/iphone/Build/Products), then install
+  Mac 9000114 and rerun stall, receipt-gap and the three healthy priorities into
+  results/mac9000114-latency; then the live and demo suites.
+- Debug-only gap left open: QUIC inbound has no pre-adoption route check (live-path check cuts it).
+- Devices now: Mac sender 9000112 (normal settings), Mac receiver 9000111, iPhone 9000114.
