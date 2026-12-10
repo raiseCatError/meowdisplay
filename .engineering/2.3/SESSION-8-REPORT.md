@@ -51,17 +51,21 @@ Not installed anywhere.
 
 Found before installing: Mac sender and receiver Dev apps both 2.3.0 (9000103), team CZ8BW9J896; no
 9000110 anywhere on this Mac; `/Applications/MeowDisplay.app` 2.1.0 untouched. iPhone: `devicectl`
-lists it unavailable (not on USB or the network), so its build could not be read.
+first listed it unavailable; once it was on Wi-Fi it read 2.3.0 (9000103). No 9000110 on either device.
 
 Rollback: `/Volumes/XcodeBuilds/QA/rollback-9000103/` (sender, receiver and iPhone app from
 `3576db03`; all pass `codesign --verify --deep --strict`). Older rollbacks kept as they were
-(`meow-owner-qa-3576db03.*/rollback/`: 9000102 sender, 2.2.1 phone data).
+(`meow-owner-qa-3576db03.*/rollback/`: 9000102 sender, 2.2.1 phone data). iPhone app data before the
+update: `rollback-9000103/phone-data-9000103/Library` (5.2 MB, `devicectl` copy; no Documents folder).
 
 | Device | Installed | Source | Check |
 | --- | --- | --- | --- |
 | Mac sender `~/Applications/MeowDisplay Dev.app` | 2.3.0 (9000111), running | `a68490bb` | executable `59ae5a1f7e89193a` = QA copy; designated requirement and entitlements identical to 9000103 (keychain, pairings and TCC permissions carry over) |
-| Mac receiver `~/Applications/MeowDisplay Receiver Dev.app` | 2.3.0 (9000111), not running (as before) | `a68490bb` | same |
-| iPhone 14 Pro Max | pending: device unavailable | | |
+| Mac receiver `~/Applications/MeowDisplay Receiver Dev.app` | 2.3.0 (9000111), not running (as before) | `a68490bb` | executable `beddc6414915a6ef` = QA copy; requirement and entitlements identical |
+| iPhone 14 Pro Max (Wi-Fi) | 2.3.0 (9000111), installed in place, not launched | `a68490bb` | `devicectl` reports 9000111; app ID `CZ8BW9J896.com.raisecaterror.meowdisplay.ios` unchanged (keychain kept); profile includes the phone, expires 2027-09-29 |
+
+The apps carry no commit of their own: the SHA rests on the QA copies' `SOURCE-SHA` and the matching
+executable hashes.
 
 ## CI (draft PRs, read 10 December)
 
@@ -73,7 +77,9 @@ Rollback: `/Volumes/XcodeBuilds/QA/rollback-9000103/` (sender, receiver and iPho
 | #391 account | changes, conventional, android, release-tooling | mac-tests, apple-builds | tailnet-apps, duo-tests, press-kit |
 | #392 verifier | changes, conventional, mac, release-tooling | tailnet-apps | mac-tests, apple-builds, ios-duo, duo-tests, android, press-kit |
 
-No failures so far. The long jobs had not finished when read.
+No failures so far. Second read (about 40 minutes after the push): the macOS jobs (mac-tests,
+apple-builds, duo-tests, tailnet-apps) are mostly still queued for runners; only #389's Tests run had
+started. Read again before relying on any PR.
 
 ## Owner QA procedure (needs approval to install)
 
