@@ -257,6 +257,7 @@ targets:
       - Mac/CaptureLifecycle.swift
       - Mac/TransportSafety.swift
       - Mac/MacSenderPipelineState.swift
+      - Shared/VideoDeliveryWindow.swift
       - Mac/MacSenderStatusSink.swift
       - Mac/MacSenderVideoEncoder.swift
       - Mac/SenderTransport.swift

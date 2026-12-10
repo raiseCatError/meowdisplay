@@ -1275,7 +1275,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         self.receiverMaxFPSPreference = receiverMaxFPSPreference
         self.streamingPriority = streamingPriority
         self.pipelineState = MacSenderPipelineState(
-            maxPendingEncodes: StreamingPriorityPolicy.maxPendingEncodes(for: streamingPriority))
+            maxPendingEncodes: StreamingPriorityPolicy.maxPendingEncodes(for: streamingPriority),
+            deliveryPolicy: VideoDeliveryWindow.policy(for: streamingPriority))
         self.codecPreference = codecPreference
         self.networkPreference = NetworkTransportPreferenceStore.load(peerID: transport.tls.peerID)
         self.transportController = MacSenderTransportController(
@@ -5694,7 +5695,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // Adaptive Automatic (#123): one controller window per ping.
         self.adaptiveTick(capturedFrames: adaptiveCapturedFrames, drops: pingWindowDrops)
         let adaptiveSuffix = AdaptiveStreamingWire.pingSuffix(announcing: self.adaptive.announcesAdaptive)
-        return "{\"type\":\"ping\",\"drops\":\(self.dropsTotal),\"encDrops\":\(pingWindowDrops.enc),\"netDrops\":\(pingWindowDrops.net),\"pending\":\(self.pipelineState.pendingSendsNow),\"inp50\":\(inp50),\"inp95\":\(inp95),\"capFps\":\(capFps)\(audioSuffix)\(diagnosticsSuffix)\(adaptiveSuffix)}"
+        return "{\"type\":\"ping\",\"drops\":\(self.dropsTotal),\"encDrops\":\(pingWindowDrops.enc),\"netDrops\":\(pingWindowDrops.net),\"pending\":\(self.pipelineState.pendingSendsNow),\"inp50\":\(inp50),\"inp95\":\(inp95),\"capFps\":\(capFps),\"\(VideoReceiptWire.requestKey)\":\(VideoReceiptWire.version)\(audioSuffix)\(diagnosticsSuffix)\(adaptiveSuffix)}"
     }
 
     /// `queue` only. Refreshes the diagnostics context and returns the
@@ -6280,6 +6281,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         switch type {
         case RemoteEndpointsWire.type:
             receiveRemoteEndpoints(payload)
+        case VideoReceiptWire.type:
+            // The receiver has the frame stamped `s` and everything before it (VideoDeliveryWindow).
+            if let stamp = VideoReceiptWire.stamp(in: obj) { pipelineState.noteVideoReceipt(stamp: stamp) }
         case "ping":
             // Echo with our clock so the phone can estimate the offset
             // (NTP-style) and compute true end-to-end frame latency.
@@ -7939,7 +7943,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // Locked: only the lock screen view's own frames (encoded after it began, keyframe first).
                 let lockScreenFrame = !self.privacyGate.allowsContent && self.lockScreenLive
                     && self.lockScreenFrames.accepts(encodedAtMs: capturedAtMs, keyframe: keyframe)
-                self.sendWireFrame(wireFrame, lockScreenFrame: lockScreenFrame)
+                self.sendWireFrame(wireFrame, lockScreenFrame: lockScreenFrame, videoStamp: sndMs)
             }
         }
         if submitStatus == noErr {
@@ -8504,7 +8508,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// `frame` is already framed (its 4-byte length prefix included): `QUICFrameAssembler.frame`,
     /// or `EncodedVideoFramePackager` for video, which builds it without copying the frame again.
-    private func sendWireFrame(_ frame: Data, kind: String = "video", lockScreenFrame: Bool = false) {
+    /// `videoStamp`: the frame's `snd` stamp, for the receiver's receipt (`VideoDeliveryWindow`).
+    private func sendWireFrame(_ frame: Data, kind: String = "video", lockScreenFrame: Bool = false,
+                               videoStamp: Int64? = nil) {
         // Last line for every media frame, video and audio alike: only the
         // live admitted connection receives any.
         guard transportController.currentConnection != nil, transportController.isReady,
@@ -8520,7 +8526,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // counters).
         let channel: TransportChannel = kind == "audio" ? .audio : .video
         let frameByteCount = frame.count
-        let (pendingSendsAfterIncrement, sendEpoch) = pipelineState.beginMediaSend(channel: channel)
+        let (pendingSendsAfterIncrement, sendEpoch) = pipelineState.beginMediaSend(
+            channel: channel, videoStamp: channel == .video ? videoStamp : nil)
         let diagnostics = self.diagnostics
         let diagnosticsOn = channel == .video && diagnostics.isEnabled
         let diagnosticsSendStartMs = diagnosticsOn ? StreamDiagnosticsClock.nowMs() : 0
