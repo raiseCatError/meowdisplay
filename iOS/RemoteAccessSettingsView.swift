@@ -37,15 +37,27 @@ struct RemoteAccessSettingsView: View {
         SettingsForm {
             Section {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
-                    prerequisite("network", "Install Tailscale on your Mac and on this \(deviceKind), and sign in on both. They need to be on the same tailnet, or allowed to reach each other.")
-                    prerequisite("power", "Turn on Tailscale on both devices.")
+                    if TailnetRoute.current != nil {
+                        // This build has Built-In Tailscale: no other app is needed on this device.
+                        prerequisite("network", "Turn on Built-In Tailscale below, or use the Tailscale app, on this \(deviceKind) and on your Mac. Sign in on both to the same tailnet, or one allowed to reach the other.")
+                        prerequisite("power", "Keep Tailscale on, on both devices.")
+                    } else {
+                        prerequisite("network", "Install Tailscale on your Mac and on this \(deviceKind), and sign in on both. They need to be on the same tailnet, or allowed to reach each other.")
+                        prerequisite("power", "Turn on Tailscale on both devices.")
+                    }
                     prerequisite("laptopcomputer", "Keep your Mac awake and logged in, with MeowDisplay open.")
                     prerequisite("lock", "Pair this \(deviceKind) with the Mac first: on the same Wi-Fi, with a USB cable, or with Pair over Remote.")
-                    Link(destination: TailscaleLinks.appStore) {
-                        Label("Get Tailscale on the App Store", systemImage: "arrow.down.app")
-                    }
-                    Link(destination: TailscaleLinks.vpnOnDemand) {
-                        Label("Keep Tailscale On with VPN On Demand", systemImage: "arrow.up.forward.app")
+                    if TailnetRoute.current != nil {
+                        Link(destination: TailscaleLinks.appStore) {
+                            Label("Or Get the Tailscale App", systemImage: "arrow.down.app")
+                        }
+                    } else {
+                        Link(destination: TailscaleLinks.appStore) {
+                            Label("Get Tailscale on the App Store", systemImage: "arrow.down.app")
+                        }
+                        Link(destination: TailscaleLinks.vpnOnDemand) {
+                            Label("Keep Tailscale On with VPN On Demand", systemImage: "arrow.up.forward.app")
+                        }
                     }
                 } label: {
                     Text("Before You Start")
@@ -332,7 +344,7 @@ struct RemoteAccessHelpView: View {
                 }
             }
             Section("Still Not Connecting") {
-                Text("Check that the Tailscale app shows both devices as connected. Connecting once on the same Wi-Fi or with a USB cable shows that the pairing works, and lets your Mac share its Tailscale address when sharing is on. A Mac that is asleep can't answer until it wakes.")
+                Text("Check that Tailscale (Built-In Tailscale, or the Tailscale app) shows both devices as connected. Connecting once on the same Wi-Fi or with a USB cable shows that the pairing works, and lets your Mac share its Tailscale address when sharing is on. A Mac that is asleep can't answer until it wakes.")
                     .font(.callout)
             }
         }
