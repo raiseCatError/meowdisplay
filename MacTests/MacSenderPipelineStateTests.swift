@@ -236,4 +236,19 @@ final class MacSenderPipelineStateTests: XCTestCase {
         XCTAssertFalse(state.isBackedUp())
         XCTAssertFalse(state.deliverySnapshot.active)
     }
+
+    func testMigrationResetsTheReceiptWindowButKeepsSendCounters() {
+        // The transport controller's own migration (Wi-Fi to cable) keeps the send counters.
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
+        _ = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.noteVideoReceipt(stamp: 1)
+        _ = state.beginMediaSend(channel: .video, videoStamp: 2)
+        clock.ms = 400
+        XCTAssertTrue(state.isBackedUp())
+        let epoch = state.sendEpochNow
+        state.resetDeliveryWindow()
+        XCTAssertFalse(state.isBackedUp())
+        XCTAssertEqual(state.sendEpochNow, epoch)
+    }
 }

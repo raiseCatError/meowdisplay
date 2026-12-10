@@ -8695,6 +8695,8 @@ extension MacSender: MacSenderTransportDelegate {
         // replaced the old one (redial, `switchTransport`, or the transport
         // controller's own migration) — see `SenderSessionAuthorization`.
         connectionAuthorityEnded(dropped: sessionAuthorization.transportBegan(generation: activeConnectionGeneration))
+        // Nothing sent on the old transport will be receipted on this one, whichever path replaced it.
+        pipelineState.resetDeliveryWindow()
         Log.info("sessionDebug: generation=\(activeConnectionGeneration)")
         Log.info("sessionDebug: tlsReady")
         Log.info("connectDebug: tlsReady peer=\(endpointName)")
