@@ -102,6 +102,9 @@ final class Sender: @unchecked Sendable {
     init(_ c: NWConnection, stats: Stats, useWindow: Bool, priority: StreamingPriority) {
         self.c = c; self.stats = stats; self.useWindow = useWindow
         window = VideoDeliveryWindow(policy: VideoDeliveryWindow.policy(for: priority))
+        #if NETLAB_ARMED
+        window.expectReceipts()   // the receiver's hello advertised receipts (refs with #397)
+        #endif
         readReceipts()
     }
     func readReceipts() {
@@ -203,7 +206,22 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             c.queryItems = [URLQueryItem(name: "kbps", value: k)]
             _ = try? await URLSession.shared.data(from: c.url!)
         }
+        // MEOW_TRACE=1: every 250 ms, stream 0's window state (stderr).
+        let trace = ProcessInfo.processInfo.environment["MEOW_TRACE"] == "1"
+        var nextTrace = 0.0
         while now() - start < seconds * 1000 {
+            if trace, now() - start >= nextTrace, let s0 = senders.first {
+                nextTrace += 250
+                let t = now() - start
+                s0.q.async {
+                    let w = s0.window, n = now()
+                    let line = String(format: "trace t=%.2f active=%d base=%@ out=%d oldest=%@ sent=%d held=%d\n", t / 1000,
+                                      w.isActive(nowMs: n) ? 1 : 0, w.baseRoundTripMs.map { String(format: "%.0f", $0) } ?? "-",
+                                      w.outstandingCount, w.oldestAgeMs(nowMs: n).map { String(format: "%.0f", $0) } ?? "-",
+                                      s0.stats.sent, s0.stats.held)
+                    FileHandle.standardError.write(Data(line.utf8))
+                }
+            }
             if let s = steps.first, now() - start >= s.0 {
                 steps.removeFirst()
                 if s.1.hasPrefix("pause"), let ms = Double(s.1.dropFirst(5)) {

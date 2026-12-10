@@ -10,7 +10,8 @@
 # Environment: NETLAB_FRAMEWORK (a macOS MeowTailnet.framework, e.g. inside a built MeowDisplay
 # Dev.app), NETLAB_GOROOT, NETLAB_GOPATH (holds the module cache: scripts/tailscale/build-libtailscale.sh's
 # .work/gopath), NETLAB_WORK (scratch; T7 on the owner's Mac). Optional: MEOW_STEPS ("10:4000,15:pause8000"),
-# MEOW_SHAPE_JITTER ("every:min:max" ms radio sleeps), MEOW_SHAPE_SEED. Offline: GOPROXY=off.
+# MEOW_SHAPE_JITTER ("every:min:max" ms radio sleeps), MEOW_SHAPE_SEED, MEOW_TRACE=1 (window state every
+# 250 ms on probe.stderr), NETLAB_ARMED=1 (window armed from the first frame). Offline: GOPROXY=off.
 set -euo pipefail
 ref=$1 label=$2
 export MEOW_SHAPE_KBPS=$3 MEOW_SHAPE_DELAY_MS=$4 MEOW_SHAPE_QUEUE_KB=$5
@@ -35,7 +36,9 @@ old = 'if pair.hasPrefix("TS_"), let name'
 assert s.count(old) == 1, "TailnetLibrary.swift changed: update tools/net-lab/run.sh"
 open(p, "w").write(s.replace(old, 'if pair.hasPrefix("TS_"), !pair.hasPrefix("TS_DEBUG_ALWAYS_USE_DERP="), let name'))
 PY
-xcrun swiftc -O -swift-version 6 -parse-as-library -module-cache-path "$NETLAB_WORK/modcache" \
+# NETLAB_ARMED=1: the window is armed from the first frame, as by a receiver hello carrying "vr".
+armed=(); [[ "${NETLAB_ARMED:-}" == 1 ]] && armed=(-D NETLAB_ARMED)
+xcrun swiftc -O -swift-version 6 -parse-as-library -module-cache-path "$NETLAB_WORK/modcache" ${armed[@]+"${armed[@]}"} \
   "$work"/src/*.swift "$repo/tools/net-lab/probe/main.swift" -o "$work/probe" 2>"$work/build.log" ||
   { grep error "$work/build.log" >&2; exit 1; }
 (cd "$repo/scripts/tailscale/interop/control" && MEOW_CONTROL_DIR="$work/control" \
