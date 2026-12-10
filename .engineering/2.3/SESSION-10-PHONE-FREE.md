@@ -66,3 +66,8 @@ Owner: the device harness takes the personal iPhone for too long. Reserve it for
   QUICReceiverAuthority, VideoDeliveryWindow, MacSenderPipelineState, TransportProtocolSelection).
 - Phone: not used. Later short check: one Latency case (builtin-latency) on 9000115 to confirm the
   hold rate drops from about 20%.
+- QA candidate 9000115 (Mac sender + iPhone app/UI runner) from 00848f97, signatures verified,
+  team CZ8BW9J896; /Volumes/XcodeBuilds/QA/9000115, xctestrun under
+  /Volumes/XcodeBuilds/DerivedData/s10-qa/iphone/Build/Products. Not installed. Short check when the
+  owner lends the phone (about 5 minutes): install with --rollback, then
+  `meowqa run --suite latency --cases builtin-latency` and compare holds with mac9000112-latency.
