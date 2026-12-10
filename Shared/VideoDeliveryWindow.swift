@@ -39,7 +39,8 @@ struct VideoDeliveryWindow: Sendable {
     static let probeIntervalMs: Double = 500
     /// The base round trip is the lowest receipt delay seen over this span.
     static let baseSpanMs: Double = 10_000
-    /// Frames remembered at most (older ones are forgotten: their receipts are ignored).
+    /// Frames remembered at most. Older ones are forgotten, but counted: a receipt for one still
+    /// proves receipts flow, so a link already seconds behind does not keep the window off.
     static let memoryLimit = 256
 
     private struct Sent {
@@ -49,6 +50,9 @@ struct VideoDeliveryWindow: Sendable {
 
     let policy: Policy
     private var outstanding: [Sent] = []
+    /// Frames forgotten past `memoryLimit` whose receipts are still due. They precede every frame
+    /// in `outstanding` on the one ordered stream, so their receipts arrive first.
+    private var forgotten = 0
     private var lastReceiptAtMs: Double?
     private var lastSendAtMs: Double?
     /// One minimum per second of receipts, newest last, covering `baseSpanMs`.
@@ -78,16 +82,27 @@ struct VideoDeliveryWindow: Sendable {
     mutating func noteSent(snd: Int64, nowMs: Double) {
         outstanding.append(Sent(snd: snd, sentAtMs: nowMs))
         if outstanding.count > Self.memoryLimit {
-            outstanding.removeFirst(outstanding.count - Self.memoryLimit)
+            let excess = outstanding.count - Self.memoryLimit
+            outstanding.removeFirst(excess)
+            forgotten += excess
         }
         lastSendAtMs = nowMs
     }
 
     /// The receiver has the whole frame stamped `snd`, and every frame sent before it (one ordered
     /// stream). Returns that frame's round trip, or nil for a stamp this window does not hold.
+    /// A receipt for a forgotten frame has no round trip but still activates the window: the
+    /// oldest remembered frame, older than the base round trip, then holds new captures.
     @discardableResult
     mutating func noteReceipt(snd: Int64, nowMs: Double) -> Double? {
-        guard let index = outstanding.firstIndex(where: { $0.snd == snd }) else { return nil }
+        guard let index = outstanding.firstIndex(where: { $0.snd == snd }) else {
+            if forgotten > 0 {
+                forgotten -= 1
+                lastReceiptAtMs = nowMs
+            }
+            return nil
+        }
+        forgotten = 0
         let rtt = max(0, nowMs - outstanding[index].sentAtMs)
         outstanding.removeFirst(index + 1)
         lastReceiptAtMs = nowMs
@@ -121,6 +136,7 @@ struct VideoDeliveryWindow: Sendable {
     /// A new transport: nothing sent on the old one will be receipted.
     mutating func reset() {
         outstanding.removeAll()
+        forgotten = 0
         lastReceiptAtMs = nil
         lastSendAtMs = nil
         minima.removeAll()

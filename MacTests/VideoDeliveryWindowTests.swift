@@ -109,6 +109,31 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertEqual(window.outstandingCount, VideoDeliveryWindow.memoryLimit)
     }
 
+    func testReceiptsForForgottenFramesStillActivateTheWindow() {
+        // 120 sends/s with receipts already 3 s behind: the first receipts name frames past
+        // `memoryLimit`, yet they prove the link is backed up.
+        var window = VideoDeliveryWindow(policy: balanced)
+        let interval = 1_000.0 / 120
+        for frame in 0..<360 { window.noteSent(snd: Int64(frame), nowMs: Double(frame) * interval) }
+        let now = 3_000.0
+        XCTAssertNil(window.noteReceipt(snd: 0, nowMs: now), "forgotten: no round trip")
+        XCTAssertTrue(window.isActive(nowMs: now))
+        XCTAssertTrue(window.shouldHold(nowMs: now + 1))
+        // Receipts catch up through the forgotten frames, then match remembered ones again.
+        for frame in 1..<(360 - VideoDeliveryWindow.memoryLimit) { window.noteReceipt(snd: Int64(frame), nowMs: now + 2) }
+        let first = Int64(360 - VideoDeliveryWindow.memoryLimit)
+        XCTAssertNotNil(window.noteReceipt(snd: first, nowMs: now + 3))
+        XCTAssertEqual(window.outstandingCount, VideoDeliveryWindow.memoryLimit - 1)
+    }
+
+    func testResetForgetsForgottenFrames() {
+        var window = VideoDeliveryWindow(policy: balanced)
+        for frame in 0..<(VideoDeliveryWindow.memoryLimit + 10) { window.noteSent(snd: Int64(frame), nowMs: 0) }
+        window.reset()
+        window.noteReceipt(snd: 0, nowMs: 10)
+        XCTAssertFalse(window.isActive(nowMs: 10), "a stamp from the old transport")
+    }
+
     func testReceiptWire() throws {
         let data = try JSONSerialization.data(withJSONObject: VideoReceiptWire.message(snd: 1_765_360_000_123))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

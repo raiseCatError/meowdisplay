@@ -2799,6 +2799,9 @@ final class StreamReceiver: ObservableObject {
     /// adopt`, not from here — see `ReceiverFramePipeline`'s file header.
     private func beginAdoptionHostWork(_ conn: NWConnection, generation: Int) {
         resetSessionNegotiation()
+        // A new connection asks for receipts on its own ping (a queued ping from the old one may
+        // have recorded this connection).
+        videoReceiptConnection = nil
         if let pre = preApprovedInvitation, pre.conn !== conn { preApprovedInvitation = nil }
         // F2: a Mac still waiting for its answer keeps its prompt across another
         // connection's adoption; once it is the session itself, its replayed
@@ -6465,12 +6468,14 @@ final class StreamReceiver: ObservableObject {
             presentationFrame: { box, captureMs, sendMs in
                 queue.async { selfBox.currentOnQueue()?.presentDecodedSample(box.value, captureMs: captureMs, sendMs: sendMs) }
             },
-            videoArrived: { stamp in
+            videoArrived: { stamp, generation in
                 queue.async {
-                    guard let self = selfBox.currentOnQueue(), let requested = self.videoReceiptConnection,
-                          let connection = sendTargetBox.current()?.connection,
-                          ObjectIdentifier(connection) == requested else { return }
-                    Self.sendControl(VideoReceiptWire.message(snd: stamp), on: connection, sendTargetBox: sendTargetBox)
+                    // Only to the admitted Mac that asked, for a frame of its own connection.
+                    guard let self = selfBox.currentOnQueue(), self.sessionAdmission.admitted,
+                          let requested = self.videoReceiptConnection,
+                          let target = sendTargetBox.current(), target.generation == generation,
+                          ObjectIdentifier(target.connection) == requested else { return }
+                    Self.sendControl(VideoReceiptWire.message(snd: stamp), on: target.connection, sendTargetBox: sendTargetBox)
                 }
             },
             connectionFailed: { error, generation in

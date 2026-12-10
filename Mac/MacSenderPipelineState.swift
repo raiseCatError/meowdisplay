@@ -249,6 +249,13 @@ final class MacSenderPipelineState: @unchecked Sendable {
         return sendEpoch
     }
 
+    /// A new transport became ready (including the transport controller's own migration, which
+    /// keeps the send counters): its receipts start from nothing.
+    func resetDeliveryWindow() {
+        lock.lock(); defer { lock.unlock() }
+        deliveryWindow.reset()
+    }
+
     /// Accounts one media send on `channel` (Control is never counted: it is
     /// not subject to media backpressure). Returns the channel's new
     /// in-flight count and the epoch the completion must present.
