@@ -193,4 +193,62 @@ final class MacSenderPipelineStateTests: XCTestCase {
         state.recordEncodeSuccess(generation: 1)
         XCTAssertFalse(state.recordEncodeSubmitFailure(-1, at: 0, generation: 1).shouldAttemptRecovery)
     }
+
+    // MARK: - Receiver receipts (VideoDeliveryWindow)
+
+    private final class Clock: @unchecked Sendable {
+        var ms = 0.0
+    }
+
+    func testReceiptWindowHoldsAsANetDropAndReleases() {
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, deliveryPolicy: VideoDeliveryWindow.policy(for: .preferLatency),
+                                           nowMs: { clock.ms })
+        let (_, epoch) = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.completeMediaSend(channel: .video, epoch: epoch)
+        clock.ms = 30
+        XCTAssertEqual(state.noteVideoReceipt(stamp: 1), 30)
+        let (_, epoch2) = state.beginMediaSend(channel: .video, videoStamp: 2)
+        state.completeMediaSend(channel: .video, epoch: epoch2)
+        // The local send completed (pendingSends 0), but frame 2 is now late on the link:
+        // in flight 120 ms against a 30 ms base round trip and Latency's 40 ms slack.
+        clock.ms = 150
+        XCTAssertTrue(state.isBackedUp())
+        XCTAssertTrue(state.admitFrame(reason: "pending_sends"))
+        XCTAssertEqual(state.dropsNetTotal, 1)
+        XCTAssertFalse(state.admitFrame(reason: "pending_encode"), "the encoder isn't the bottleneck")
+        state.noteVideoReceipt(stamp: 2)
+        XCTAssertFalse(state.isBackedUp())
+        XCTAssertFalse(state.admitFrame(reason: "pending_sends"))
+    }
+
+    func testReceiptWindowIgnoresAudioAndResetsWithTheTransport() {
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
+        _ = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.noteVideoReceipt(stamp: 1)
+        _ = state.beginMediaSend(channel: .audio, videoStamp: 2)   // never tracked
+        XCTAssertEqual(state.deliverySnapshot.outstanding, 0)
+        _ = state.beginMediaSend(channel: .video, videoStamp: 3)
+        clock.ms = 400   // late, and before the 500 ms probe
+        XCTAssertTrue(state.isBackedUp())
+        state.resetPendingSendsForNewTransport()
+        XCTAssertFalse(state.isBackedUp())
+        XCTAssertFalse(state.deliverySnapshot.active)
+    }
+
+    func testMigrationResetsTheReceiptWindowButKeepsSendCounters() {
+        // The transport controller's own migration (Wi-Fi to cable) keeps the send counters.
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
+        _ = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.noteVideoReceipt(stamp: 1)
+        _ = state.beginMediaSend(channel: .video, videoStamp: 2)
+        clock.ms = 400
+        XCTAssertTrue(state.isBackedUp())
+        let epoch = state.sendEpochNow
+        state.resetDeliveryWindow()
+        XCTAssertFalse(state.isBackedUp())
+        XCTAssertEqual(state.sendEpochNow, epoch)
+    }
 }

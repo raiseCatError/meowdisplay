@@ -66,10 +66,20 @@ final class MacSenderPipelineState: @unchecked Sendable {
     private var debugEncodeLogCount = 0
     #endif
 
-    init(maxPendingEncodes: Int, maxPendingSends: Int = 3, encodeFailureStreakLimit: Int = 30) {
+    /// End-to-end delivery from the receiver's receipts (`VideoDeliveryWindow`): `pendingSends`
+    /// only sees the local socket, which on a remote link can hold seconds of video.
+    private var deliveryWindow: VideoDeliveryWindow
+    /// Milliseconds on a monotonic clock, for the window's ages. Tests replace it.
+    let nowMs: @Sendable () -> Double
+
+    init(maxPendingEncodes: Int, maxPendingSends: Int = 3, encodeFailureStreakLimit: Int = 30,
+         deliveryPolicy: VideoDeliveryWindow.Policy = VideoDeliveryWindow.policy(for: .auto),
+         nowMs: @escaping @Sendable () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }) {
         self.maxPendingEncodes = maxPendingEncodes
         self.maxPendingSends = maxPendingSends
         self.encodeFailureStreakLimit = encodeFailureStreakLimit
+        self.deliveryWindow = VideoDeliveryWindow(policy: deliveryPolicy)
+        self.nowMs = nowMs
     }
 
     // MARK: - Generations
@@ -110,20 +120,24 @@ final class MacSenderPipelineState: @unchecked Sendable {
     // MARK: - Backpressure admission
 
     func isBackedUp() -> Bool {
+        let now = nowMs()
         lock.lock(); defer { lock.unlock() }
         return pendingEncodes >= maxPendingEncodes || pendingSends >= maxPendingSends
+            || deliveryWindow.wouldHold(nowMs: now)
     }
 
     /// Mirrors the previous `shouldDropFrame` counter/admission logic exactly
     /// (reason is "pending_encode" or "pending_sends"); the caller still owns
     /// deciding whether to arm the drop-replay timer for a net drop.
     func admitFrame(reason: String) -> Bool {
+        let now = nowMs()
         lock.lock()
         defer { lock.unlock() }
         let drop: Bool
         switch reason {
         case "pending_encode": drop = pendingEncodes >= maxPendingEncodes
-        case "pending_sends": drop = pendingSends >= maxPendingSends
+        // Counted as a net drop either way: the link, not the encoder, is behind.
+        case "pending_sends": drop = pendingSends >= maxPendingSends || deliveryWindow.shouldHold(nowMs: now)
         default: drop = false
         }
         guard drop else { return false }
@@ -230,17 +244,28 @@ final class MacSenderPipelineState: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         pendingSends = 0
         pendingAudioSends = 0
+        deliveryWindow.reset()
         sendEpoch &+= 1
         return sendEpoch
+    }
+
+    /// A new transport became ready (including the transport controller's own migration, which
+    /// keeps the send counters): its receipts start from nothing.
+    func resetDeliveryWindow() {
+        lock.lock(); defer { lock.unlock() }
+        deliveryWindow.reset()
     }
 
     /// Accounts one media send on `channel` (Control is never counted: it is
     /// not subject to media backpressure). Returns the channel's new
     /// in-flight count and the epoch the completion must present.
-    func beginMediaSend(channel: TransportChannel) -> (inFlight: Int, epoch: UInt64) {
+    /// `videoStamp`: the frame's `snd` telemetry stamp, which a receiver echoes in its receipt.
+    func beginMediaSend(channel: TransportChannel, videoStamp: Int64? = nil) -> (inFlight: Int, epoch: UInt64) {
+        let now = nowMs()
         lock.lock(); defer { lock.unlock() }
         switch channel {
         case .video:
+            if let videoStamp { deliveryWindow.noteSent(snd: videoStamp, nowMs: now) }
             pendingSends += 1
             return (pendingSends, sendEpoch)
         case .audio:
@@ -263,6 +288,26 @@ final class MacSenderPipelineState: @unchecked Sendable {
         case .control: break
         }
         return true
+    }
+
+    // MARK: - Receiver receipts (VideoDeliveryWindow)
+
+    /// The receiver has every video frame up to the one stamped `stamp`. Returns its round trip
+    /// (ms), or nil for a stamp not sent on this transport.
+    @discardableResult
+    func noteVideoReceipt(stamp: Int64) -> Double? {
+        let now = nowMs()
+        lock.lock(); defer { lock.unlock() }
+        return deliveryWindow.noteReceipt(snd: stamp, nowMs: now)
+    }
+
+    /// For the ping's diagnostics: whether receipts drive admission now, the base round trip and
+    /// the oldest unreceipted frame's age.
+    var deliverySnapshot: (active: Bool, baseRoundTripMs: Double?, oldestAgeMs: Double?, outstanding: Int, holds: Int) {
+        let now = nowMs()
+        lock.lock(); defer { lock.unlock() }
+        return (deliveryWindow.isActive(nowMs: now), deliveryWindow.baseRoundTripMs,
+                deliveryWindow.oldestAgeMs(nowMs: now), deliveryWindow.outstandingCount, deliveryWindow.holds)
     }
 
     // MARK: - Drop counters (HUD/PHONE-STATS/ping snapshots)

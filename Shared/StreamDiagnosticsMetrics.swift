@@ -146,7 +146,7 @@ enum DiagnosticsStage: Int, CaseIterable, Sendable {
             return .init(id: "receiver.wire.submit_to_receive_ms", unit: "ms", side: .receiver,
                          source: "Receiver wall clock (mapped with the ping/pong offset) minus cap at presentDecodedSample",
                          timebase: .wallClockMapped,
-                         caveat: "The performance overlay labels this \"latency\". It starts at encoder submission (not capture) and ends when the frame is handed to the presenter, before any A/V delay, queueing, decode or display. Offset error is up to about half the best round trip. Values outside -50 to 5000 ms are dropped (clock mapping not settled), so p99 and max under-report a pathological latency.")
+                         caveat: "The performance overlay labels this \"latency\". It starts at encoder submission (not capture) and ends when the frame is handed to the presenter, before any A/V delay, queueing, decode or display. Offset error is up to about half the best round trip. Values below -50 ms (clock mapping not settled) or above 60 s are dropped.")
         case .decode:
             return .init(id: "receiver.decode_ms", unit: "ms", side: .receiver,
                          source: "ReceiverVideoDecoder decode duration (experimental Metal path only)",
@@ -166,12 +166,12 @@ enum DiagnosticsStage: Int, CaseIterable, Sendable {
             return .init(id: "receiver.presentation.observed_submit_to_glass_ms", unit: "ms", side: .receiver,
                          source: "Metal drawable presented handler (StreamReceiver.recordPresented) minus cap",
                          timebase: .wallClockMapped,
-                         caveat: "Experimental Metal path only, which itself changes timing. Starts at encoder submission, not capture. Not capture-to-photon. Values outside -50 to 5000 ms are dropped, so p99 and max under-report a pathological latency.")
+                         caveat: "Experimental Metal path only, which itself changes timing. Starts at encoder submission, not capture. Not capture-to-photon. Values below -50 ms or above 60 s are dropped.")
         case .rtt:
             return .init(id: "receiver.rtt_ms", unit: "ms", side: .receiver,
                          source: "Receiver ping to sender pong on the control channel",
                          timebase: .localWallClock,
-                         caveat: "Control-message round trip; it rides behind any queued video on the same connection. Both ends of the span are this device's wall clock (the ping time also feeds the clock offset), so a clock step during a round trip skews one sample; samples outside 0-2000 ms are dropped.")
+                         caveat: "Control-message round trip; it rides behind any queued video on the same connection. Both ends of the span are this device's wall clock (the ping time also feeds the clock offset), so a clock step during a round trip skews one sample; samples outside 0-60000 ms are dropped (only those under 2000 ms update the clock offset).")
         case .restartArrivalGap:
             return .init(id: "receiver.restart.frame_gap_ms", unit: "ms", side: .receiver,
                          source: "Last frame arrival before a presentation generation change to the first arrival after it (StreamDiagnosticsRecorder.noteGeneration)",
@@ -402,8 +402,9 @@ enum DiagnosticsGauge: Int, CaseIterable, Sendable {
 enum StreamDiagnosticsMetricDictionary {
     /// Bump when an id is renamed or its meaning changes. 2: frame-ID
     /// skipped is a lower bound, RTT is wall-clock, restart gaps and
-    /// unexamined frame IDs added.
-    static let version = 2
+    /// unexamined frame IDs added. 3: RTT and mapped frame ages are kept up
+    /// to 60 s (were 2 s and 5 s).
+    static let version = 3
 
     /// Metrics that are not a stage, counter or gauge.
     static let derived: [StreamDiagnosticsMetricDefinition] = [

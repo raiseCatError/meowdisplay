@@ -398,9 +398,9 @@ final class AdaptiveSenderCallSiteTests: XCTestCase {
     /// pending, no frames captured. The DEBUG build (the one tests run)
     /// appends the two audio keys there too.
     private static let originDevPing = "{\"type\":\"ping\",\"drops\":0,\"encDrops\":0,\"netDrops\":0,\"pending\":0,"
-        + "\"inp50\":5.0,\"inp95\":9.0,\"capFps\":0,\"audioPkts\":0,\"audioKbps\":0}"
+        + "\"inp50\":5.0,\"inp95\":9.0,\"capFps\":0,\"vr\":1,\"audioPkts\":0,\"audioKbps\":0}"
     private static let originDevPingKeys: Set<String> = [
-        "type", "drops", "encDrops", "netDrops", "pending", "inp50", "inp95", "capFps", "audioPkts", "audioKbps",
+        "type", "drops", "encDrops", "netDrops", "pending", "inp50", "inp95", "capFps", "vr", "audioPkts", "audioKbps",
     ]
     private static let pingLatencies: [Double] = [8.6, 3.2, 5.4]
 
@@ -414,7 +414,8 @@ final class AdaptiveSenderCallSiteTests: XCTestCase {
     }
 
     /// The JSON `schedulePing` really sends (`buildPingJSON`) with the Beta
-    /// switch off is byte for byte origin/dev's, every window. Fails if the
+    /// switch off is byte for byte origin/dev's plus the delivery-receipt
+    /// request (`vr`), every window. Fails if the
     /// switch-off ping gains, loses, renames or reorders a key, or changes a
     /// value's formatting (for example the `adaptive` key with the switch
     /// off, or `inp50` as an integer).

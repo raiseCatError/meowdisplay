@@ -1494,6 +1494,13 @@ final class StreamReceiver: ObservableObject {
     /// hook does nothing but a flag read while diagnostics are off.
     let diagnostics: StreamDiagnosticsRecorder
     private var lastRttMs = 0.0
+    /// Round trips and frame ages up to this are reported. Delays of several seconds are exactly
+    /// what a backed-up remote link produces; dropping them hid the problem from the HUD and the
+    /// adaptive controller.
+    static let maxReportedLatencyMs = 60_000.0
+    /// The connection whose Mac asked for video receipts on its ping (`VideoReceiptWire`): only
+    /// that connection gets them, so a Mac that never asked never sees one.
+    private var videoReceiptConnection: ObjectIdentifier?
     private var e2eWindow: [Double] = []        // capture→display, ms
     private var encodeWindow: [Double] = []     // capture→socket on the Mac, ms
     private var e2eRing: [Double] = []          // per-frame, for the overlay graph
@@ -2792,6 +2799,9 @@ final class StreamReceiver: ObservableObject {
     /// adopt`, not from here — see `ReceiverFramePipeline`'s file header.
     private func beginAdoptionHostWork(_ conn: NWConnection, generation: Int) {
         resetSessionNegotiation()
+        // A new connection asks for receipts on its own ping (a queued ping from the old one may
+        // have recorded this connection).
+        videoReceiptConnection = nil
         if let pre = preApprovedInvitation, pre.conn !== conn { preApprovedInvitation = nil }
         // F2: a Mac still waiting for its answer keeps its prompt across another
         // connection's adoption; once it is the session itself, its replayed
@@ -2986,12 +2996,16 @@ final class StreamReceiver: ObservableObject {
             guard let t1 = obj["t"] as? Double, let mt = obj["mt"] as? Double else { return }
             let t2 = nowMs
             let rtt = t2 - t1
-            guard rtt >= 0, rtt < 2000 else { return }
-            let offset = mt - (t1 + t2) / 2
-            offsetSamples.append((rtt, offset))
-            if offsetSamples.count > 15 { offsetSamples.removeFirst() }
-            if let best = offsetSamples.min(by: { $0.rtt < $1.rtt }) {
-                presentationTiming.clockOffsetMs = best.offset
+            guard rtt >= 0, rtt < Self.maxReportedLatencyMs else { return }
+            // A queued link makes the round trip seconds long: still reported below (that is what
+            // the person is living with), but too uncertain for the clock offset.
+            if rtt < 2000 {
+                let offset = mt - (t1 + t2) / 2
+                offsetSamples.append((rtt, offset))
+                if offsetSamples.count > 15 { offsetSamples.removeFirst() }
+                if let best = offsetSamples.min(by: { $0.rtt < $1.rtt }) {
+                    presentationTiming.clockOffsetMs = best.offset
+                }
             }
             lastRttMs = rtt
             ReceiverAdaptiveState.shared.noteRTT(rtt)
@@ -3010,6 +3024,10 @@ final class StreamReceiver: ObservableObject {
             }
             macDrops = macEncDrops + macNetDrops
             macPending = obj["pending"] as? Int ?? macPending
+            if (obj[VideoReceiptWire.requestKey] as? Int ?? 0) >= VideoReceiptWire.version,
+               let connection = sendTargetBox.current()?.connection {
+                videoReceiptConnection = ObjectIdentifier(connection)
+            }
             macInputP50 = obj["inp50"] as? Double ?? macInputP50
             macInputP95 = obj["inp95"] as? Double ?? macInputP95
             macCapFps = obj["capFps"] as? Int ?? macCapFps
@@ -4963,7 +4981,7 @@ final class StreamReceiver: ObservableObject {
             encodeWindow.append(sendMs - captureMs)
             if let offset = presentationTiming.clockOffsetMs {
                 let e2e = (nowMs + offset) - captureMs
-                if e2e > -50, e2e < 5000 {
+                if e2e > -50, e2e < Self.maxReportedLatencyMs {
                     e2eWindow.append(e2e)
                     e2eRing.append(max(e2e, 0))
                     if e2eRing.count > maxSamples { e2eRing.removeFirst() }
@@ -4975,7 +4993,7 @@ final class StreamReceiver: ObservableObject {
             var mapped: Double?
             if let captureMs, let offset = presentationTiming.clockOffsetMs {
                 let e2e = (nowMs + offset) - captureMs
-                if e2e > -50, e2e < 5000 { mapped = e2e }
+                if e2e > -50, e2e < Self.maxReportedLatencyMs { mapped = e2e }
             }
             var wireSpan: Double?
             if let captureMs, let sendMs { wireSpan = sendMs - captureMs }
@@ -6401,6 +6419,7 @@ final class StreamReceiver: ObservableObject {
         // only reachable through `framePipeline`, itself built after
         // `selfBox.install(self)` in `init`), so `selfBox.currentOnQueue()` is safe.
         let selfBox = self.selfBox
+        let sendTargetBox = self.sendTargetBox
         // D1: `codecConfigurationChanged` is a pure pass-through — presenter
         // flush, DEBUG decoder notification, then a UI publish — with no
         // coordinator logic of its own, so it captures its stable owners
@@ -6448,6 +6467,16 @@ final class StreamReceiver: ObservableObject {
             },
             presentationFrame: { box, captureMs, sendMs in
                 queue.async { selfBox.currentOnQueue()?.presentDecodedSample(box.value, captureMs: captureMs, sendMs: sendMs) }
+            },
+            videoArrived: { stamp, generation in
+                queue.async {
+                    // Only to the admitted Mac that asked, for a frame of its own connection.
+                    guard let self = selfBox.currentOnQueue(), self.sessionAdmission.admitted,
+                          let requested = self.videoReceiptConnection,
+                          let target = sendTargetBox.current(), target.generation == generation,
+                          ObjectIdentifier(target.connection) == requested else { return }
+                    Self.sendControl(VideoReceiptWire.message(snd: stamp), on: target.connection, sendTargetBox: sendTargetBox)
+                }
             },
             connectionFailed: { error, generation in
                 queue.async {
