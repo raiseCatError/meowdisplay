@@ -332,9 +332,11 @@ LOG_KEEP = re.compile(r"routePolicy:|connectDebug: dialStarted|explicit QUIC|sen
 
 
 def redact(line):
+    # The leading "[hh:mm:ss.mmm]" stamp looks like an IPv6 address to the pattern: keep it.
+    stamp, rest = (line[:line.index("]") + 1], line[line.index("]") + 1:]) if line.startswith("[") and "]" in line else ("", line)
     for rx, sub in REDACT:
-        line = rx.sub(sub, line)
-    return line
+        rest = rx.sub(sub, rest)
+    return stamp + rest
 
 
 def read_journal(path, since=0):
@@ -354,8 +356,11 @@ def wait_for(predicate, timeout, step=1.0):
     return None
 
 
-PIPE_RX = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\.\d+\] senderPipeline: .*?frames=(\d+) mbps=([\d.]+)"
+PIPE_RX = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\.\d+\] senderPipeline: .*?vtOK=(\d+) .*?mbps=([\d.]+)"
                      r"(?: rcpt\(n=(\d+) p50=(\S+) p95=(\S+) max=(\S+)\) win\(on=(\d) out=(\d+) old=(\S+) base=(\S+) holds=(\d+)\))?")
+
+
+NETDROP_RX = re.compile(r" netDrop=(\d+) ")
 
 
 def pipeline_series(lines):
@@ -365,10 +370,11 @@ def pipeline_series(lines):
         if not m:
             continue
         num = lambda s: None if s in (None, "-") else float(s)
-        out.append({"t": int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)), "frames": int(m.group(4)),
+        out.append({"t": int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)), "frames": int(m.group(4)),  # frames encoded that second
                     "mbps": float(m.group(5)), "rcptN": num(m.group(6)), "rcptP50": num(m.group(7)),
                     "rcptP95": num(m.group(8)), "rcptMax": num(m.group(9)), "windowOn": num(m.group(10)),
-                    "outstanding": num(m.group(11)), "oldestMs": num(m.group(12)), "baseMs": num(m.group(13))})
+                    "outstanding": num(m.group(11)), "oldestMs": num(m.group(12)), "baseMs": num(m.group(13)),
+                    "holds": num(m.group(14)), "netDrop": int(m2.group(1)) if (m2 := NETDROP_RX.search(l)) else None})
     return out
 
 
@@ -416,7 +422,7 @@ def run_case(name, case, args, udid, out_dir):
     for need in case.get("requires", []):
         if need == "externalTailscale" and not tailscale_app_connected():
             return finish("BLOCKED", "the Tailscale app's tunnel is not up on this Mac")
-    if udid is None:
+    if udid is None or (iphone()[1] != "available" and not wait_for(lambda: iphone()[1] == "available", 120, 5)):
         return finish("BLOCKED", "iPhone not reachable")
     if iphone_unlocked(udid) is False:
         return finish("BLOCKED", "iPhone is locked")
@@ -473,6 +479,8 @@ def run_case(name, case, args, udid, out_dir):
         done = wait_for(lambda: [e for e in read_journal(journal) if e["event"] == "perf" and e.get("phase") in ("finished", "failed", "cancelled")],
                         trials * SECONDS_PER_TRIAL + 120, 2)
         result["perf"] = done[-1] if done else {"phase": "timeout"}
+    else:
+        done = None
     try:
         ui.wait(timeout=hold + 240)
     except subprocess.TimeoutExpired:
@@ -518,6 +526,16 @@ def run_case(name, case, args, udid, out_dir):
         result["reasons"].append("UI test %s" % result["uiTest"])
     if case.get("scenario") and result.get("perf", {}).get("phase") != "finished":
         result["reasons"].append("Performance Lab run %s" % result.get("perf", {}).get("phase"))
+    if case.get("scenario") and session:
+        # "finished" also follows a session that ended early: every trial must have been measured.
+        phases = [e for e in read_journal(journal) if e["event"] == "perf"]
+        measured = len({e["phase"] for e in phases if e["phase"].startswith("measuring-")})
+        result["trialsMeasured"] = measured
+        if measured < trials:
+            result["reasons"].append("Performance Lab measured %d of %d trials" % (measured, trials))
+        ended = [e for e in read_journal(journal) if e["event"] == "session" and e.get("state") == "ended"]
+        if ended and done and ended[0]["t"] < done[-1]["t"]:
+            result["reasons"].append("the session ended before the Performance Lab finished")
     limits = case.get("limits", {})
     lat = result["latency"]
     for key, limit in limits.items():
@@ -532,9 +550,9 @@ def cmd_run(args):
         catalog = json.load(f)
     names = args.cases.split(",") if args.cases else catalog["suites"][args.suite]
     os.makedirs(args.out, exist_ok=True)
-    udid, state = iphone()
-    if state != "available":
-        udid = None
+    # devicectl reports the phone unavailable for a while after an install or a Wi-Fi hiccup.
+    found = wait_for(lambda: (lambda u, st: u if st == "available" else None)(*iphone()), 120, 5)
+    udid = found or None
     restored = {"done": False}
 
     def restore(*_):

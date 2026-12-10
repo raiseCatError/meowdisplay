@@ -29,6 +29,8 @@ final class LiveRemoteQATests: XCTestCase {
         let surface = app.descendants(matching: .any)["Mac screen"].firstMatch
         try connect(app, surface: surface)
         mark("connected")
+        let panes = app.descendants(matching: .any).matching(identifier: "workspacePane").count
+        mark("panes=\(panes)")
         snapshot(app, "qa-01-session")
 
         if let expected = env["MEOW_QA_EXPECT_ROUTE"] {
@@ -88,37 +90,24 @@ final class LiveRemoteQATests: XCTestCase {
         sleep(2)
     }
 
-    /// Settings ▸ Developer ▸ Route Policy ▸ Actual Route, then back to the session.
+    /// The receiver's own record of the session's live path (`qaActualRoute`, Debug builds launched
+    /// with MEOW_ROUTE_POLICY; the same value Settings ▸ Developer ▸ Actual Route shows). Read from
+    /// a probe because the floating controls over a stream may be faded or moved.
     @MainActor
     private func actualRoute(_ app: XCUIApplication) throws -> String {
-        app.descendants(matching: .any)["Settings"].firstMatch.tap()
-        let developer = app.buttons["Developer"].firstMatch
-        XCTAssertTrue(developer.waitForExistence(timeout: 5), "Settings ▸ Developer (Debug build)")
-        developer.tap()
-        let row = app.descendants(matching: .any)["routePolicyActual"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "the Route Policy section")
-        let known = ["Remote, Built-In Tailscale", "Remote, Tailscale App or VPN", "LAN", "AWDL", "USB", "Not Connected"]
-        let value = known.first { app.staticTexts[$0].exists } ?? (row.value as? String ?? row.label)
-        let back = app.buttons["BackButton"].firstMatch
-        if back.exists { back.tap() }
-        app.buttons["Done"].firstMatch.tap()
-        sleep(1)
+        let probe = app.descendants(matching: .any)["qaActualRoute"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), "the route probe (a Debug build launched with MEOW_ROUTE_POLICY)")
+        var value = ""
+        _ = waitUntil(5) { value = probe.value as? String ?? ""; return !value.isEmpty && value != "Not Connected" }
         return value
     }
 
+    /// Ends the session the way a person leaving the app does: the app quits. The Mac sees the
+    /// connection close. (Disconnect from the UI is covered by LiveSessionActionsTests.)
     @MainActor
     private func disconnect(_ app: XCUIApplication) throws {
-        app.descendants(matching: .any)["Settings"].firstMatch.tap()
-        let connections = app.buttons["Connections"].firstMatch
-        XCTAssertTrue(connections.waitForExistence(timeout: 5), "Settings opens")
-        connections.tap()
-        let keep = app.buttons["homeKeepConnected"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 5))
-        keep.tap()
-        let disconnect = app.buttons["homeDisconnect"]
-        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
-        disconnect.tap()
-        XCTAssertTrue(waitUntil(8) { !app.buttons["resumeSession"].exists }, "the session ends")
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10), "the app quits")
     }
 
     private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
