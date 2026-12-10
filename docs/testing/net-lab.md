@@ -66,3 +66,20 @@ Latency priority under radio sleeps (`400:30:110`, 50 Mbit/s, 2 ms, 3 Mbit/s off
 With a 40 ms slack, every radio sleep longer than 40 ms holds captures. That costs about a fifth of the
 frames for a few milliseconds of p95. The phone showed the same direction (about 20% held at Latency,
 receipt p95 about 100 ms against a 7 ms base). Whether to change the slack is a product decision.
+
+## Latency slack sweep, 2026-12-11 (#396)
+
+Latency priority, 30 s per run, seed 3. A second seed was run for the standing-queue and two-pane links.
+
+| Link | 40 ms | 60 ms | 80 ms | 100 ms |
+| --- | --- | --- | --- | --- |
+| Healthy (50 Mbit/s, 2 ms, 3 offered) | 60 fps, p95 9 | 60, 9 | 60, 9 | 60, 9 |
+| Radio sleeps `400:30:110` | 39.7, 109 | 44.1, 104 | 48.4, 107 | 50.1, 111 |
+| 4 Mbit/s, 30 ms, 6 offered | 25.5, 407 | 32.7, 348 | 33.4, 346 | 32.6, 348 |
+| 2 MB standing queue, 6 Mbit/s, 8 offered | 29.3, 969 / 27.4, 1685 | 28.6, 1513 / 18.2, 2444 | 29.3, 1447 / 24.2, 1981 | 29.0, 1408 |
+| Outage `12:pause6000`, recovery p95 | 917 | 1606 | 852 | 1159 |
+| Two panes, 12 Mbit/s, sleeps | 22, 1583-2334 / 19-31, 480-616 | 22-28, 773-2048 / 24-27, 448-548 | 25-26, 1167-1639 / 18-19, 558-747 | 18-32, 395-582 |
+
+The table shows fps and age p95 in ms. In the standing-queue row, the two seeds are separated by a slash. Standing-queue, two-pane and outage-recovery figures vary more between seeds than between settings.
+
+Separately, with a standing queue of a couple of megabytes, age reaches 1–2.5 s at every slack: the window's base round trip (a 10 s minimum) absorbs the queue. This is not changed by #396.
