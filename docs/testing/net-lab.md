@@ -80,6 +80,6 @@ Latency priority, 30 s per run, seed 3. A second seed was run for the standing-q
 | Outage `12:pause6000`, recovery p95 | 917 | 1606 | 852 | 1159 |
 | Two panes, 12 Mbit/s, sleeps | 22, 1583-2334 / 19-31, 480-616 | 22-28, 773-2048 / 24-27, 448-548 | 25-26, 1167-1639 / 18-19, 558-747 | 18-32, 395-582 |
 
-The table shows fps and age p95 in ms. In the standing-queue row, the two seeds are separated by a slash. Standing-queue, two-pane and outage-recovery figures vary more between seeds than between settings.
+The table shows fps and age p95 in ms. In the standing-queue and two-pane rows, the two seeds are separated by a slash (two-pane cells give the range over both panes). Standing-queue, two-pane and outage-recovery figures vary more between seeds than between settings.
 
 Separately, with a standing queue of a couple of megabytes, age reaches 1–2.5 s at every slack: the window's base round trip (a 10 s minimum) absorbs the queue. This is not changed by #396.
