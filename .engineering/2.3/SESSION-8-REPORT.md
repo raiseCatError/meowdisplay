@@ -37,11 +37,11 @@ Source `a68490bb481ef24486eae52221a1760313667ae6`. Debug, Xcode 27.1, Apple Deve
 CZ8BW9J896), `MEOW_REQUIRE_TAILNET=YES`. Framework `BUILD-INFO.txt` SHA-256 `3516ff4d…a473b5`
 (unchanged from 9000103). Copies: `/Volumes/XcodeBuilds/QA/9000111/`.
 
-| App | Bundle ID | Version | Executable SHA-256 (first 16) |
+| App | Bundle ID | Version | Main executable SHA-256 (first 16) |
 | --- | --- | --- | --- |
 | MeowDisplay Dev.app | com.raisecaterror.meowdisplay.mac.debug | 2.3.0 (9000111) | `59ae5a1f7e89193a` |
 | MeowDisplay Receiver Dev.app | com.raisecaterror.meowdisplay.mac.receiver.debug | 2.3.0 (9000111) | `beddc6414915a6ef` |
-| OpenSidecariOS.app | com.raisecaterror.meowdisplay.ios | 2.3.0 (9000111) | `4c9536f1cabf764a` |
+| OpenSidecariOS.app | com.raisecaterror.meowdisplay.ios | 2.3.0 (9000111) | `30b28ed73d013b74` |
 
 All three pass `codesign --verify --deep --strict`. On these bundles, the old `verify-app-bundle.sh` fails
 all three ("not the verified slice"); the fixed one passes all three with `MEOW_TAILNET_REQUIRE_SIGNED=YES`.
