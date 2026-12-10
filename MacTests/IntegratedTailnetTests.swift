@@ -554,6 +554,28 @@ final class IntegratedTailnetTests: XCTestCase {
         XCTAssertFalse(LibTailscaleNode.isLoginURL(URL(string: "javascript:alert(1)")!))
     }
 
+    func testTheStatusJSONGivesTheSignedInAccount() {
+        let json = #"{"BackendState":"Running","TailscaleIPs":["100.64.0.1"],"Self":{"UserID":42},"#
+            + #""User":{"42":{"LoginName":"jane@example.com"},"7":{"LoginName":"other@example.com"}},"#
+            + #""CurrentTailnet":{"Name":"jane@example.com"}}"#
+        let status = LibTailscaleNode.status(fromStatusJSON: Data(json.utf8))
+        XCTAssertEqual(status.account, TailnetAccount(loginName: "jane@example.com", tailnetName: "jane@example.com"))
+        let unknownUser = #"{"BackendState":"Running","Self":{"UserID":1},"User":{"2":{"LoginName":"x@y.z"}}}"#
+        XCTAssertNil(LibTailscaleNode.status(fromStatusJSON: Data(unknownUser.utf8)).account, "only the node's own user")
+        XCTAssertNil(LibTailscaleNode.status(fromStatusJSON: Data(#"{"BackendState":"NeedsMachineAuth","Self":{"UserID":42},"User":{"42":{"LoginName":"a@b.c"}}}"#.utf8)).account,
+                     "only while running")
+    }
+
+    func testAccountNamesAreMaskedByDefault() {
+        XCTAssertEqual(TailnetAccount.masked("jane.doe@gmail.com"), "j•••@g•••.com")
+        XCTAssertEqual(TailnetAccount.masked("jane@mail.example.co.uk"), "j•••@m•••.uk")
+        XCTAssertEqual(TailnetAccount.masked("octocat@github"), "o•••@github")
+        XCTAssertEqual(TailnetAccount.masked("tailnet-name"), "t•••")
+        XCTAssertEqual(TailnetAccount.masked("@x.com"), "•••@x•••.com")
+        XCTAssertEqual(TailnetAccount.masked(""), "•••")
+        XCTAssertFalse(TailnetAccount.masked("jane.doe@gmail.com").contains("jane"))
+    }
+
     func testTheStatusJSONGivesStatesAndPeers() {
         func status(_ json: String) -> TailnetStatus {
             LibTailscaleNode.status(fromStatusJSON: Data(json.utf8))

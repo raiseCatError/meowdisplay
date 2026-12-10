@@ -139,11 +139,17 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             let TailscaleIPs: [String]?
             let Online: Bool?
         }
+        struct SelfStatus: Decodable { let UserID: Int64? }
+        struct UserProfile: Decodable { let LoginName: String? }
+        struct Tailnet: Decodable { let Name: String? }
         struct Status: Decodable {
             let BackendState: String?
             let AuthURL: String?
             let TailscaleIPs: [String]?
             let Peer: [String: Peer]?
+            let `Self`: SelfStatus?
+            let User: [String: UserProfile]?
+            let CurrentTailnet: Tailnet?
         }
         guard let status = try? JSONDecoder().decode(Status.self, from: data) else {
             return TailnetStatus(state: .failed("unreadable status"))
@@ -173,7 +179,10 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             return TailnetPeer(name: hostName ?? dnsName ?? addresses[0], addresses: addresses, dnsName: dnsName,
                                online: peer.Online ?? false)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return TailnetStatus(state: state, peers: peers)
+        let login = status.Self?.UserID.flatMap { status.User?[String($0)]?.LoginName }.flatMap { $0.isEmpty ? nil : $0 }
+        let tailnetName = status.CurrentTailnet?.Name.flatMap { $0.isEmpty ? nil : $0 }
+        return TailnetStatus(state: state, peers: peers,
+                             account: login.map { TailnetAccount(loginName: $0, tailnetName: tailnetName) })
     }
 
     func dial(host: String, port: UInt16) async throws -> TailnetConnection {
