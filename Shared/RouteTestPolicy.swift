@@ -129,6 +129,19 @@ enum RouteTestPolicy: String, CaseIterable, Identifiable, Sendable {
         return (.lan, false)
     }
 
+    /// The same check for an inbound QUIC connection group, before it is adopted. Its remote end is
+    /// the group's only member; a group whose remote end is unknown is refused under any policy but
+    /// automatic.
+    static func admitsInbound(group: NWConnectionGroup, listenerPort: UInt16) -> Bool {
+        let policy = current
+        guard policy != .automatic else { return true }
+        guard let remote = (group.descriptor as? NWMultiplexGroup)?.members.first else {
+            Log.info("routePolicy: REFUSED inbound QUIC with no remote end requested=\(policy.rawValue)")
+            return false
+        }
+        return admitsInbound(remote: remote, listenerPort: listenerPort)
+    }
+
     /// Logs and answers whether an inbound connection may be adopted under the current policy.
     static func admitsInbound(remote: NWEndpoint, listenerPort: UInt16) -> Bool {
         let policy = current

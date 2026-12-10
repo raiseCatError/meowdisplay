@@ -602,12 +602,8 @@ enum QUICReceiverListener {
                 guard let listener, context.isCurrent(listener) else { group.cancel(); return }
                 #if DEBUG
                 // A test route policy refuses a connection on another route before it is adopted,
-                // as the TLS listener does (adopting it would end the current session). A group
-                // whose remote end is unknown is refused under any policy but automatic.
-                let remote = (group.descriptor as? NWMultiplexGroup)?.members.first
-                guard RouteTestPolicy.current == .automatic || remote.map({
-                    RouteTestPolicy.admitsInbound(remote: $0, listenerPort: QUICTransport.udpPort)
-                }) == true else {
+                // as the TLS listener does (adopting it would end the current session).
+                guard RouteTestPolicy.admitsInbound(group: group, listenerPort: QUICTransport.udpPort) else {
                     group.cancel()
                     return
                 }
