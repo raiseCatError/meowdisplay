@@ -84,7 +84,12 @@ python3 -I tools/device-qa/meowqa.py run --suite smoke --xctestrun /Volumes/Xcod
 
 Suites (`tools/device-qa/cases.json`): `smoke` (LAN and built-in Tailscale, about 8 minutes),
 `routes` (every route policy, QUIC refusal), `latency` (three priorities, healthy and 8 Mbit/s,
-rate steps, outages, receipt gap; about 40 minutes), `full`. `--cases a,b` picks cases, and a
+rate steps, outages, receipt gap; about 40 minutes), `full`, `live` (the existing live XCUITests
+under a Mac in QA mode with its route policy enforced: Home and Resume, Session Actions,
+Overview, Mirror, Extend and Window View holds, Stage Peek, pane rotation), `demo` (Demo Mode
+suites on the phone alone: settings, pane titles, Natural Touch and Classic, floating windows,
+Stage Peek, the controls tour), `regression` (smoke, refusal, outage and receipt-gap cases, Home and
+Session Actions, Demo smoke) and `comprehensive` (everything). `--cases a,b` picks cases, and a
 rerun keeps finished cases unless `--rerun`. Each case folder holds `result.json`, the redacted
 Mac log lines, `journal.jsonl`, the UI test's `ui.xcresult` and log, and the Performance Lab
 bundle and report; `summary.md` and `results.json` cover the run.

@@ -427,6 +427,7 @@ def run_case(name, case, args, udid, out_dir):
     if iphone_unlocked(udid) is False:
         return finish("BLOCKED", "iPhone is locked")
 
+    uses_mac = case.get("mac", True)
     env = {"MEOW_QA_DIR": d, "MEOW_ROUTE_POLICY": case.get("route", "automatic")}
     if case.get("transport"):
         env["MEOW_TRANSPORT_POLICY"] = case["transport"]
@@ -434,17 +435,18 @@ def run_case(name, case, args, udid, out_dir):
         env["MEOW_QA_SHAPE"] = case["shape"]
     launch_args = ["-streamingPriority", case.get("priority", "auto")]
     log_start = os.path.getsize(MAC_LOG) if os.path.exists(MAC_LOG) else 0
-    launch_mac_app(env, launch_args)
     journal = os.path.join(d, "journal.jsonl")
-    launched = wait_for(lambda: [e for e in read_journal(journal) if e["event"] == "launch"], 30)
-    if not launched:
-        return finish("FAIL", "the Mac app did not start in QA mode (is it a Debug build with QAAutopilot?)")
-    result["mac"] = launched[0]
-    if case.get("shape") and not launched[0].get("shapeValid"):
-        return finish("FAIL", "MEOW_QA_SHAPE was not understood by the app")
+    if uses_mac:
+        launch_mac_app(env, launch_args)
+        launched = wait_for(lambda: [e for e in read_journal(journal) if e["event"] == "launch"], 30)
+        if not launched:
+            return finish("FAIL", "the Mac app did not start in QA mode (is it a Debug build with QAAutopilot?)")
+        result["mac"] = launched[0]
+        if case.get("shape") and not launched[0].get("shapeValid"):
+            return finish("FAIL", "MEOW_QA_SHAPE was not understood by the app")
 
     trials = case.get("trials", 3)
-    expect_session = case.get("expect", "session") == "session"
+    expect_session = uses_mac and case.get("expect", "session") == "session"
     hold = case.get("hold", trials * SECONDS_PER_TRIAL + 45 if case.get("scenario") else 60)
     test_env = dict(os.environ, DEVELOPER_DIR=XCODE,
                     TEST_RUNNER_MEOW_LIVE_SESSION_TESTS="1",
@@ -455,16 +457,20 @@ def run_case(name, case, args, udid, out_dir):
         test_env["TEST_RUNNER_MEOW_QA_EXPECT_ROUTE"] = case["expectRoute"]
     if case.get("receiptGap"):
         test_env["TEST_RUNNER_MEOW_QA_RECEIPT_GAP"] = case["receiptGap"]
+    for k, v in case.get("testEnv", {}).items():
+        test_env["TEST_RUNNER_" + k] = str(v)
+    tests = case.get("uitest", [UI_TEST])
+    tests = [tests] if isinstance(tests, str) else tests
     xcresult = os.path.join(d, "ui.xcresult")
     cmd = ["xcodebuild", "test-without-building", "-xctestrun", args.xctestrun, "-destination", "id=" + udid,
-           "-only-testing:" + UI_TEST, "-resultBundlePath", xcresult]
+           *["-only-testing:" + t for t in tests], "-resultBundlePath", xcresult]
     ui_log = open(os.path.join(d, "ui-test.log"), "w")
     ui = subprocess.Popen(cmd, env=test_env, stdout=ui_log, stderr=subprocess.STDOUT)
 
     def live_session():
         return [e for e in read_journal(journal) if e["event"] == "session" and e.get("state") == "live" and e.get("route") not in (None, "none")]
 
-    session = wait_for(live_session, 150, 2)
+    session = wait_for(live_session, 150, 2) if uses_mac else None
     if session:
         result["session"] = session[-1]
         if case.get("expectMacRoute") and session[-1].get("route") != case["expectMacRoute"]:
@@ -482,7 +488,7 @@ def run_case(name, case, args, udid, out_dir):
     else:
         done = None
     try:
-        ui.wait(timeout=hold + 240)
+        ui.wait(timeout=case.get("timeout", hold + 240))
     except subprocess.TimeoutExpired:
         ui.kill()
         result["reasons"].append("the UI test did not finish in time")
@@ -498,9 +504,18 @@ def run_case(name, case, args, udid, out_dir):
         f.write("\n".join(lines) + "\n")
     marks = [l.split("QA-EVENT ", 1)[1].strip() for l in open(os.path.join(d, "ui-test.log"), errors="replace") if "QA-EVENT " in l]
     result["uiMarks"] = sorted(set(marks), key=marks.index)
-    ui_passed = ui.returncode == 0
-    result["uiTest"] = "passed" if ui_passed else "failed (%s)" % ui.returncode
     ui_text = open(os.path.join(d, "ui-test.log"), errors="replace").read()
+    result["uiCases"] = {
+        "passed": len(re.findall(r"Test Case '.*' passed", ui_text)),
+        "failed": len(re.findall(r"Test Case '.*' failed", ui_text)),
+        "skipped": len(re.findall(r"Test Case '.*' skipped", ui_text)),
+    }
+    result["uiFailures"] = sorted(set(re.findall(r"error: -\[\S+ (\w+)\] : (.{0,160})", ui_text)))[:10]
+    ui_passed = ui.returncode == 0 and result["uiCases"]["passed"] > 0
+    result["uiTest"] = "passed" if ui_passed else "failed (%s)" % ui.returncode
+    if result["uiCases"]["skipped"]:
+        # A required test that skips (no Mac, missing precondition) proves nothing.
+        result["reasons"].append("%d UI test(s) skipped" % result["uiCases"]["skipped"])
     result["latency"] = latency_summary(pipeline_series(lines))
     result["refusals"] = sum(1 for l in lines if "REFUSED" in l)
     result["routeLines"] = [l.split("routePolicy: ", 1)[1] for l in lines if "routePolicy: requested=" in l and "actual=" in l][-3:]
@@ -514,6 +529,10 @@ def run_case(name, case, args, udid, out_dir):
     # Verdict.
     if "Not authorized for performing UI testing" in ui_text or "is locked" in ui_text or "Device is busy" in ui_text:
         return finish("BLOCKED", "the iPhone refused UI automation (locked or busy): unlock it and rerun")
+    if not uses_mac:
+        if not ui_passed:
+            result["reasons"].append("UI test %s" % result["uiTest"])
+        return finish("PASS" if not result["reasons"] else "FAIL")
     if not expect_session:
         if session:
             result["reasons"].append("a session started although this case must be refused")

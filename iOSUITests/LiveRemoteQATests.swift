@@ -25,6 +25,9 @@ final class LiveRemoteQATests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["MEOW_ROUTE_POLICY"] = env["MEOW_QA_ROUTE"] ?? "automatic"
         if let gap = env["MEOW_QA_RECEIPT_GAP"] { app.launchEnvironment["MEOW_QA_RECEIPT_GAP"] = gap }
+        // Streaming Diagnostics for this launch only (argument domain, never saved): the Mac's
+        // Performance Lab needs the receiver's summaries for a complete trial.
+        app.launchArguments += ["-streamDiagnosticsEnabled", "YES"]
         app.launch()
         let surface = app.descendants(matching: .any)["Mac screen"].firstMatch
         try connect(app, surface: surface)
