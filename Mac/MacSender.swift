@@ -5656,6 +5656,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
             if self.transportController.isReady {
                 self.sendJSONFrame(self.buildPingJSON())
+                // An address that changed mid-session (the built-in node started) reaches the peer.
+                if let generation = self.sessionAuthorization.admittedGeneration,
+                   generation == self.activeConnectionGeneration {
+                    self.sendRemoteEndpointsIfSupported(generation: generation)
+                }
             }
             self.schedulePing()
         }
@@ -7156,12 +7161,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// On `queue`, admitted connections only: this Mac's Tailscale addresses (PROTOCOL.md 6.17),
-    /// or an empty report when automatic Remote Access is off here.
+    /// or an empty report when automatic Remote Access is off here. Checked on admission and with
+    /// every ping; sent when new to this connection or changed.
     private func sendRemoteEndpointsIfSupported(generation: UInt64) {
-        guard (lastHello?.remoteEndpoints ?? 0) >= RemoteEndpointsWire.helloVersion,
-              remoteEndpointsOutbox.shouldSend(connection: generation, now: ProcessInfo.processInfo.systemUptime)
-        else { return }
-        sendJSONObject(RemoteEndpointsWire.message(RemoteEndpointsWire.ownReport(.sender)))
+        guard (lastHello?.remoteEndpoints ?? 0) >= RemoteEndpointsWire.helloVersion else { return }
+        let report = RemoteEndpointsWire.ownReport(.sender)
+        guard remoteEndpointsOutbox.shouldSend(connection: generation, report: report,
+                                               now: ProcessInfo.processInfo.systemUptime) else { return }
+        sendJSONObject(RemoteEndpointsWire.message(report))
     }
 
     /// On `queue`, admitted connections only (`SenderControlAuthority`): what the receiver says
