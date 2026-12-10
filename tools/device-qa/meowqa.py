@@ -219,6 +219,9 @@ def cmd_build(args):
             products = os.path.join(dd, "Build", "Products", "Debug-iphoneos")
         else:
             raise RuntimeError("unknown app %s" % app)
+        # Our own products and intermediates: Xcode's shared build location would put the app
+        # where other builds overwrite it.
+        cmd += ["SYMROOT=" + os.path.join(dd, "Build", "Products"), "OBJROOT=" + os.path.join(dd, "Build", "Intermediates.noindex")]
         log = os.path.join(args.out, app + ".log")
         print("building %s (%s) ..." % (app, sha[:8]), flush=True)
         with open(log, "w") as f:
