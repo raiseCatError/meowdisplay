@@ -36,9 +36,30 @@ struct TailnetPeer: Equatable, Sendable {
 }
 
 /// A node's state and the peers it can see.
+/// Who the running node is signed in as. Shown masked by default and never logged or stored.
+struct TailnetAccount: Equatable, Sendable {
+    /// Tailscale's login name: usually an email address, or `name@github` and the like.
+    var loginName: String
+    /// The tailnet's name, which for a personal tailnet is itself an email address.
+    var tailnetName: String?
+
+    /// `j•••@g•••.com`: the first character of each part and the last domain label; a domain
+    /// without a dot (`github`) is kept. Anything else keeps its first character only.
+    static func masked(_ text: String) -> String {
+        let dots = "•••"
+        func first(_ part: Substring) -> String { part.first.map { String($0) + dots } ?? dots }
+        guard let at = text.lastIndex(of: "@") else { return first(Substring(text)) }
+        let local = text[..<at], domain = text[text.index(after: at)...]
+        guard let dot = domain.lastIndex(of: ".") else { return first(local) + "@" + domain }
+        return first(local) + "@" + first(domain[..<dot]) + domain[dot...]
+    }
+}
+
 struct TailnetStatus: Equatable, Sendable {
     var state: TailnetNodeState
     var peers: [TailnetPeer] = []
+    /// While running: the signed-in account, when the node reports it.
+    var account: TailnetAccount?
 
     /// Whether `host` (an address or MagicDNS name) is a peer this node can reach.
     func peer(for host: String) -> TailnetPeer? {
