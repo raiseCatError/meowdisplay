@@ -9,13 +9,13 @@
 | P3 address list, resend on change; P4 setup copy | `fix/23-remote-address-picker` | `a7fa95d5` | `feature/23-embedded-tailscale` 26ed0150 (#375) |
 | P4 masked account, sign-out copy | `feat/23-tailscale-account` | `16612665` | `feature/23-embedded-tailscale` 26ed0150 (#375) |
 | P5 verifier `__LINKEDIT` | `fix/23-verifier-linkedit` | `a4501d06` | `feature/23-tailscale-release-integrity` 6f6f8c64 (#382) |
-| QA candidate | `codex/23-session8-qa` | QA-SHA | `3576db03` + all of the above except P5 |
+| QA candidate | `codex/23-session8-qa` | `a68490bb` | `3576db03` + all of the above except P5 |
 
 Worktrees: `/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-s8-{latency,header,address,account,verifier,qa}`.
 
 ## Tests
 
-- Local `xcodebuild test` (Xcode 27.1, serial, OpenSidecarMacTests): the latency, diagnostics, perf-lab, remote-endpoint and guidance classes all pass (see SESSION-8-LATENCY.md). IntegratedTailnetTests: ACCOUNT-TESTS.
+- Local `xcodebuild test` (Xcode 27.1, serial, OpenSidecarMacTests): the latency, diagnostics, perf-lab, remote-endpoint and guidance classes all pass (see SESSION-8-LATENCY.md). On the merged QA tree, IntegratedTailnet, RemoteEndpointsWire, RemoteAccessGuidance, VideoDeliveryWindow, MacSenderPipelineState and AdaptiveSenderCallSite all pass.
 - `tools/perf-lab/test_perf_lab.py`: 44 tests pass.
 - `scripts/tailscale/test-packaging-checks.sh`: 37 damaged builds caught; intact ones pass (P5 cases included).
 - Not run here: the pane-header UI test (`AdaptiveLayoutTests`) needs hosted CI (no local simulators), and there is no CI for any branch yet.
@@ -33,7 +33,19 @@ Worktrees: `/Volumes/T7Tmp/ai-dev/worktrees/meowdisplay/23-s8-{latency,header,ad
 
 ## QA build 9000111
 
-QA-BUILD
+Source `a68490bb481ef24486eae52221a1760313667ae6`. Debug, Xcode 27.1, Apple Development (team
+CZ8BW9J896), `MEOW_REQUIRE_TAILNET=YES`. Framework `BUILD-INFO.txt` SHA-256 `3516ff4d…a473b5`
+(unchanged from 9000103). Copies: `/Volumes/XcodeBuilds/QA/9000111/`.
+
+| App | Bundle ID | Version | Executable SHA-256 (first 16) |
+| --- | --- | --- | --- |
+| MeowDisplay Dev.app | com.raisecaterror.meowdisplay.mac.debug | 2.3.0 (9000111) | `59ae5a1f7e89193a` |
+| MeowDisplay Receiver Dev.app | com.raisecaterror.meowdisplay.mac.receiver.debug | 2.3.0 (9000111) | `beddc6414915a6ef` |
+| OpenSidecariOS.app | com.raisecaterror.meowdisplay.ios | 2.3.0 (9000111) | `4c9536f1cabf764a` |
+
+All three pass `codesign --verify --deep --strict`. On these bundles, the old `verify-app-bundle.sh` fails
+all three ("not the verified slice"); the fixed one passes all three with `MEOW_TAILNET_REQUIRE_SIGNED=YES`.
+Not installed anywhere.
 
 ## Owner QA procedure (needs approval to install)
 
