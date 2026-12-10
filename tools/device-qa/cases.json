@@ -3,8 +3,8 @@
   "suites": {
     "smoke": ["lan-balanced", "builtin-balanced"],
     "routes": ["lan-balanced", "builtin-balanced", "external-balanced", "builtin-quic-refused"],
-    "latency": ["builtin-latency", "builtin-balanced", "builtin-smoothness", "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness", "builtin-step-balanced", "builtin-stall-balanced", "builtin-receipt-gap-balanced"],
-    "full": ["lan-balanced", "builtin-quic-refused", "external-balanced", "builtin-latency", "builtin-balanced", "builtin-smoothness", "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness", "builtin-step-balanced", "builtin-stall-balanced", "builtin-receipt-gap-balanced", "builtin-high-motion-8m-balanced"],
+    "latency": ["builtin-latency", "builtin-balanced", "builtin-smoothness", "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness", "builtin-step-balanced", "builtin-stall-balanced", "builtin-stall-high-motion-balanced", "builtin-receipt-gap-balanced"],
+    "full": ["lan-balanced", "builtin-quic-refused", "external-balanced", "builtin-latency", "builtin-balanced", "builtin-smoothness", "builtin-8m-latency", "builtin-8m-balanced", "builtin-8m-smoothness", "builtin-step-balanced", "builtin-stall-balanced", "builtin-stall-high-motion-balanced", "builtin-receipt-gap-balanced", "builtin-high-motion-8m-balanced"],
     "live": ["live-home-resume", "live-home-resume-builtin", "live-session-actions", "live-overview", "live-mirror-hold", "live-extend-hold", "live-window-mode", "live-stage-peek", "live-pane-rotate"],
     "demo": ["demo-smoke", "demo-floating", "demo-stage-peek", "demo-controls"],
     "regression": ["lan-balanced", "builtin-balanced", "builtin-quic-refused", "builtin-stall-balanced", "builtin-receipt-gap-balanced", "live-home-resume", "live-session-actions", "demo-smoke"],
@@ -21,6 +21,7 @@
     "builtin-high-motion-8m-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote", "priority": "auto", "shape": "rate=8000;delay=30;jitter=5", "scenario": "mirror.high-motion", "limits": {"receipt_p95_ms_p95": 1200, "seconds_receipt_p95_over_1s": 4}},
     "builtin-step-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote", "priority": "auto", "shape": "delay=30;jitter=5;steps=45@20000,25@4000,90@20000", "scenario": "mirror.static-to-motion", "limits": {"seconds_receipt_p95_over_1s": 6}},
     "builtin-stall-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote", "priority": "auto", "shape": "rate=12000;delay=30;stalls=50+8,100+8", "scenario": "mirror.static-to-motion", "limits": {"seconds_receipt_p95_over_1s": 6}},
+    "builtin-stall-high-motion-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote", "priority": "auto", "shape": "rate=12000;delay=30;stalls=50+8,100+8", "scenario": "mirror.high-motion", "limits": {"seconds_receipt_p95_over_1s": 6}},
     "builtin-receipt-gap-balanced": {"route": "builtin", "expectRoute": "Remote, Built-In Tailscale", "expectMacRoute": "Remote", "priority": "auto", "shape": "rate=8000;delay=30", "receiptGap": "50+12", "scenario": "mirror.static-to-motion", "limits": {"seconds_receipt_p95_over_1s": 4}},
     "external-balanced": {"route": "external", "expectRoute": "Remote, Tailscale App or VPN", "expectMacRoute": "Remote", "priority": "auto", "requires": ["externalTailscale"], "scenario": "mirror.frame-counter", "limits": {"receipt_p95_ms_p95": 400}},
     "builtin-quic-refused": {"route": "builtin", "transport": "quic", "expect": "refused", "expectLog": "explicit QUIC unavailable", "hold": 40},
