@@ -39,7 +39,9 @@ if otool -L "$work/interop" | grep MeowTailnet >/dev/null; then
   echo "FAIL the interop binary links MeowTailnet: it must load it only when needed" >&2; exit 1
 fi
 
-for _ in $(seq 1 600); do
+# Up to 5 minutes: a cold Go build cache compiles Tailscale's test control server first. A server
+# that exits fails at once (below).
+for _ in $(seq 1 3000); do
   [[ -s "$control_dir/control-url" ]] && break
   kill -0 $control_pid 2>/dev/null || { cat "$work/control.log" >&2; exit 1; }
   sleep 0.1
