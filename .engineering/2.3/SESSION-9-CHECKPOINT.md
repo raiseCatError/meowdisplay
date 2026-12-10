@@ -94,3 +94,23 @@ old 5 s hand-back); PROTOCOL.md 8.3 updated.
   results/mac9000114-latency; then the live and demo suites.
 - Debug-only gap left open: QUIC inbound has no pre-adoption route check (live-path check cuts it).
 - Devices now: Mac sender 9000112 (normal settings), Mac receiver 9000111, iPhone 9000114.
+
+## Resumed 21:55-22:40: defect verdict (draft PR #395)
+- Devices now: Mac sender 9000114 (fixed, normal settings), Mac receiver 9000111, iPhone 9000114.
+  Rollbacks: rollback-mac9000112, rollback-mac9000114 (Mac apps), QA/9000112 and QA/9000114 (full sets).
+- Baseline, Mac 9000112 (results/mac9000112-latency): builtin-8m-latency PASS, 8m-balanced PASS,
+  stall PASS, receipt-gap PASS, stall-high-motion PASS. Not run: 8m-smoothness, step (cut for time).
+- Fixed, Mac 9000114 (results/mac9000114-latency): stall, receipt-gap, balanced,
+  stall-high-motion all PASS.
+- Silence analysis (scratch silence.py logic, frames encoded after 5 s without receipts):
+  stall 47,12 -> 2,2; high-motion stall 33,46 -> 2,5; receipt gap 104 -> 14. Worst receipt after
+  recovery, high motion: 1001 -> 604 ms. Defect confirmed on hardware, fix confirmed; harm small here
+  because (a) an 8 s stall ends the session about 6 s in (liveness `reconnectScheduled`, the same on
+  both builds, pre-existing) and the new transport resets the window, (b) even mirror.high-motion
+  streamed ~0.13 Mbit/s: the phone restored a two-pane workspace (panes=2), so the fixture was not
+  full screen. Harness gap: the QA UI test does not force single-pane Mirror.
+- Fps across runs is noisy because capture admits 36-59 frames/s run to run (thermal, layout);
+  compare window holds, not fps.
+- Not run this session: live and demo suites (implemented, `--suite live` about 30-40 min; demo
+  is largely covered by hosted CI DuoUITests). Owner preferred the phone over GitHub but wants
+  shorter runs: use `--cases` and skip tuning cases.
