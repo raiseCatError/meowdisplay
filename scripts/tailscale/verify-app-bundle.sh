@@ -15,6 +15,7 @@
 # MEOW_TAILNET_PLATFORM=macos|iphoneos (the app must be built for that platform).
 set -euo pipefail
 fail() { echo "error: verify-app-bundle: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-}
 case "$mode" in
   present) [[ $# -eq 3 ]] || { sed -n '4,5p' "$0" >&2; exit 2; } ;;
@@ -81,13 +82,15 @@ for dir in Headers Modules Versions/A/Headers Versions/A/Modules; do
 done
 
 # The same code as the verified slice: compare with the signatures removed (the build re-signs it
-# with the app's identity when it signs the app).
+# with the app's identity when it signs the app). Only __LINKEDIT's vmsize, which each signer sizes
+# for its own signature, may differ (macho_code.py).
 scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-app.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 cp "$fw/$binary_rel" "$scratch/embedded" && cp "$source_fw/$binary_rel" "$scratch/verified"
 codesign --remove-signature "$scratch/embedded" 2>/dev/null || true
 codesign --remove-signature "$scratch/verified" 2>/dev/null || true
-cmp -s "$scratch/embedded" "$scratch/verified" || fail "the embedded binary is not the verified $slice slice"
+why=$(python3 -I "$here/macho_code.py" "$scratch/embedded" "$scratch/verified" 2>&1) ||
+  fail "the embedded binary is not the verified $slice slice ($why)"
 for file in PrivacyInfo.xcprivacy NOTICES.txt Info.plist; do
   cmp -s "$fw/$resources_rel/$file" "$source_fw/$resources_rel/$file" || fail "the embedded $file differs from the verified slice's"
 done
