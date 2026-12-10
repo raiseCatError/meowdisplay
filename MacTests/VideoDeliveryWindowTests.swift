@@ -116,6 +116,18 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertEqual(window.baseRoundTripMs, 70)
     }
 
+    /// A Wi-Fi radio sleep delays a frame's receipt by tens of milliseconds without any queue behind
+    /// it: Latency rides out such a delay and still holds once a frame is really late.
+    func testLatencyRidesOutARadioSleepButHoldsALateFrame() {
+        var window = VideoDeliveryWindow(policy: VideoDeliveryWindow.policy(for: .preferLatency))
+        window.noteSent(snd: 1, nowMs: 0)
+        window.noteReceipt(snd: 1, nowMs: 7)                 // base round trip 7 ms
+        window.noteSent(snd: 2, nowMs: 10)
+        XCTAssertFalse(window.shouldHold(nowMs: 10 + 70), "a 70 ms radio sleep")
+        window.noteSent(snd: 3, nowMs: 80)
+        XCTAssertTrue(window.shouldHold(nowMs: 10 + 7 + 80 + 1), "past base + slack")
+    }
+
     func testPrioritiesOrderTheirSlack() {
         let latency = VideoDeliveryWindow.policy(for: .preferLatency)
         let smooth = VideoDeliveryWindow.policy(for: .preferFPS)
