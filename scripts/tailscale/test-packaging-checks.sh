@@ -135,6 +135,34 @@ caught "headers left in the embedded framework" "$here/verify-app-bundle.sh" pre
 cp -R "$app" "$work/swapped.app"
 cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/swapped.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/MeowTailnet"
 caught "a binary other than the verified slice" "$here/verify-app-bundle.sh" present "$work/swapped.app" "$work/b"
+# A team signature reserves more __LINKEDIT than an ad-hoc one, and removing it keeps that vmsize:
+# that field alone may differ (macho_code.py), and nothing else.
+cp "$xcf/macos-arm64_x86_64/MeowTailnet.framework/Versions/A/MeowTailnet" "$work/signed-slice"
+cp "$work/signed-slice" "$work/plain-slice"; codesign --remove-signature "$work/plain-slice"
+python3 -I - "$here" "$work/plain-slice" "$work/signed-slice" <<'PY' || { echo "error: the __LINKEDIT comparison cases failed" >&2; exit 1; }
+import struct, sys
+sys.path.insert(0, sys.argv[1])
+import macho_code as m
+plain, signed = open(sys.argv[2], "rb").read(), open(sys.argv[3], "rb").read()
+offsets = m.linkedit_vmsize_offsets(plain)
+assert len(offsets) == 2, "both architectures"
+def edit(change):
+    out = bytearray(plain)
+    for o in offsets:
+        vmsize, filesize = struct.unpack_from("<Q", out, o)[0], struct.unpack_from("<Q", out, o + 16)[0]
+        struct.pack_into("<Q", out, o, change(vmsize, filesize))
+    return bytes(out)
+assert m.same_code(plain, plain) is None
+assert m.same_code(edit(lambda v, f: v + 0x4000), plain) is None, "a larger signature reservation"
+assert m.same_code(edit(lambda v, f: f - 1), plain), "vmsize below the file size"
+assert m.same_code(edit(lambda v, f: f + (2 << 20)), plain), "a reservation no signature needs"
+vmaddr = bytearray(plain); vmaddr[offsets[0] - 1] ^= 1
+assert m.same_code(bytes(vmaddr), plain), "__LINKEDIT's address"
+code = bytearray(plain); code[0x5000] ^= 1
+assert m.same_code(bytes(code), plain), "a code byte"
+assert m.same_code(signed, plain), "a signature left in place"
+assert m.same_code(plain[:-1] + b"\0", plain[:-1]), "a different size"
+PY
 cp -R "$app" "$work/linked.app"
 xcrun clang -mmacosx-version-min=13.0 "$work/main.c" -F "$xcf/macos-arm64_x86_64" -framework MeowTailnet \
   -o "$work/linked.app/Contents/MacOS/Fake"
