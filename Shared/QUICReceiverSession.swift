@@ -600,6 +600,18 @@ enum QUICReceiverListener {
             let groups = context.groups
             listener.newConnectionGroupHandler = { [weak listener] group in
                 guard let listener, context.isCurrent(listener) else { group.cancel(); return }
+                #if DEBUG
+                // A test route policy refuses a connection on another route before it is adopted,
+                // as the TLS listener does (adopting it would end the current session). A group
+                // whose remote end is unknown is refused under any policy but automatic.
+                let remote = (group.descriptor as? NWMultiplexGroup)?.members.first
+                guard RouteTestPolicy.current == .automatic || remote.map({
+                    RouteTestPolicy.admitsInbound(remote: $0, listenerPort: QUICTransport.udpPort)
+                }) == true else {
+                    group.cancel()
+                    return
+                }
+                #endif
                 guard !pairingSuppressionState.isSuppressed() else {
                     Log.info("pairDebug: QUIC media auto-connect suppressed reason=pairingInProgress")
                     group.cancel()
