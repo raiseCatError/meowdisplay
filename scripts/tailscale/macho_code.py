@@ -80,6 +80,8 @@ def same_code(embedded, verified):
             return "the layouts differ"
     except NotComparable as error:
         return str(error)
+    except struct.error:
+        return "truncated Mach-O data"
     a, b = bytearray(embedded), bytearray(verified)
     for offset in offsets:
         a[offset:offset + 8] = b[offset:offset + 8] = bytes(8)
