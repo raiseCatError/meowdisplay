@@ -6376,7 +6376,11 @@ final class StreamReceiver: ObservableObject {
                 }
             },
             macVisibleLocally: { peerID in
-                localMacVisibility.isVisible(peerID: peerID)
+                #if DEBUG
+                // A remote test route policy knocks over the tunnel at once: no local head start.
+                guard RouteTestPolicy.current.advertisesLocally else { return false }
+                #endif
+                return localMacVisibility.isVisible(peerID: peerID)
             },
             resolvePinnedPeerID: { connection in
                 Self.resolveAuthenticatedPeerID(from: connection)
