@@ -317,6 +317,7 @@
     "fcc",
     "firstUnlabelled",
     "fixedPolicy",
+    "fixture.draw_interval_ms",
     "fixtureNotOpen",
     "floating",
     "fps",
