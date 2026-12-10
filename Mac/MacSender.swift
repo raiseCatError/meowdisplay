@@ -5195,8 +5195,27 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func connect() {
         guard !stopped else { return }
         Log.info("connectDebug: senderStartRequested peer=\(endpointName)")
+        #if DEBUG
+        // A test route policy: refused here, before any dial, so no other path is ever tried.
+        if case .tcp(let endpoint, _) = transport {
+            let policy = RouteTestPolicy.current
+            let throughNode = TailnetRoute.routes(endpoint) && !policy.forbidsTailnetNode
+            guard policy.allowsDial(host: TailnetRoute.host(of: endpoint), throughTailnetNode: throughNode) else {
+                Log.info("routePolicy: REFUSED dial peer=\(endpointName) node=\(throughNode) requested=\(policy.rawValue)")
+                dialingProtocol = nil
+                let sink = statusSink
+                let text = "Route policy \(policy.title) doesn't allow this path."
+                Task { @MainActor in sink.publishStatus(text) }
+                reportGone("route policy \(policy.rawValue) refused this dial")
+                return
+            }
+        }
+        let nodeAllowed = !RouteTestPolicy.current.forbidsTailnetNode
+        #else
+        let nodeAllowed = true
+        #endif
         switch transport {
-        case .tcp(let endpoint, let tls) where TailnetRoute.routes(endpoint):
+        case .tcp(let endpoint, let tls) where nodeAllowed && TailnetRoute.routes(endpoint):
             // A tailnet peer of the integrated Tailscale node: the node carries TCP only, so this
             // is secure TCP through it (explicit QUIC is refused, never silently TCP).
             guard networkPreference != .quic, let tailnet = TailnetRoute.current,
@@ -5245,6 +5264,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 reportGone("explicit QUIC unavailable (\(reason)) — not using TCP instead")
             }
         case .usb(let udid, let tls):
+            #if DEBUG
+            guard RouteTestPolicy.current == .automatic else {
+                Log.info("routePolicy: REFUSED dial peer=\(endpointName) route=usb requested=\(RouteTestPolicy.current.rawValue)")
+                reportGone("route policy refused USB")
+                return
+            }
+            #endif
             Log.info("connectDebug: dialStarted peer=\(endpointName) route=usb")
             connectUSB(udid: udid, tls: tls)
         }

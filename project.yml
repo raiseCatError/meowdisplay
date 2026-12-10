@@ -285,6 +285,7 @@ targets:
       - Mac/ReceiverInputAuthorizationStore.swift
       - Mac/InputControlConsent.swift
       - Mac/RouteOverrides.swift
+      - Shared/RouteTestPolicy.swift
       - Mac/WakeInspector.swift
       - Mac/AppPresentation.swift
       - Mac/StartAtLoginPolicy.swift

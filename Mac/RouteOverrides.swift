@@ -22,7 +22,29 @@ final class RouteOverrides: ObservableObject {
     /// future candidates — see the "true hard gate" requirement.
     var onChange: (() -> Void)?
 
-    private init() {}
+    /// The shared test route policy (`RouteTestPolicy`): it sets the toggles below, and also
+    /// decides whether a remote dial may (or must) go through the integrated Tailscale node. Starts
+    /// from the launch environment (`MEOW_ROUTE_POLICY`), so a QA run needs no clicks.
+    @Published var policy: RouteTestPolicy = RouteTestPolicy.current {
+        didSet {
+            guard policy != oldValue else { return }
+            RouteTestPolicy.current = policy
+            applyToggles(for: policy)
+        }
+    }
+
+    private init() {
+        applyToggles(for: policy)
+    }
+
+    private func applyToggles(for policy: RouteTestPolicy) {
+        switch policy {
+        case .automatic: reset()
+        case .local:
+            usbEnabled = false; lanEnabled = true; awdlEnabled = true; remoteEnabled = false
+        case .remote, .builtInTailscale, .externalTailscale: forceRemoteOnly()
+        }
+    }
 
     /// The single authoritative admission check. Every dial site — auto-
     /// connect, explicit user connect, pairing, cable upgrade, and WiFi
@@ -35,6 +57,11 @@ final class RouteOverrides: ObservableObject {
         case .awdl: return awdlEnabled
         case .remote: return remoteEnabled
         }
+    }
+
+    /// Automatic: every route, no policy.
+    func resetAll() {
+        if policy != .automatic { policy = .automatic } else { reset() }
     }
 
     func reset() {

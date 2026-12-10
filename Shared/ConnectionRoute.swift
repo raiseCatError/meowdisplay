@@ -31,7 +31,7 @@ enum ConnectionRoute: String, Equatable {
         // this before the AWDL/LAN split below since a `utun` interface is
         // never peer-to-peer Wi-Fi.
         if names.contains(where: isTunnelInterface) ||
-            remoteEndpointDescription.map(hasTailscaleAddress) == true {
+            remoteEndpointDescription.map(isTailscaleAddress) == true {
             return .remote
         }
 
@@ -62,7 +62,7 @@ enum ConnectionRoute: String, Equatable {
 
     /// Labels a route hint only — this is never used to grant trust. TLS
     /// pinning in `TLSConfigurator` remains the sole source of peer identity.
-    private static func hasTailscaleAddress(_ endpoint: String) -> Bool {
+    static func isTailscaleAddress(_ endpoint: String) -> Bool {
         var host = endpoint
             .split(separator: "%").first.map(String.init) ?? endpoint
         host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))

@@ -8,13 +8,19 @@ struct RouteOverridesView: View {
     @ObservedObject private var overrides = RouteOverrides.shared
 
     var body: some View {
+        Picker("Route Policy", selection: $overrides.policy) {
+            ForEach(RouteTestPolicy.allCases) { Text($0.title).tag($0) }
+        }
+        Text("Built-In Tailscale and Tailscale App also decide which Tailscale path a remote dial takes. "
+             + "Session-only; a launch with MEOW_ROUTE_POLICY sets it.")
+            .font(.caption).foregroundStyle(.secondary)
         Toggle("USB", isOn: $overrides.usbEnabled)
         Toggle("LAN", isOn: $overrides.lanEnabled)
         Toggle("AWDL", isOn: $overrides.awdlEnabled)
         Toggle("Remote", isOn: $overrides.remoteEnabled)
         HStack {
             Button("Force Remote Only") { overrides.forceRemoteOnly() }
-            Button("Enable All Routes") { overrides.reset() }
+            Button("Reset to Automatic") { overrides.resetAll() }
         }
         .controlSize(.small)
     }
