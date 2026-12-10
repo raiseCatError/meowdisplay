@@ -117,6 +117,15 @@ final class AdaptiveLayoutTests: XCTestCase {
         // pane's own edge.
         XCTAssertGreaterThan(toggle.frame.midX, chromePane.frame.midX, "The chevron sits on the pane's right side")
         XCTAssertLessThanOrEqual(toggle.frame.maxX, chromePane.frame.maxX + 1)
+        // One header row: the menu bar sits beside the pane's tab, not in a row of its own below it
+        // (owner QA, 10 December: the tab and "Terminal ‹" on separate rows).
+        let tab = app.descendants(matching: .any).matching(identifier: "paneTabLabel").allElementsBoundByIndex
+            .first { chromePane.frame.insetBy(dx: -1, dy: -1).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        XCTAssertNotNil(tab, "The Chrome pane shows its tab")
+        if let tab {
+            XCTAssertEqual(file.frame.midY, tab.frame.midY, accuracy: 12, "The menus share the tab's row")
+            XCTAssertGreaterThanOrEqual(file.frame.minX, tab.frame.maxX - 2, "The menus follow the tab")
+        }
         toggle.tap()
         XCTAssertFalse(file.exists)
         XCTAssertEqual(toggle.label, "Show App Menu Bar")
@@ -124,6 +133,9 @@ final class AdaptiveLayoutTests: XCTestCase {
                        "Collapsing the menu keeps the chevron on the pane's right edge")
         XCTAssertLessThan(toggle.frame.width, chromePane.frame.width / 2,
                           "The collapsed button uses only its own compact hit area")
+        if let tab {
+            XCTAssertEqual(toggle.frame.midY, tab.frame.midY, accuracy: 12, "The folded chevron stays in the tab's row")
+        }
         keep(app, "app-menu-bar-manually-collapsed")
         chromeSurface.tap()
         XCTAssertFalse(file.exists, "A manual collapse survives activity on the Mac surface")
