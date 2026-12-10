@@ -1,8 +1,8 @@
 # Session 8: remote video delay through built-in Tailscale
 
-Status: cause reproduced and fixed on `fix/23-video-delivery-window` (`5d8df71e`, base `dev` 710451ec).
-QA integration branch `codex/23-session8-qa` (= `3576db03` + the fix). Physical confirmation pending
-owner QA.
+Status: cause reproduced and fixed on `fix/23-video-delivery-window` (head `c0fd4f9b`, base `dev` 710451ec),
+review fixes included. QA integration branch `codex/23-session8-qa` (see SESSION-8-REPORT.md). Physical
+confirmation pending owner QA.
 
 ## Installed provenance (10 December)
 
@@ -82,6 +82,24 @@ Headroom (400 Mbps, 40 Mbps offered, `lan.txt`): identical 60 fps and 3 ms (TCP)
 - Tests: `VideoDeliveryWindowTests` (13 + a hidden-buffer simulation that reproduces the growth),
   `MacSenderPipelineStateTests` (+2). 36/36 pass locally (swiftc + xctest).
 - Not changed: transport selection, TLS/pinning, admission, the bridge, libtailscale.
+
+## Review fixes (Codex review, `0e58a824`, `6e3f9db0`, `c0fd4f9b`)
+
+Codex reviewed `710451ec..5d8df71e` read-only and found seven issues; all were confirmed and fixed.
+
+| Finding | Fix |
+| --- | --- |
+| P1: receipts for frames past the 256 remembered stamps were ignored, so a link already >2 s behind at 120 fps never activated the window. | Forgotten frames are counted. A receipt for one activates the window (no RTT sample). |
+| P2: the Wi-Fi-to-cable migration (`becomeReady` path) kept the old window. | `transportSessionBecameReady` resets the window on every transport. |
+| P2: a queued ping could enable receipts for a newly adopted Mac. | Adoption clears the request. A receipt needs the frame pipeline's generation to equal the current send target's. |
+| P2: ping-key tests expected the old exact JSON. | Updated for `vr`. |
+| P3: on TCP, receipts went out before receiver admission. | Gated on `sessionAdmission.admitted`. |
+| P3: histogram percentiles collapsed above 10 s. | Edges up to 60 s. |
+| P3: export caveats still said 2 s / 5 s. | Caveats and docs corrected; metric dictionary v3, with the perf-lab golden bundle and catalog regenerated. |
+
+PROTOCOL.md §8.1 was amended and §8.3 documents receipts.
+
+Local `xcodebuild test` (Xcode 27.1, serial): VideoDeliveryWindow, MacSenderPipelineState, AdaptiveSenderCallSite, AdaptiveStreamingWiring, RemoteEndpointsWire, RemoteAccessGuidance, StreamDiagnostics, PerformanceLabRun, PerformanceLabScenario, StreamDiagnosticsClassifierExport, RemoteEndpointStore and AutomaticRemoteRoutes all pass. `tools/perf-lab/test_perf_lab.py`: 44 tests pass.
 
 ## Open
 

@@ -2,11 +2,11 @@
 
 ## Session 8 (10 December): owner QA findings
 
-Read [SESSION-8-LATENCY.md](SESSION-8-LATENCY.md) first. Remote video delay through built-in Tailscale is
-reproduced on real nodes and fixed on `fix/23-video-delivery-window` (`5d8df71e`, base dev). QA integration:
-`codex/23-session8-qa` (worktree `23-s8-qa`, build output `/Volumes/XcodeBuilds/DerivedData/meow-s8-qa`,
-QA build number 9000111). Harness: `tools/s8-latency/` (scratch copy `scratch/23-mission/s8/repro`).
-T7Tmp was detached at session start (`mountt7 --only nmsh-tmp`).
+Start with [SESSION-8-REPORT.md](SESSION-8-REPORT.md): branches, heads, tests, the QA build and the owner
+QA steps. Latency cause and evidence: [SESSION-8-LATENCY.md](SESSION-8-LATENCY.md). Design-only notes:
+[multiple accounts](SESSION-8-MULTI-ACCOUNT.md), [biometric Mac unlock](SESSION-8-REMOTE-UNLOCK.md).
+Nothing pushed, nothing merged. Codex usage is exhausted until 12 December: the address, verifier and
+account branches still need their independent review. T7Tmp is at ~5 GiB free (t7run's floor).
 
 ## Session 7 QA handoff
 
