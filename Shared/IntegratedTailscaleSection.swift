@@ -8,6 +8,8 @@ struct IntegratedTailscaleSection: View {
     @Environment(\.openURL) private var openURL
     @State private var enabled: Bool
     @State private var confirmingSignOut = false
+    /// The account shows in full only while the person asks; never persisted.
+    @State private var revealsAccount = false
 
     init(tailnet: IntegratedTailnet) {
         self.tailnet = tailnet
@@ -59,6 +61,9 @@ struct IntegratedTailscaleSection: View {
             signOutButton
         case .running(let addresses):
             row(String(localized: "Status"), String(localized: "Connected"))
+            if let account = tailnet.account {
+                accountRows(account)
+            }
             if let address = addresses.first(where: { !$0.contains(":") }) ?? addresses.first {
                 row(String(localized: "This Device"), address)
             }
@@ -91,15 +96,30 @@ struct IntegratedTailscaleSection: View {
         }
     }
 
+    @ViewBuilder
+    private func accountRows(_ account: TailnetAccount) -> some View {
+        row(String(localized: "Account"), revealsAccount ? account.loginName : TailnetAccount.masked(account.loginName))
+        if let name = account.tailnetName, name != account.loginName {
+            row(String(localized: "Tailnet"), revealsAccount || !name.contains("@") ? name : TailnetAccount.masked(name))
+        }
+        Button(revealsAccount ? "Hide Account" : "Show Account") { revealsAccount.toggle() }
+            .accessibilityHint(Text(revealsAccount ? "Masks the account name again." : "Shows the full account name."))
+    }
+
     private var signOutButton: some View {
         Button("Sign Out of Tailscale…", role: .destructive) { confirmingSignOut = true }
             .confirmationDialog("Sign out of Tailscale?", isPresented: $confirmingSignOut) {
                 Button("Sign Out", role: .destructive) {
                     enabled = false
+                    revealsAccount = false
                     Task { await tailnet.signOut() }
                 }
             } message: {
-                Text("This device leaves your tailnet and Built-In Tailscale turns off. Turning it on again needs a new sign-in.")
+                if let account = tailnet.account {
+                    Text("MeowDisplay's own device leaves the tailnet of \(TailnetAccount.masked(account.loginName)) and Built-In Tailscale turns off. A Tailscale app on this device stays signed in. Turning Built-In Tailscale on again needs a new sign-in.")
+                } else {
+                    Text("MeowDisplay's own device leaves your tailnet and Built-In Tailscale turns off. A Tailscale app on this device stays signed in. Turning Built-In Tailscale on again needs a new sign-in.")
+                }
             }
     }
 
