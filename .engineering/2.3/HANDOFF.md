@@ -5,7 +5,7 @@
 Start with [SESSION-8-REPORT.md](SESSION-8-REPORT.md): branches, heads, tests, the QA build and the owner
 QA steps. Latency cause and evidence: [SESSION-8-LATENCY.md](SESSION-8-LATENCY.md). Design-only notes:
 [multiple accounts](SESSION-8-MULTI-ACCOUNT.md), [biometric Mac unlock](SESSION-8-REMOTE-UNLOCK.md).
-Nothing pushed, nothing merged. Codex usage is exhausted until 12 December: the address, verifier and
+Branches pushed; draft PRs #388–#392; nothing merged; QA build 9000111 not installed. Codex usage is exhausted until 12 December: the address, verifier and
 account branches still need their independent review. T7Tmp is at ~5 GiB free (t7run's floor).
 
 ## Session 7 QA handoff

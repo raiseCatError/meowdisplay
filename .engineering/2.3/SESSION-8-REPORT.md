@@ -1,6 +1,6 @@
 # Session 8 report (10 December)
 
-## Branches (local; nothing pushed or merged unless marked)
+## Branches (pushed to origin; draft PRs #388 latency, #389 header, #390 address, #391 account, #392 verifier; nothing merged)
 
 | Problem | Branch | Head | Base |
 | --- | --- | --- | --- |
@@ -69,5 +69,5 @@ Not installed anywhere.
 ## Approvals needed
 
 - Installing 9000111 on the Mac and iPhone.
-- Pushing the branches and opening draft PRs (prepared texts: `scratch/23-mission/s8/pr/`).
+- Reviewing and merging draft PRs #388–#392 (CI runs on push; not yet read).
 - The libtailscale send-buffer cap, if wanted later; not done.
