@@ -70,7 +70,17 @@ final class TailnetFDRelay: @unchecked Sendable {
         if unprotected { cancel() }
         for (source, destination) in [(a, b), (b, a)] {
             let thread = Thread { [self] in
+                #if DEBUG
+                // Device QA only (`MEOW_QA_SHAPE`): `a` is the node's side, `b` the app's, so b → a
+                // carries what this device sends.
+                if let shape = QAShapeConfig.fromEnvironment {
+                    QAShapedPipe(config: shape, outgoing: source == b).run(source: source, destination: destination)
+                } else {
+                    pump(from: source, to: destination)
+                }
+                #else
                 pump(from: source, to: destination)
+                #endif
                 end()
             }
             thread.name = "TailnetFDRelay"

@@ -69,6 +69,8 @@ final class MacSenderPipelineState: @unchecked Sendable {
     /// End-to-end delivery from the receiver's receipts (`VideoDeliveryWindow`): `pendingSends`
     /// only sees the local socket, which on a remote link can hold seconds of video.
     private var deliveryWindow: VideoDeliveryWindow
+    /// Receipt round trips since the last `takeReceiptRoundTrips()` (the once-a-second log line).
+    private var receiptRoundTrips: [Double] = []
     /// Milliseconds on a monotonic clock, for the window's ages. Tests replace it.
     let nowMs: @Sendable () -> Double
 
@@ -298,7 +300,18 @@ final class MacSenderPipelineState: @unchecked Sendable {
     func noteVideoReceipt(stamp: Int64) -> Double? {
         let now = nowMs()
         lock.lock(); defer { lock.unlock() }
-        return deliveryWindow.noteReceipt(snd: stamp, nowMs: now)
+        let rtt = deliveryWindow.noteReceipt(snd: stamp, nowMs: now)
+        if let rtt, receiptRoundTrips.count < 1_000 { receiptRoundTrips.append(rtt) }
+        return rtt
+    }
+
+    /// The receipt round trips gathered since the last call (send to the receiver having the whole
+    /// frame, plus the receipt's way back, on this Mac's clock).
+    func takeReceiptRoundTrips() -> [Double] {
+        lock.lock(); defer { lock.unlock() }
+        let taken = receiptRoundTrips
+        receiptRoundTrips.removeAll(keepingCapacity: true)
+        return taken
     }
 
     /// For the ping's diagnostics: whether receipts drive admission now, the base round trip and

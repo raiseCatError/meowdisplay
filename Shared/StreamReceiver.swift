@@ -6493,6 +6493,9 @@ final class StreamReceiver: ObservableObject {
                           let requested = self.videoReceiptConnection,
                           let target = sendTargetBox.current(), target.generation == generation,
                           ObjectIdentifier(target.connection) == requested else { return }
+                    #if DEBUG
+                    if QAReceiptGap.withholds() { return }   // device QA only (MEOW_QA_RECEIPT_GAP)
+                    #endif
                     Self.sendControl(VideoReceiptWire.message(snd: stamp), on: target.connection, sendTargetBox: sendTargetBox)
                 }
             },
