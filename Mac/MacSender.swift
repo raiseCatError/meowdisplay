@@ -6332,6 +6332,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // The Mac's own path first, so a first capture already runs
                 // the right data policy (no restart ~2 s later).
                 adaptiveHelloAccepted(obj)
+                // A receiver that sends receipts gets the request now, not with the first ~2 s
+                // ping, and the window holds from the first frame (PROTOCOL.md 8.3).
+                if VideoReceiptWire.receiverSendsReceipts(hello: obj) {
+                    pipelineState.expectVideoReceipts()
+                    sendJSONFrame(VideoReceiptWire.requestPing(announcingAdaptive: adaptive.announcesAdaptive))
+                }
                 // Receiver-enforced max FPS (PART 3): load this peer's own
                 // stored preference the first time it's known, same
                 // convention as Extend shape — a live `maxFPSRequest` (or
