@@ -67,6 +67,13 @@ struct VideoDeliveryWindow: Sendable {
         self.policy = policy
     }
 
+    /// The receiver said in its hello that it sends receipts (`VideoReceiptWire.helloKey`): the
+    /// window is in charge from the first frame, so nothing piles up in a hidden buffer while the
+    /// first receipt is on its way. Until then the base round trip counts as zero.
+    mutating func expectReceipts() {
+        receiptsEstablished = true
+    }
+
     /// Receipts have flowed on this transport: the window is in charge until it is reset.
     func isActive(nowMs: Double) -> Bool { receiptsEstablished }
 
@@ -152,7 +159,16 @@ enum VideoReceiptWire {
     static let stampKey = "s"
     /// Carried on the Mac's `ping`: this Mac wants receipts (version).
     static let requestKey = "vr"
+    /// Carried in a receiver's `hello`: it sends receipts once asked (version). A Mac that sees it
+    /// asks at once and lets the window hold from the first frame; one that doesn't waits for the
+    /// first receipt, as with older receivers.
+    static let helloKey = "vr"
     static let version = 1
+
+    /// Whether a receiver's hello says it sends receipts.
+    static func receiverSendsReceipts(hello: [String: Any]) -> Bool {
+        (hello[helloKey] as? Int ?? 0) >= version
+    }
 
     static func message(snd: Int64) -> [String: Any] {
         [ "type": type, stampKey: snd ]

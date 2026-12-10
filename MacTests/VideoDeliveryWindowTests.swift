@@ -128,6 +128,40 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertTrue(window.shouldHold(nowMs: 10 + 7 + 80 + 1), "past base + slack")
     }
 
+    /// A receiver whose hello advertises receipts: the window holds from the first frame (base
+    /// counted as zero), so nothing piles up while the first receipt is on its way.
+    func testAWindowArmedByTheHelloHoldsBeforeTheFirstReceipt() {
+        let latency = VideoDeliveryWindow.policy(for: .preferLatency)
+        var window = VideoDeliveryWindow(policy: latency)
+        window.expectReceipts()
+        XCTAssertTrue(window.isActive(nowMs: 0))
+        window.noteSent(snd: 1, nowMs: 0)
+        XCTAssertFalse(window.shouldHold(nowMs: latency.slackMs), "young enough")
+        window.noteSent(snd: 2, nowMs: latency.slackMs)
+        XCTAssertTrue(window.shouldHold(nowMs: latency.slackMs + 1), "the first frame is late, no receipt yet")
+        XCTAssertFalse(window.shouldHold(nowMs: latency.slackMs + VideoDeliveryWindow.probeIntervalMs), "a probe")
+        window.noteReceipt(snd: 2, nowMs: 600)
+        XCTAssertFalse(window.shouldHold(nowMs: 601))
+        window.reset()
+        XCTAssertFalse(window.isActive(nowMs: 700), "a new transport waits for its own hello")
+    }
+
+    func testTheHelloFieldAndTheEarlyRequest() throws {
+        XCTAssertTrue(VideoReceiptWire.receiverSendsReceipts(hello: ["vr": 1]))
+        XCTAssertTrue(VideoReceiptWire.receiverSendsReceipts(hello: ["vr": 2]))
+        XCTAssertFalse(VideoReceiptWire.receiverSendsReceipts(hello: [:]), "older receivers")
+        XCTAssertFalse(VideoReceiptWire.receiverSendsReceipts(hello: ["vr": 0]))
+        XCTAssertFalse(VideoReceiptWire.receiverSendsReceipts(hello: ["vr": "1"]))
+        for announcing in [false, true] {
+            let data = Data(VideoReceiptWire.requestPing(announcingAdaptive: announcing).utf8)
+            let ping = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(ping["type"] as? String, "ping")
+            XCTAssertEqual(ping[VideoReceiptWire.requestKey] as? Int, VideoReceiptWire.version)
+            XCTAssertEqual(AdaptiveStreamingWire.isAnnounced(inPing: ping), announcing,
+                           "the early ping never withdraws the adaptive announcement")
+        }
+    }
+
     func testPrioritiesOrderTheirSlack() {
         let latency = VideoDeliveryWindow.policy(for: .preferLatency)
         let smooth = VideoDeliveryWindow.policy(for: .preferFPS)

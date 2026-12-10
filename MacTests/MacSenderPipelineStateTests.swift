@@ -222,6 +222,18 @@ final class MacSenderPipelineStateTests: XCTestCase {
         XCTAssertFalse(state.admitFrame(reason: "pending_sends"))
     }
 
+    func testAnArmedWindowHoldsBeforeTheFirstReceiptAndResetsWithTheTransport() {
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
+        state.expectVideoReceipts()
+        let (_, epoch) = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.completeMediaSend(channel: .video, epoch: epoch)
+        clock.ms = 150   // past Balanced's 100 ms slack, no receipt yet
+        XCTAssertTrue(state.isBackedUp(), "armed by the hello: holds before the first receipt")
+        state.resetPendingSendsForNewTransport()
+        XCTAssertFalse(state.deliverySnapshot.active, "a new transport waits for its own hello")
+    }
+
     func testReceiptWindowIgnoresAudioAndResetsWithTheTransport() {
         let clock = Clock()
         let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
