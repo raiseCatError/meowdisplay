@@ -3026,6 +3026,8 @@ final class StreamReceiver: ObservableObject {
             ReceiverAdaptiveState.shared.noteRTT(rtt)
             if diagnostics.isEnabled { diagnostics.recordRTT(rtt, at: StreamDiagnosticsClock.nowMs()) }
         case "ping":
+            // This device's own addresses may have changed (its built-in node started).
+            sendRemoteEndpointsIfSupported()
             // Adaptive (#123): `adaptive: 1` asks for 2 s `stats` with telemetry.
             ReceiverAdaptiveState.shared.observeMacPing(obj, now: StreamDiagnosticsClock.nowSeconds())
             // The Mac piggybacks its send-side health on liveness pings.
@@ -5497,10 +5499,11 @@ final class StreamReceiver: ObservableObject {
     /// `queue` only, once the session is admitted and the Mac's welcome offered it: this device's
     /// Tailscale addresses, or an empty report when automatic Remote Access is off here.
     private func sendRemoteEndpointsIfSupported() {
-        guard sessionAdmission.admitted, macTakesRemoteEndpoints,
-              remoteEndpointsOutbox.shouldSend(connection: remoteEndpointsConnection, now: CACurrentMediaTime())
-        else { return }
-        sendControl(RemoteEndpointsWire.message(RemoteEndpointsWire.ownReport(.receiverRole)))
+        guard sessionAdmission.admitted, macTakesRemoteEndpoints else { return }
+        let report = RemoteEndpointsWire.ownReport(.receiverRole)
+        guard remoteEndpointsOutbox.shouldSend(connection: remoteEndpointsConnection, report: report,
+                                               now: CACurrentMediaTime()) else { return }
+        sendControl(RemoteEndpointsWire.message(report))
     }
 
     /// `queue` only: what the authenticated, admitted Mac says about its own Tailscale addresses,

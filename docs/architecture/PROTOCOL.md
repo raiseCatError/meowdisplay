@@ -2618,6 +2618,10 @@ Tailscale without anyone typing an address.
   authenticated peer is the subject, and ports are the protocol's own (9001 media, 9003 knock).
   Empty or missing lists mean "nothing to report" (no Tailscale, or the person turned automatic
   Remote Access off), and the other side forgets what it learned from this peer.
+  Optional `"node":[...]` (additive) names which of `ips` belong to the sender's built-in
+  Tailscale node; the rest are its Tailscale app's. Same list rules as `ips`; an entry that is
+  not also in `ips` is ignored. A side reports again, on the same connection, when its addresses
+  change (for example its built-in node started), still at most once per 10 s.
 * **Limits.** A frame over 1024 bytes, a list that isn't an array of strings, more than 8 values
   in a list, or a value over 253 bytes drops the whole message. A side sends at most one report
   per 10 s and ignores reports closer together.
