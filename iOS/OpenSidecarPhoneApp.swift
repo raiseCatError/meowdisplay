@@ -54,7 +54,7 @@ struct OpenSidecarPhoneApp: App {
                     .environment(\.horizontalSizeClass, .regular)
                     .environment(\.verticalSizeClass, .regular)
             } else {
-                ReceiverScreen().uiTestFoldBandMarker().uiTestTouchProbe()
+                ReceiverScreen().uiTestFoldBandMarker().uiTestTouchProbe().qaRouteProbe()
             }
             #else
             ReceiverScreen()
