@@ -1022,9 +1022,7 @@ struct WorkspaceChromeView: View {
         }
         .frame(width: 252, height: min(menuHeight, maxHeight))
         .onPreferenceChange(PaneMenuHeightKey.self) { menuHeight = $0 }
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.ultraThinMaterial))
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+        .chromeSurface(RoundedRectangle(cornerRadius: 14, style: .continuous), scrim: 0.35)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
         .environment(\.colorScheme, .dark)
@@ -1177,9 +1175,7 @@ struct WorkspaceChromeView: View {
                 if let onSettings { stripButton("Settings", "gearshape") { onSettings() } }
             }
             .padding(5)
-            .background(Capsule().fill(.ultraThinMaterial))
-            .background(Capsule().fill(Color.black.opacity(0.3)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+            .chromeSurface(Capsule(), scrim: 0.3)
             .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
             .environment(\.colorScheme, .dark)
             .position(x: picture.midX, y: max(picture.minY, safeArea?.minY ?? 0) + 34)
@@ -2618,9 +2614,7 @@ struct PaneMenuBar: View {
             }
         }
         .foregroundStyle(.white)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.ultraThinMaterial))
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.4)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+        .chromeSurface(RoundedRectangle(cornerRadius: 12, style: .continuous), scrim: 0.4)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }

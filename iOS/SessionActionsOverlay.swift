@@ -126,10 +126,12 @@ struct SessionActionsOverlay: View {
     @ViewBuilder
     private var cardBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if reduceTransparency {
-            shape.fill(Color(white: 0.14))
-        } else {
-            shape.fill(.regularMaterial)
+        GlassBackground(shape: shape) {
+            if reduceTransparency {
+                shape.fill(Color(white: 0.14))
+            } else {
+                shape.fill(.regularMaterial)
+            }
         }
     }
 

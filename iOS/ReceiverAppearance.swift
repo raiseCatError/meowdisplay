@@ -13,17 +13,6 @@ enum ReceiverAppearance: String {
     }
 }
 
-private struct GlassAppearanceKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    var usesReceiverGlass: Bool {
-        get { self[GlassAppearanceKey.self] }
-        set { self[GlassAppearanceKey.self] = newValue }
-    }
-}
-
 struct ReceiverAppearanceModifier: ViewModifier {
     @AppStorage(ReceiverAppearance.key) private var preference = ReceiverAppearance.classic
 

@@ -13,7 +13,6 @@ let meowAccent = Color(red: 0.33, green: 0.60, blue: 1.0)
 /// Translucent, softly bordered glass. Reduce Transparency: a dense, legible
 /// dark surface instead of blur (still not pitch black).
 struct GlassSurface<S: InsettableShape>: View {
-    @Environment(\.usesReceiverGlass) private var usesGlass
     let shape: S
     /// The black layer over the material. Stage Peek passes
     /// `StagePeekLegibility.minimumScrimOpacity` so its white labels stay
@@ -23,12 +22,7 @@ struct GlassSurface<S: InsettableShape>: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        if #available(iOS 26, *), usesGlass, !reduceTransparency, contrast != .increased {
-            Color.clear.glassEffect(.regular, in: shape)
-                .overlay(shape.fill(Color.black.opacity(scrimOpacity)))
-        } else {
-            classicSurface
-        }
+        GlassBackground(shape: shape, tint: .black.opacity(scrimOpacity)) { classicSurface }
     }
 
     private var classicSurface: some View {
