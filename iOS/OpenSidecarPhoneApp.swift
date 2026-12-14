@@ -2663,7 +2663,86 @@ struct IdleView: View {
         return paired + toPair
     }
 
-    private var macsCard: some View {
+    @ViewBuilder private var macsCard: some View {
+        if usesGlass { glassMacCards } else { classicMacsCard }
+    }
+
+    /// Liquid Glass: one card per Mac (a status glyph, its name and its one action), then a card
+    /// for the Demo and Remote Access. Content stays on opaque cards; glass is for the controls.
+    private var glassMacCards: some View {
+        let macs = homeMacs()
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Macs")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if macs.isEmpty {
+                lookingForMacsRow
+                    .padding(.horizontal, 16)
+                    .background(homeCardBackground)
+            } else {
+                ForEach(macs) { mac in
+                    HStack(spacing: 12) {
+                        macGlyph(mac)
+                        macRow(mac)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .background(homeCardBackground)
+                }
+            }
+            if let keptSession, macs.contains(where: { sessionRole($0) == .otherMacInSession }) {
+                Text("Disconnect from \(keptSession.macName) to connect to another.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 0) {
+                if demoLivesInCard, keptSession == nil {
+                    demoButton
+                    Divider()
+                }
+                remoteMenu(hasRemoteMacs: macs.contains { $0.hasRemote })
+            }
+            .padding(.horizontal, 16)
+            .background(homeCardBackground)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var homeCardBackground: some View {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .fill(horizontalSizeClass == .regular ? Color(.secondarySystemGroupedBackground)
+                                                  : Color(.secondarySystemBackground))
+    }
+
+    /// Where a Mac is, at a glance; the row's subtitle says it in words for VoiceOver.
+    private func macGlyph(_ mac: HomeMac) -> some View {
+        let tint: Color = {
+            if sessionRole(mac) == .current { return .green }
+            if mac.nearby != nil, !mac.switchedOut { return .accentColor }
+            if mac.hasRemote { return .indigo }
+            return .secondary
+        }()
+        return Image(systemName: "laptopcomputer")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: 38, height: 38)
+            .background(Circle().fill(tint.opacity(0.14)))
+            .accessibilityHidden(true)
+    }
+
+    private var demoButton: some View {
+        Button(action: onExploreDemo) {
+            Label("Try the Demo", systemImage: "play.rectangle")
+                .frame(maxWidth: .infinity)
+        }
+        .receiverButtonStyle()
+        .padding(.vertical, 12)
+        .accessibilityIdentifier("exploreDemo")
+        .accessibilityHint(Text("Opens a sample session. Nothing connects to another device."))
+    }
+
+    private var classicMacsCard: some View {
         let macs = homeMacs()
         return VStack(alignment: .leading, spacing: 0) {
             Text("Macs")
@@ -2688,14 +2767,7 @@ struct IdleView: View {
             }
             if demoLivesInCard, keptSession == nil {
                 Divider()
-                Button(action: onExploreDemo) {
-                    Label("Try the Demo", systemImage: "play.rectangle")
-                        .frame(maxWidth: .infinity)
-                }
-                .receiverButtonStyle()
-                .padding(.vertical, 12)
-                .accessibilityIdentifier("exploreDemo")
-                .accessibilityHint(Text("Opens a sample session. Nothing connects to another device."))
+                demoButton
             }
             Divider()
             remoteMenu(hasRemoteMacs: macs.contains { $0.hasRemote })
