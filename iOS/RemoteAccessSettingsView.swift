@@ -31,8 +31,11 @@ struct RemoteAccessSettingsView: View {
     }
 
     private static func currentSetup() -> RemoteAccessSetup {
-        RemoteAccessSetup(pairedPeerIDs: TrustStore.shared.pinnedPeers().map(\.peerID),
-                          savedAddressPeerIDs: Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole)))
+        RemoteAccessSetup(pairedPeerIDs: TrustStore.receiverRole.pinnedPeers().map(\.peerID),
+                          savedAddressPeerIDs: Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole))) { peerID in
+            AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.cachedPin(for: peerID))?
+                .requiresBuiltIn == true
+        }
     }
 
     var body: some View {
@@ -47,7 +50,7 @@ struct RemoteAccessSettingsView: View {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
                     if TailnetRoute.current != nil {
                         // This build has Built-In Tailscale: no other app is needed on this device.
-                        prerequisite("network", "Turn on Built-In Tailscale below, or use the Tailscale app, on this \(deviceKind) and on your Mac. Sign in on both to the same tailnet, or one allowed to reach the other.")
+                        prerequisite("network", "Turn on Built-In Tailscale here and on your Mac, or use the Tailscale app. Sign in on both devices to the same tailnet, or one allowed to reach the other.")
                         prerequisite("power", "Keep Tailscale on, on both devices.")
                     } else {
                         prerequisite("network", "Install Tailscale on your Mac and on this \(deviceKind), and sign in on both. They need to be on the same tailnet, or allowed to reach each other.")
@@ -72,7 +75,11 @@ struct RemoteAccessSettingsView: View {
                 }
                 .settingsAnchor("remoteAccessPrerequisites")
             } footer: {
-                Text("Sign in to Built-In Tailscale here and on your paired Mac. This \(deviceKind) then finds the Mac on its own: no address to enter. Every connection checks the paired identity.")
+                if TailnetRoute.current != nil {
+                    Text("For automatic setup, sign in to Built-In Tailscale on both paired devices and keep address sharing on. You can then connect from Home without entering an address.")
+                } else {
+                    Text("Once both devices are on Tailscale, save your paired Mac’s address under Manual Address.")
+                }
             }
 
             Section {
@@ -88,9 +95,11 @@ struct RemoteAccessSettingsView: View {
             Section {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
-                Text("When both built-in nodes are running, Connect finds your paired Mac by its key and checks it before use. A manual address is only a fallback for when the built-in route is unavailable.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if TailnetRoute.current != nil {
+                    Text("Connect checks your paired Mac’s identity before using its built-in route. A saved address is a fallback when that route is unavailable.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } header: {
                 Text("Automatic")
             }
