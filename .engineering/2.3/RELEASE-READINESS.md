@@ -48,8 +48,9 @@ net-lab findings (one run each, 6000 kbps, 150 ms, 96 KB):
 Hosted CI (exact head) still open when this was written:
 - Tests on 34f67d0c (all but #414's one line): run 49368634958. The exact-head run on the final candidate
   is dispatched once the candidate stops changing.
-- #400 screenshots: c11b5e00 inspected (Home and Settings fine; the session glyph defect above). New run on
-  e4796e70 pending to confirm the fix. Known design debt for the overhaul, not 2.3: Home's per-Mac glass
+- #400 screenshots: c11b5e00 inspected (Home and Settings fine; the session glyph defect above). Fix confirmed on
+  e4796e70 (run 49368640704): session glyphs read as in Classic on iPhone and iPad (iPhone brightest
+  glyph pixels 255 in both appearances, 88 before the fix). Known design debt for the overhaul, not 2.3: Home's per-Mac glass
   cards are content-layer glass, which Apple's HIG reserves for controls.
 - #401 net-lab on 3f0899c9: run 49364617351 passed with real measurements (steady links: median frame
   age 332–345 ms, latency 11 fps, balanced 21 fps; outage cases peak during the 12 s pause as expected).
