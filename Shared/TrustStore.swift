@@ -416,6 +416,16 @@ final class TrustStore: PeerTrustStoring, @unchecked Sendable {
         return output.withUnsafeBytes { $0.map { String(format: "%02X", $0) }.joined() }
     }
 
+    /// The suffix a Mac's built-in Tailscale node carries in its host name: derived from the same
+    /// public key a paired device pins, so that device can find the node after the Mac is renamed or
+    /// its node recreated. A lead only: the node is used once it answers with that pinned key.
+    static func tailnetNodeTag(spki: Data) -> String {
+        let output = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: spki),
+                                            salt: WireCrypto.fingerprintHKDFSalt,
+                                            info: Data("MeowDisplay tailnet node tag v1".utf8), outputByteCount: 4)
+        return output.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+    }
+
     /// The paired Mac's short ID, from its pinned key.
     func shortID(peerID: String) -> String? { pin(peerID: peerID).map(Self.shortID(spki:)) }
 

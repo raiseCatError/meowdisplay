@@ -77,12 +77,12 @@ final class IntegratedTailnet: ObservableObject {
 
     /// `isServing(port)` says whether the app's own listener holds 127.0.0.1:`port` now; a
     /// connection through the node for a port it doesn't is refused (`TailnetServing`).
-    init(hostname: String, services: [TailnetService], defaults: UserDefaults = .standard,
+    init(hostname: String, nodeTag: String? = nil, services: [TailnetService], defaults: UserDefaults = .standard,
          pollInterval: TimeInterval = 2, retryInterval: TimeInterval = 15,
          isServing: @escaping @Sendable (UInt16) -> Bool = TailnetServing.isServing,
          makeNode: @escaping NodeFactory = IntegratedTailnet.libraryNode) {
         self.defaults = defaults
-        self.hostname = Self.tailnetHostname(hostname)
+        self.hostname = Self.tailnetHostname(hostname, tag: nodeTag)
         self.services = services
         self.makeNode = makeNode
         self.pollInterval = pollInterval
@@ -147,10 +147,10 @@ final class IntegratedTailnet: ObservableObject {
     /// At launch: the app's integrated node, installed for its connections (`TailnetRoute`). It
     /// starts only if the person left the option on; otherwise nothing of Tailscale loads.
     @discardableResult
-    static func launch(services: [TailnetService], deviceName: String) -> IntegratedTailnet? {
+    static func launch(services: [TailnetService], deviceName: String, nodeTag: String? = nil) -> IntegratedTailnet? {
         guard isOffered else { return nil }
         if let installed = TailnetRoute.current { return installed }
-        let tailnet = IntegratedTailnet(hostname: deviceName, services: services)
+        let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag, services: services)
         // A receiver looks for its paired Macs' nodes as soon as it can see them.
         if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
         TailnetRoute.install(tailnet)
@@ -352,6 +352,14 @@ final class IntegratedTailnet: ObservableObject {
     // MARK: - Helpers
 
     /// The node's name in the tailnet: what the person calls this device, as a DNS label.
+    /// `name` as a host name label, ending in `-<tag>` when given (the Mac's `tailnetNodeTag`).
+    nonisolated static func tailnetHostname(_ name: String, tag: String?) -> String {
+        guard let tag, !tag.isEmpty else { return tailnetHostname(name) }
+        var label = String(tailnetHostname(name).prefix(62 - tag.count))
+        while label.hasSuffix("-") { label.removeLast() }
+        return label + "-" + tag
+    }
+
     nonisolated static func tailnetHostname(_ name: String) -> String {
         var label = ""
         for scalar in name.lowercased().unicodeScalars {

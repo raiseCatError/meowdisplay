@@ -41,6 +41,7 @@ struct RemoteAccessSettingsView: View {
                 Section("Built-In Tailscale") {
                     IntegratedTailscaleSection(tailnet: tailnet)
                 }
+                PairedMacReadinessSection(tailnet: tailnet)
             }
             Section {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
@@ -71,7 +72,7 @@ struct RemoteAccessSettingsView: View {
                 }
                 .settingsAnchor("remoteAccessPrerequisites")
             } footer: {
-                Text("Pair your devices and connect once with Built-In Tailscale running. Your Mac then shares its node with this device. Every connection checks the paired identity.")
+                Text("Sign in to Built-In Tailscale here and on your paired Mac. This \(deviceKind) then finds the Mac on its own: no address to enter. Every connection checks the paired identity.")
             }
 
             Section {
@@ -87,7 +88,7 @@ struct RemoteAccessSettingsView: View {
             Section {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
-                Text("When both built-in nodes are running, Connect uses the address your paired Mac shared. A saved manual address is available when the built-in route is unavailable.")
+                Text("When both built-in nodes are running, Connect finds your paired Mac by its key and checks it before use. A manual address is only a fallback for when the built-in route is unavailable.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -350,5 +351,54 @@ struct RemoteAccessHelpView: View {
         }
         .navigationTitle("If Remote Access Doesn't Connect")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Whether each paired Mac is reachable over Built-In Tailscale now, and if not, what was found.
+private struct PairedMacReadinessSection: View {
+    @ObservedObject var tailnet: IntegratedTailnet
+    @State private var refresh = 0
+
+    var body: some View {
+        let macs = TrustStore.receiverRole.pinnedPeers()
+        if case .running = tailnet.phase, !macs.isEmpty {
+            Section {
+                ForEach(macs, id: \.peerID) { mac in
+                    row(name: mac.displayName, peerID: mac.peerID)
+                }
+            } header: {
+                Text("Your Macs")
+            }
+            .id(refresh)
+            .onReceive(NotificationCenter.default.publisher(for: PairedNodeVerifier.didVerify).receive(on: RunLoop.main)) { _ in
+                refresh += 1
+            }
+        }
+    }
+
+    private func row(name: String, peerID: String) -> some View {
+        let ready = AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.cachedPin(for: peerID))?
+            .requiresBuiltIn == true
+        let (symbol, status, color): (String, LocalizedStringKey, Color) = {
+            if ready { return ("checkmark.circle.fill", "Ready", .green) }
+            switch PairedNodeVerifier.finding(forPeerID: peerID) {
+            case .checking?, nil: return ("ellipsis.circle", "Looking for this Mac…", .secondary)
+            case .notAnswering?: return ("exclamationmark.circle", "Found, but MeowDisplay isn't answering. Open it on the Mac and turn on Remote Access.", .orange)
+            case .notFound?: return ("questionmark.circle", "Not on your tailnet. Turn on Built-In Tailscale on the Mac and sign in to the same tailnet.", .secondary)
+            }
+        }()
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

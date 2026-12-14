@@ -69,13 +69,20 @@ enum AutomaticRemoteRoutes {
 }
 
 extension TailnetStatus {
-    /// Online built-in nodes whose requested host name matches a paired Mac's name. Only a lead for
-    /// `PairedNodeVerifier`, which accepts one only after pinned mutual TLS. Old offline nodes
-    /// with the same name are skipped; more than three matches is treated as ambiguous.
-    func candidates(pairedName: String) -> [TailnetPeer] {
-        guard case .running = state, !pairedName.isEmpty else { return [] }
+    /// Online nodes that may be a paired Mac's built-in node: those whose host name ends in the
+    /// tag of its pinned key (renames and recreated nodes keep it), else, for a Mac from before
+    /// tags, those named like it. Only leads for `PairedNodeVerifier`, which accepts one after
+    /// pinned mutual TLS. Offline nodes are skipped; more than three is treated as ambiguous.
+    func candidates(pairedName: String, tag: String?) -> [TailnetPeer] {
+        guard case .running = state else { return [] }
+        let online = peers.filter(\.online)
+        if let tag, !tag.isEmpty {
+            let tagged = online.filter { $0.name.lowercased().hasSuffix("-" + tag) }
+            if !tagged.isEmpty { return tagged.count <= 3 ? tagged : [] }
+        }
+        guard !pairedName.isEmpty else { return [] }
         let name = IntegratedTailnet.tailnetHostname(pairedName)
-        let matches = peers.filter { $0.online && $0.name.lowercased() == name }
+        let matches = online.filter { $0.name.lowercased() == name }
         return matches.count <= 3 ? matches : []
     }
 }
@@ -93,6 +100,32 @@ enum PairedNodeVerifier {
     /// Queue-confined.
     nonisolated(unsafe) private static var lastCheck: [String: Date] = [:]
 
+    /// What the last look found for a paired Mac without a working built-in route.
+    enum Finding: Equatable, Sendable {
+        /// No online node with the Mac's tag or name: its Built-In Tailscale is off, signed in to
+        /// another tailnet, or not allowed to reach this device.
+        case notFound
+        /// Its node is online but MeowDisplay didn't answer: not open, Remote Access off there, or an
+        /// older version without the availability check.
+        case notAnswering
+        case checking
+    }
+    private static let findingsLock = NSLock()
+    nonisolated(unsafe) private static var findings: [String: Finding] = [:]
+
+    static func finding(forPeerID peerID: String) -> Finding? {
+        findingsLock.withLock { findings[peerID] }
+    }
+
+    private static func note(_ finding: Finding?, peerID: String) {
+        let changed = findingsLock.withLock { () -> Bool in
+            guard findings[peerID] != finding else { return false }
+            findings[peerID] = finding
+            return true
+        }
+        if changed { NotificationCenter.default.post(name: didVerify, object: nil) }
+    }
+
     /// The receiver's node is running and its peers changed (or a while passed).
     static func check(_ status: TailnetStatus) {
         queue.async { run(status, now: Date()) }
@@ -106,12 +139,19 @@ enum PairedNodeVerifier {
             guard let pin = TrustStore.receiverRole.cachedPin(for: paired.peerID) else { continue }
             let entry = store.entry(forPeerID: paired.peerID, currentPin: pin, now: now)
             // A route the Mac reported (or one proved earlier) that still resolves needs nothing.
-            if let entry, status.reportedNodeHost(id: entry.nodeID, addresses: entry.node ?? []) != nil { continue }
-            for peer in status.candidates(pairedName: paired.displayName) {
+            if let entry, status.reportedNodeHost(id: entry.nodeID, addresses: entry.node ?? []) != nil {
+                note(nil, peerID: paired.peerID)
+                continue
+            }
+            let tag = TrustStore.tailnetNodeTag(spki: pin)
+            let candidates = status.candidates(pairedName: paired.displayName, tag: tag)
+            if candidates.isEmpty { note(.notFound, peerID: paired.peerID); continue }
+            for peer in candidates {
                 guard let host = status.reportedNodeHost(id: peer.nodeID, addresses: peer.addresses) else { continue }
                 let key = paired.peerID + "|" + host
                 if let last = lastCheck[key], now.timeIntervalSince(last) < minimumInterval { continue }
                 lastCheck[key] = now
+                if finding(forPeerID: paired.peerID) != .notAnswering { note(.checking, peerID: paired.peerID) }
                 probe(host: host, peer: peer, peerID: paired.peerID, pin: pin, identity: identity)
             }
         }
@@ -128,8 +168,10 @@ enum PairedNodeVerifier {
             },
             queue: queue,
             completion: { result in
-                guard result == .delivered else { return }
-                queue.async { record(peer: peer, peerID: peerID, pin: pin) }
+                queue.async {
+                    if result == .delivered { record(peer: peer, peerID: peerID, pin: pin) }
+                    else if finding(forPeerID: peerID) == .checking { note(.notAnswering, peerID: peerID) }
+                }
             })
     }
 
@@ -146,6 +188,7 @@ enum PairedNodeVerifier {
         let report = RemoteEndpointsWire.Report(names: [], ips: addresses, node: addresses, nodeID: current.nodeID)
         AutomaticRemoteEndpointStore(role: .receiverRole).record(report, forPeerID: peerID, pin: pin)
         Log.info("routeDebug: verified a paired Mac's built-in node peer=\(peerID)")
+        findingsLock.withLock { findings[peerID] = nil }
         NotificationCenter.default.post(name: didVerify, object: nil)
     }
 }
