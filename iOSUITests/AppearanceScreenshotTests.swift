@@ -21,7 +21,9 @@ final class AppearanceScreenshotTests: XCTestCase {
     @MainActor
     private func tour(style: String, prefix: String) {
         let app = XCUIApplication()
-        app.launchArguments = ["-receiverAppearance", style, "-onboardingDismissed", "YES"]
+        // A used device sees What's New once per release; these say it was already read.
+            app.launchArguments = ["-receiverAppearance", style, "-onboardingDismissed", "YES",
+                                   "-whatsNewLastSeenRelease", "999.0"]
         app.launch()
         sleep(2)
         if app.buttons["Close"].waitForExistence(timeout: 2) { app.buttons["Close"].tap() }
