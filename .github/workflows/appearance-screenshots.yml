@@ -47,9 +47,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shots"
           status=0
           for model in "iPhone 17 Pro" "iPad Pro 13-inch (M5)"; do
-            runtime=$(xcrun simctl list runtimes iOS -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["isAvailable"]]; print(r[-1]["identifier"])')
-            type=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; m=sys.argv[1]; t=[d for d in json.load(sys.stdin)["devicetypes"] if d["name"]==m]; print(t[0]["identifier"] if t else "")' "$model")
-            if [[ -z "$type" ]]; then echo "::warning::no simulator type $model"; continue; fi
+            # The newest available iOS runtime that supports this model (the JSON lists every platform).
+            read -r type runtime < <(xcrun simctl list -j devicetypes runtimes | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin); m = sys.argv[1]
+          t = [x["identifier"] for x in d["devicetypes"] if x["name"] == m]
+          r = [x for x in d["runtimes"] if x.get("isAvailable") and x.get("platform") == "iOS"
+               and t and any(s.get("identifier") == t[0] for s in x.get("supportedDeviceTypes", []))]
+          r.sort(key=lambda x: [int(p) for p in x["version"].split(".")])
+          print(t[0] if t else "-", r[-1]["identifier"] if r else "-")' "$model")
+            if [[ "$type" == - || "$runtime" == - ]]; then echo "::warning::no iOS simulator for $model"; continue; fi
+            echo "$model: $type on $runtime"
             udid=$(xcrun simctl create "shots-$RANDOM" "$type" "$runtime")
             xcrun simctl boot "$udid"
             xcrun simctl bootstatus "$udid" -b
@@ -64,6 +72,7 @@ jobs:
             xcrun simctl delete "$udid"
           done
           ls -R "$RUNNER_TEMP/shots" | head -80
+          [[ -n "$(find "$RUNNER_TEMP/shots" -name '*.png' -print -quit)" ]] || { echo "::error::no screenshots"; status=1; }
           exit "$status"
       - name: Upload the screenshots
         if: ${{ !cancelled() }}
