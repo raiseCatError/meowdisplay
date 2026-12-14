@@ -51,7 +51,8 @@ echo "# window $(git -C "$repo" rev-parse --short "$ref") tailnet $(git -C "$rep
 while read -r route gate prio secs streams offered; do
   [[ -z "$route" || "$route" == \#* ]] && continue
   rm -rf "$work/state"; mkdir -p "$work/state"
-  TS_DEBUG_ALWAYS_USE_DERP=1 timeout 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
+  # perl's alarm, not GNU timeout: stock macOS (the hosted runners) has no `timeout`.
+  TS_DEBUG_ALWAYS_USE_DERP=1 perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
     "$route" "$gate" "$prio" "$secs" "$streams" "$offered" 2>>"$work/probe.stderr" | grep -v '/auth/' ||
     echo "probe failed: $route $gate $prio"
 done

@@ -57,10 +57,18 @@ jobs:
               < tools/net-lab/cases/sender-idle.txt | tee -a "$out"
           done
           { echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Fail closed: a probe that failed, or a run that measured nothing, is not a result.
+          if grep -q '^probe failed' "$out" || ! grep -q '^tailnet ' "$out"; then
+            echo "::error::net-lab probes failed; see probe.stderr in the net-lab artifact"; exit 1
+          fi
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: net-lab
-          path: ${{ runner.temp }}/netlab-results.txt
+          path: |
+            ${{ runner.temp }}/netlab-results.txt
+            ${{ runner.temp }}/netlab/*/probe.stderr
+            ${{ runner.temp }}/netlab/*/build.log
+            ${{ runner.temp }}/netlab/*/control.log
           retention-days: 14
