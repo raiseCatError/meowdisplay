@@ -726,7 +726,6 @@ struct StagePeekGallery: View {
                 .onAppear { measuredWidth = g.size.width }
                 .onChange(of: g.size.width) { measuredWidth = $0 }
         })
-        .modifier(ReceiverGlassGroup())
         .scrollDismissesKeyboard(.interactively)
         .scrollDisabled(model.drag != nil)
         // A sideways flick toward the peek's edge compacts the gallery: not one that swiped
