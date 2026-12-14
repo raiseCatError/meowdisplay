@@ -394,3 +394,18 @@ generic simulator. No defects found. Checked overlaps:
   "not answering" waits for the peer's last probe.
 Found while reviewing #404: net-lab's run.sh lacked `TailnetEndpointFilter.swift` (needed since #399), so it
 could not build against the candidate or dev after the stack; fixed in #401 3f0899c9.
+
+## R-028 (2026-12-15): Claude, review of Astra's #410–#412
+
+Merged after #403–#409 on `integration/2.3-remote-candidate` (80a6094c); the three touch disjoint files.
+Local: Mac tests 4801 run, 0 failed, 3 skipped; iOS builds. No defects found.
+- #410 ReceiverPipelineActor: opting out of auto-reconnect stops extended recovery that is already past
+  the quick attempts; a dormant schedule now wakes once at its deadline, so the path monitor is released.
+  `stopRemoteRecovery` also runs when only the monitor remains. Status changes only from reconnectFailed.
+- #411 MacSender cursor: the cache key is the TIFF bytes plus display size, image size and hot spot, so a
+  size or hot-spot change re-sends the sprite (the old hash ignored both and could collide). A generation
+  counter drops a sprite encoded before a reset (lock, reconnect, capture rebuild). Lock is held only for
+  copies, never across encoding.
+- #412 TrackpadTouchTrail: one expiry task whose deadline moves forward, instead of a task per sample;
+  @MainActor, so no race on `expiresAt`. Faded taps are dropped during long gestures; touches are cancelled
+  when the recognizer is removed.
