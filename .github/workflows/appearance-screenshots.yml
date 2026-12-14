@@ -18,7 +18,7 @@ jobs:
   screenshots:
     if: ${{ contains(github.event.pull_request.labels.*.name, 'screenshots') }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -64,6 +64,7 @@ jobs:
             slug=$(echo "$model" | tr -cs 'A-Za-z0-9' '-')
             xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
               -only-testing:OpenSidecariOSUITests/AppearanceScreenshotTests \
+              -only-testing:OpenSidecariOSUITests/ProductTourScreenshotTests \
               -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
               -test-timeouts-enabled YES -default-test-execution-time-allowance 600 || status=1
             mkdir -p "$RUNNER_TEMP/shots/$slug"
