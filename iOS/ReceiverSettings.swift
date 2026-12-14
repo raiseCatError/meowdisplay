@@ -286,7 +286,7 @@ struct SettingNote: View {
 // MARK: - General
 
 private struct GeneralSettingsPage: View {
-    @AppStorage(ReceiverAppearance.key) private var appearance = ReceiverAppearance.automatic
+    @AppStorage(ReceiverAppearance.key) private var appearance = ReceiverAppearance.classic
     let receiver: StreamReceiver
     @ObservedObject var controlStore: ReceiverControlStore
     @AppStorage(ScreenAwakePolicy.preferenceKey) private var keepScreenAwake = ScreenAwakePolicy.defaultEnabled
@@ -307,10 +307,11 @@ private struct GeneralSettingsPage: View {
             if #available(iOS 26, *) {
                 Section {
                     Picker("Appearance", selection: $appearance) {
-                        Text("Automatic").tag(ReceiverAppearance.automatic)
-                        Text("Liquid Glass").tag(ReceiverAppearance.liquidGlass)
                         Text("Classic").tag(ReceiverAppearance.classic)
+                        Text("Liquid Glass").tag(ReceiverAppearance.liquidGlass)
                     }
+                } footer: {
+                    Text("Liquid Glass uses the system's glass controls on Home and during a session. With Reduce Transparency or Increase Contrast on, controls stay solid.")
                 }
             }
             Section {

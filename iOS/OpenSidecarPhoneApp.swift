@@ -2692,7 +2692,7 @@ struct IdleView: View {
                     Label("Try the Demo", systemImage: "play.rectangle")
                         .frame(maxWidth: .infinity)
                 }
-                .modifier(HomeDemoButtonStyle(usesGlass: usesGlass))
+                .receiverButtonStyle()
                 .padding(.vertical, 12)
                 .accessibilityIdentifier("exploreDemo")
                 .accessibilityHint(Text("Opens a sample session. Nothing connects to another device."))
@@ -2706,7 +2706,7 @@ struct IdleView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(horizontalSizeClass == .regular ? Color(.secondarySystemGroupedBackground)
                                                     : Color(.secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: usesGlass ? 26 : 20, style: .continuous))
     }
 
     private var lookingForMacsRow: some View {
@@ -2871,7 +2871,7 @@ struct IdleView: View {
         if let peerID = mac.peerID {
             if role == .current, let keptSession {
                 Button("Resume", action: keptSession.onResume)
-                    .buttonStyle(.borderedProminent)
+                    .receiverButtonStyle(prominent: true)
                     .fixedSize()
                     .accessibilityLabel(Text("Resume session with \(mac.name)"))
                     .accessibilityInputLabels([Text("Resume session with \(mac.name)"), Text("Resume")])
@@ -2892,7 +2892,7 @@ struct IdleView: View {
             }
         } else if let result = mac.nearby, !mac.switchedOut, role == .available {
             Button("Pair") { receiver.pairWithMac(result) }
-                .buttonStyle(.borderedProminent)
+                .receiverButtonStyle(prominent: true)
                 .accessibilityLabel(Text("Pair with \(mac.name)"))
                 .accessibilityInputLabels([Text("Pair with \(mac.name)"), Text("Pair")])
         }
@@ -2920,7 +2920,7 @@ struct IdleView: View {
                     .lineLimit(1)
                     .frame(minWidth: 72)
             }
-            .buttonStyle(.borderedProminent)
+            .receiverButtonStyle(prominent: true)
             .fixedSize()   // its own width, so the row stacks instead of squeezing it
             .accessibilityLabel(failed ? Text("Try again with \(mac.name)")
                                        : hasWakeHint ? Text("Wake and connect to \(mac.name)")
@@ -2939,7 +2939,7 @@ struct IdleView: View {
             } primaryAction: {
                 receiver.requestConnect()
             }
-            .buttonStyle(.borderedProminent)
+            .receiverButtonStyle(prominent: true)
             .fixedSize()
             .accessibilityLabel(Text("Connect to \(mac.name)"))
             .accessibilityInputLabels([Text("Connect to \(mac.name)"), Text("Connect")])
@@ -3033,7 +3033,7 @@ struct IdleView: View {
         Button(action: kept.onResume) {
             Text("Resume").frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.borderedProminent)
+        .receiverButtonStyle(prominent: true)
         .accessibilityLabel(Text("Resume session with \(kept.macName)"))
         .accessibilityInputLabels([Text("Resume session with \(kept.macName)"), Text("Resume")])
         .accessibilityIdentifier("resumeSession")
@@ -3042,7 +3042,7 @@ struct IdleView: View {
         } label: {
             Text("Disconnect").frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.bordered)
+        .receiverButtonStyle()
         .accessibilityLabel(Text("Disconnect from \(kept.macName)"))
         .accessibilityInputLabels([Text("Disconnect from \(kept.macName)"), Text("Disconnect")])
         .accessibilityIdentifier("homeDisconnect")
@@ -3115,7 +3115,7 @@ struct IdleView: View {
         } label: {
             Label("Settings & Help", systemImage: "gearshape")
         }
-        .buttonStyle(.bordered)
+        .receiverButtonStyle()
     }
 }
 

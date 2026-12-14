@@ -1,12 +1,14 @@
 import SwiftUI
 
+/// The iPhone and iPad presentation. Classic is the existing look and stays the default;
+/// Liquid Glass is opt-in and needs iOS 26. An older stored value falls back to Classic.
 enum ReceiverAppearance: String {
-    case automatic, liquidGlass, classic
+    case classic, liquidGlass
 
     static let key = "receiverAppearance"
 
     var usesGlass: Bool {
-        if #available(iOS 26, *) { return self != .classic }
+        if #available(iOS 26, *) { return self == .liquidGlass }
         return false
     }
 }
@@ -23,7 +25,7 @@ extension EnvironmentValues {
 }
 
 struct ReceiverAppearanceModifier: ViewModifier {
-    @AppStorage(ReceiverAppearance.key) private var preference = ReceiverAppearance.automatic
+    @AppStorage(ReceiverAppearance.key) private var preference = ReceiverAppearance.classic
 
     func body(content: Content) -> some View {
         content.environment(\.usesReceiverGlass, preference.usesGlass)
@@ -43,14 +45,23 @@ struct ReceiverGlassGroup: ViewModifier {
     }
 }
 
-struct HomeDemoButtonStyle: ViewModifier {
-    let usesGlass: Bool
+/// Home's buttons: the system glass styles in Liquid Glass, the bordered ones in Classic.
+/// Prominent is the one action a row offers (Connect, Pair, Resume).
+struct ReceiverButtonStyle: ViewModifier {
+    @Environment(\.usesReceiverGlass) private var usesGlass
+    let prominent: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *), usesGlass {
-            content.buttonStyle(.glass)
+            if prominent { content.buttonStyle(.glassProminent) } else { content.buttonStyle(.glass) }
         } else {
-            content.buttonStyle(.bordered)
+            if prominent { content.buttonStyle(.borderedProminent) } else { content.buttonStyle(.bordered) }
         }
+    }
+}
+
+extension View {
+    func receiverButtonStyle(prominent: Bool = false) -> some View {
+        modifier(ReceiverButtonStyle(prominent: prominent))
     }
 }
