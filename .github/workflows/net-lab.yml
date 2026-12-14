@@ -51,6 +51,11 @@ jobs:
                 < tools/net-lab/cases/idle-recovery.txt | tee -a "$out"
             done
           done
+          # The Mac goes still for longer than the window's span after the path slowed (#401).
+          for ref in $refs; do
+            MEOW_STEPS="6:delay150,10:idle12000" NETLAB_ARMED=1 tools/net-lab/run.sh "$ref" "idle-${ref:0:8}" 6000 75 96 \
+              < tools/net-lab/cases/sender-idle.txt | tee -a "$out"
+          done
           { echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the results
         if: ${{ !cancelled() }}
