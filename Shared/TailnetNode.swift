@@ -33,6 +33,7 @@ struct TailnetPeer: Equatable, Sendable {
     /// The MagicDNS name, without the trailing dot, if the tailnet has MagicDNS.
     var dnsName: String?
     var online: Bool
+    var nodeID: String? = nil
 }
 
 /// A node's state and the peers it can see.
@@ -60,6 +61,23 @@ struct TailnetStatus: Equatable, Sendable {
     var peers: [TailnetPeer] = []
     /// While running: the signed-in account, when the node reports it.
     var account: TailnetAccount?
+
+    var ownNodeID: String? = nil
+
+    /// Resolve a hint learned over an admitted session against this node's current network map.
+    /// Older peers report only addresses. A known ID must never fall back to a reassigned IP.
+    func reportedNodeHost(id: String?, addresses: [String]) -> String? {
+        guard case .running = state else { return nil }
+        let peer: TailnetPeer?
+        if let id {
+            peer = peers.first { $0.nodeID == id }
+        } else {
+            peer = addresses.lazy.compactMap { self.peer(for: $0) }.first
+        }
+        guard let peer else { return nil }
+        let allowed = TailnetEndpointFilter.filter(names: [], addresses: peer.addresses).addresses
+        return allowed.first { !$0.contains(":") } ?? allowed.first
+    }
 
     /// Whether `host` (an address or MagicDNS name) is a peer this node can reach.
     func peer(for host: String) -> TailnetPeer? {

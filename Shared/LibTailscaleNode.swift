@@ -134,12 +134,16 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
     /// `ipnstate.Status` → status. Only the fields this needs; everything else is ignored.
     static func status(fromStatusJSON data: Data) -> TailnetStatus {
         struct Peer: Decodable {
+            let ID: String?
             let HostName: String?
             let DNSName: String?
             let TailscaleIPs: [String]?
             let Online: Bool?
         }
-        struct SelfStatus: Decodable { let UserID: Int64? }
+        struct SelfStatus: Decodable {
+            let UserID: Int64?
+            let ID: String?
+        }
         struct UserProfile: Decodable { let LoginName: String? }
         struct Tailnet: Decodable { let Name: String? }
         struct Status: Decodable {
@@ -177,12 +181,13 @@ final class LibTailscaleNode: TailnetNode, @unchecked Sendable {
             let dnsName = peer.DNSName.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.flatMap { $0.isEmpty ? nil : $0 }
             let hostName = peer.HostName.flatMap { $0.isEmpty ? nil : $0 }
             return TailnetPeer(name: hostName ?? dnsName ?? addresses[0], addresses: addresses, dnsName: dnsName,
-                               online: peer.Online ?? false)
+                               online: peer.Online ?? false, nodeID: peer.ID)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let login = status.Self?.UserID.flatMap { status.User?[String($0)]?.LoginName }.flatMap { $0.isEmpty ? nil : $0 }
         let tailnetName = status.CurrentTailnet?.Name.flatMap { $0.isEmpty ? nil : $0 }
         return TailnetStatus(state: state, peers: peers,
-                             account: login.map { TailnetAccount(loginName: $0, tailnetName: tailnetName) })
+                             account: login.map { TailnetAccount(loginName: $0, tailnetName: tailnetName) },
+                             ownNodeID: status.Self?.ID)
     }
 
     func dial(host: String, port: UInt16) async throws -> TailnetConnection {

@@ -101,7 +101,7 @@ final class RemoteKnock: @unchecked Sendable {
     /// Starts a knock. `makeTLS` builds the pinned client options, passing the observer this
     /// knock uses to record the presented key. Returns the knock (to cancel it).
     @discardableResult
-    static func start(host: String, port: UInt16, frame: Data, expected: Data,
+    static func start(host: String, port: UInt16, frame: Data, expected: Data, requiresBuiltIn: Bool = false,
                       makeTLS: (@escaping @Sendable (Data?) -> Void) -> NWProtocolTLS.Options?,
                       queue: DispatchQueue, deadline: TimeInterval = 8,
                       otherPeer: @escaping @Sendable (Data) -> String? = { _ in nil },
@@ -128,6 +128,8 @@ final class RemoteKnock: @unchecked Sendable {
                     queue.async { knock.finish(.other) }
                 }
             }
+        } else if requiresBuiltIn {
+            queue.async { knock.finish(.posix(ENETUNREACH)) }
         } else {
             knock.open(target, using: params, frame: frame, queue: queue)
         }

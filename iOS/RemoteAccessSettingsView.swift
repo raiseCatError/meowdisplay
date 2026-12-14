@@ -19,12 +19,14 @@ struct RemoteAccessSettingsView: View {
     /// Preselects a paired Mac in the editor (e.g. from a Home remote row's menu).
     var initialPeerID: String?
 
+    @State private var showsManualAddress = false
     @State private var showsPrerequisites: Bool
     @Environment(\.settingsHighlight) private var highlight
 
     init(receiver: StreamReceiver, initialPeerID: String? = nil) {
         self.receiver = receiver
         self.initialPeerID = initialPeerID
+        _showsManualAddress = State(initialValue: initialPeerID != nil)
         _showsPrerequisites = State(initialValue: Self.currentSetup().showsPrerequisitesExpanded)
     }
 
@@ -35,6 +37,11 @@ struct RemoteAccessSettingsView: View {
 
     var body: some View {
         SettingsForm {
+            if let tailnet = TailnetRoute.current {
+                Section("Built-In Tailscale") {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                }
+            }
             Section {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
                     if TailnetRoute.current != nil {
@@ -64,13 +71,15 @@ struct RemoteAccessSettingsView: View {
                 }
                 .settingsAnchor("remoteAccessPrerequisites")
             } footer: {
-                Text("MeowDisplay doesn't install, sign in to or change Tailscale. An address only finds your Mac; the pairing decides who it is, and every connection still needs it.")
+                Text("Pair your devices and connect once with Built-In Tailscale running. Your Mac then shares its node with this device. Every connection checks the paired identity.")
             }
 
             Section {
-                RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                DisclosureGroup("Manual Address", isExpanded: $showsManualAddress) {
+                    RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                }
             } header: {
-                Text("Address")
+                Text("Advanced")
             } footer: {
                 Text("Your Mac's Tailscale address or MagicDNS name. On the Mac, Settings → Remote Access → Check Tailscale shows both.")
             }
@@ -78,22 +87,13 @@ struct RemoteAccessSettingsView: View {
             Section {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
-                if !RemoteAddressSuggestion.connectsAutomatically {
-                    Text("On iPhone and iPad, Remote Access connects with the address saved above. Addresses your Mac shared appear there under Shared by Your Mac, and one is used only after you save it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("When both built-in nodes are running, Connect uses the address your paired Mac shared. A saved manual address is available when the built-in route is unavailable.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("Automatic")
             }
 
-            if let tailnet = TailnetRoute.current {
-                Section {
-                    IntegratedTailscaleSection(tailnet: tailnet)
-                } header: {
-                    Text("Built-In Tailscale")
-                }
-            }
 
             Section {
                 Text("To pair a Mac that isn't on this Wi-Fi, first choose Settings → Devices → Open Pair over Remote on the Mac. Then, on Home, choose Remote Access → Pair over Remote and enter the Mac's address.")
