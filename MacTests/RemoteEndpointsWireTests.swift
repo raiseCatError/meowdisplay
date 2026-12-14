@@ -120,6 +120,37 @@ final class AutomaticRemoteEndpointStoreTests: XCTestCase {
         XCTAssertNil(store.entry(forPeerID: "B", currentPin: pin, now: now))
     }
 
+    func testLateReportCannotRestoreAddressesAfterSharingIsDisabled() {
+        AutomaticRemoteAccessPreference.set(false, .sender, defaults: store.defaults)
+        store.record(report, forPeerID: "A", pin: pin)
+        AutomaticRemoteAccessPreference.set(true, .sender, defaults: store.defaults)
+        XCTAssertTrue(store.peerIDs().isEmpty)
+    }
+
+    func testAStalePinCannotEraseANewPairingOrUndoForget() {
+        let replacement = Data([9])
+        var activePin: Data? = replacement
+        store = AutomaticRemoteEndpointStore(role: .sender, defaults: store.defaults) { _ in activePin }
+        store.record(report, forPeerID: "A", pin: replacement)
+        store.record(.init(), forPeerID: "A", pin: pin)
+        XCTAssertEqual(store.entry(forPeerID: "A", currentPin: replacement)?.ips, report.ips)
+        activePin = nil
+        store.remove(forPeerID: "A")
+        store.record(report, forPeerID: "A", pin: replacement)
+        XCTAssertTrue(store.peerIDs().isEmpty)
+    }
+
+    func testConcurrentReportsPreserveEveryPeer() {
+        let suiteName = suite
+        let report = report, pin = pin
+        DispatchQueue.concurrentPerform(iterations: 16) { index in
+            guard let defaults = UserDefaults(suiteName: suiteName) else { return }
+            AutomaticRemoteEndpointStore(role: .sender, defaults: defaults)
+                .record(report, forPeerID: String(index), pin: pin)
+        }
+        XCTAssertEqual(Set(store.peerIDs()), Set((0..<16).map(String.init)))
+    }
+
     func testEntriesExpire() {
         let now = Date()
         store.record(report, forPeerID: "A", pin: pin, now: now)
