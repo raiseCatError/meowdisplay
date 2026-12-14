@@ -62,7 +62,7 @@ class Plan(unittest.TestCase):
         # The 33 the hosted Duo ran in run 47511597459 (23 + 10, the extension's included).
         by_class = {c: [m for m in METHODS if m.startswith(c + "/")] for c in CI_CLASSES}
         self.assertEqual(len(by_class["AdaptiveLayoutTests"]), 23)
-        self.assertEqual(len(by_class["DemoModeSmokeTests"]), 10)
+        self.assertEqual(len(by_class["DemoModeSmokeTests"]), 11)
         self.assertIn("DemoModeSmokeTests/testStagePeekAllAppsFromTheGridsLastIconCoversThePeekAndGoesBack", METHODS)
         self.assertEqual(len(set(METHODS)), len(METHODS))
 

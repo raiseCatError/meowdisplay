@@ -27,39 +27,41 @@ struct OpenSidecarPhoneApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
-            #if DEBUG
-            // Test fixtures and Duo's fold marker coexist; release path is unchanged.
-            if UITestOverviewFixture.isEnabled {
-                UITestOverviewFixtureHost()
-            } else if UITestStagePeekFixture.isEnabled {
-                UITestStagePeekFixtureHost()
-            } else if UITestWhatsNewFixture.isEnabled {
-                UITestWhatsNewFixtureHost()
-            } else if let count = UITestTrackpadFixture.displayCount {
-                UITestTrackpadFixture(displayCount: count)
-            } else if ReceiverScreen.chromeFixtureLandscapeSide != nil {
-                // Some simulator cover displays stay portrait when the device rotates.
-                GeometryReader { window in
-                    ZStack {
-                        Color.black
-                        ReceiverScreen()
-                            .frame(width: window.size.width, height: window.size.width * 0.7)
-                    }
-                    .frame(width: window.size.width, height: window.size.height)
+        WindowGroup { root.modifier(ReceiverAppearanceModifier()) }
+    }
+
+    @ViewBuilder private var root: some View {
+        #if DEBUG
+        // Test fixtures and Duo's fold marker coexist; release path is unchanged.
+        if UITestOverviewFixture.isEnabled {
+            UITestOverviewFixtureHost()
+        } else if UITestStagePeekFixture.isEnabled {
+            UITestStagePeekFixtureHost()
+        } else if UITestWhatsNewFixture.isEnabled {
+            UITestWhatsNewFixtureHost()
+        } else if let count = UITestTrackpadFixture.displayCount {
+            UITestTrackpadFixture(displayCount: count)
+        } else if ReceiverScreen.chromeFixtureLandscapeSide != nil {
+            // Some simulator cover displays stay portrait when the device rotates.
+            GeometryReader { window in
+                ZStack {
+                    Color.black
+                    ReceiverScreen()
+                        .frame(width: window.size.width, height: window.size.width * 0.7)
                 }
-                .ignoresSafeArea()
-            } else if ReceiverScreen.chromeFixtureRoomy {
-                ReceiverScreen()
-                    .environment(\.horizontalSizeClass, .regular)
-                    .environment(\.verticalSizeClass, .regular)
-            } else {
-                ReceiverScreen().uiTestFoldBandMarker().uiTestTouchProbe().qaRouteProbe()
+                .frame(width: window.size.width, height: window.size.height)
             }
-            #else
+            .ignoresSafeArea()
+        } else if ReceiverScreen.chromeFixtureRoomy {
             ReceiverScreen()
-            #endif
+                .environment(\.horizontalSizeClass, .regular)
+                .environment(\.verticalSizeClass, .regular)
+        } else {
+            ReceiverScreen().uiTestFoldBandMarker().uiTestTouchProbe().qaRouteProbe()
         }
+        #else
+        ReceiverScreen()
+        #endif
     }
 }
 
@@ -2267,6 +2269,7 @@ private struct KeptSessionClipboardNoteView: View {
 /// (how to connect, this device's name, Remote Access, Forget) sits one tap
 /// away in a sheet or a menu, so nothing is lost and nothing shouts.
 struct IdleView: View {
+    @Environment(\.usesReceiverGlass) private var usesGlass
     @ObservedObject var receiver: StreamReceiver
     @ObservedObject var wakeConnect: WakeConnectCoordinator
     @Binding var showSettings: Bool
@@ -2400,7 +2403,26 @@ struct IdleView: View {
     /// Scrolls only when the content is taller than the screen; when it fits,
     /// `minHeight` lets the Spacers centre the header and card and keep the
     /// links and Settings & Help at the bottom.
-    private func portraitLayout(minHeight: CGFloat) -> some View {
+    @ViewBuilder private func portraitLayout(minHeight: CGFloat) -> some View {
+        if usesGlass {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    homeHeader(titleFont: .largeTitle.bold())
+                    macsCard
+                    Spacer(minLength: 12)
+                    homeFooter.frame(maxWidth: .infinity)
+                }
+                .padding(20)
+                .frame(maxWidth: 560, minHeight: minHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        } else {
+            classicPortraitLayout(minHeight: minHeight)
+        }
+    }
+
+    private func classicPortraitLayout(minHeight: CGFloat) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 24) {
                 Spacer(minLength: 0)
@@ -2484,7 +2506,28 @@ struct IdleView: View {
     private static let logoArtworkScale: CGFloat = 1254.0 / 1118.0
 
     /// Icon, name and one short status line, centred.
-    private func homeHeader(titleFont: Font) -> some View {
+    @ViewBuilder private func homeHeader(titleFont: Font) -> some View {
+        if usesGlass {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    visibleLogo(width: 42)
+                    brandTitle(font: titleFont)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                statusLine
+                if let status = receiver.pairingPrompt.status {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("glassHomeHeader")
+        } else {
+            classicHomeHeader(titleFont: titleFont)
+        }
+    }
+
+    private func classicHomeHeader(titleFont: Font) -> some View {
         VStack(spacing: 8) {
             visibleLogo(width: Self.logoWidth)
                 .padding(.bottom, 4)
@@ -2654,7 +2697,7 @@ struct IdleView: View {
                     Label("Try the Demo", systemImage: "play.rectangle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .receiverButtonStyle()
                 .padding(.vertical, 12)
                 .accessibilityIdentifier("exploreDemo")
                 .accessibilityHint(Text("Opens a sample session. Nothing connects to another device."))
@@ -2668,7 +2711,7 @@ struct IdleView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(horizontalSizeClass == .regular ? Color(.secondarySystemGroupedBackground)
                                                     : Color(.secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: usesGlass ? 26 : 20, style: .continuous))
     }
 
     private var lookingForMacsRow: some View {
@@ -2833,7 +2876,7 @@ struct IdleView: View {
         if let peerID = mac.peerID {
             if role == .current, let keptSession {
                 Button("Resume", action: keptSession.onResume)
-                    .buttonStyle(.borderedProminent)
+                    .receiverButtonStyle(prominent: true)
                     .fixedSize()
                     .accessibilityLabel(Text("Resume session with \(mac.name)"))
                     .accessibilityInputLabels([Text("Resume session with \(mac.name)"), Text("Resume")])
@@ -2854,7 +2897,7 @@ struct IdleView: View {
             }
         } else if let result = mac.nearby, !mac.switchedOut, role == .available {
             Button("Pair") { receiver.pairWithMac(result) }
-                .buttonStyle(.borderedProminent)
+                .receiverButtonStyle(prominent: true)
                 .accessibilityLabel(Text("Pair with \(mac.name)"))
                 .accessibilityInputLabels([Text("Pair with \(mac.name)"), Text("Pair")])
         }
@@ -2882,7 +2925,7 @@ struct IdleView: View {
                     .lineLimit(1)
                     .frame(minWidth: 72)
             }
-            .buttonStyle(.borderedProminent)
+            .receiverButtonStyle(prominent: true)
             .fixedSize()   // its own width, so the row stacks instead of squeezing it
             .accessibilityLabel(failed ? Text("Try again with \(mac.name)")
                                        : hasWakeHint ? Text("Wake and connect to \(mac.name)")
@@ -2901,7 +2944,7 @@ struct IdleView: View {
             } primaryAction: {
                 receiver.requestConnect()
             }
-            .buttonStyle(.borderedProminent)
+            .receiverButtonStyle(prominent: true)
             .fixedSize()
             .accessibilityLabel(Text("Connect to \(mac.name)"))
             .accessibilityInputLabels([Text("Connect to \(mac.name)"), Text("Connect")])
@@ -2995,7 +3038,7 @@ struct IdleView: View {
         Button(action: kept.onResume) {
             Text("Resume").frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.borderedProminent)
+        .receiverButtonStyle(prominent: true)
         .accessibilityLabel(Text("Resume session with \(kept.macName)"))
         .accessibilityInputLabels([Text("Resume session with \(kept.macName)"), Text("Resume")])
         .accessibilityIdentifier("resumeSession")
@@ -3004,7 +3047,7 @@ struct IdleView: View {
         } label: {
             Text("Disconnect").frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.bordered)
+        .receiverButtonStyle()
         .accessibilityLabel(Text("Disconnect from \(kept.macName)"))
         .accessibilityInputLabels([Text("Disconnect from \(kept.macName)"), Text("Disconnect")])
         .accessibilityIdentifier("homeDisconnect")
@@ -3077,7 +3120,7 @@ struct IdleView: View {
         } label: {
             Label("Settings & Help", systemImage: "gearshape")
         }
-        .buttonStyle(.bordered)
+        .receiverButtonStyle()
     }
 }
 
