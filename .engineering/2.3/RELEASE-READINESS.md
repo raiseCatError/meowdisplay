@@ -9,7 +9,7 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 ## 0. Final QA candidate (2026-12-15, feature freeze)
 
-**Candidate: `integration/2.3-remote-candidate` `80a6094c`.** Only confirmed defects are fixed from here on.
+**Candidate: `integration/2.3-remote-candidate` `18eeb46f`** (80a6094c plus two confirmed-defect fixes below). Only confirmed defects are fixed from here on.
 It contains, in layers:
 1. Items 1–15 below, consolidated by Codex as `codex/23-reviewed-integration` 841abbf2 (on `dev` 710451ec).
 2. `codex/23-integration-candidate` c2ac0592: #401 3f0899c9, #399 46b27203, #400 c11b5e00, #402 c5639104.
@@ -17,8 +17,17 @@ It contains, in layers:
    #407 8f9990c1, #403 a0e6dd0a, #409 34462151, #410 f7157da1, #411 45740f29, #412 6b324b45.
    No textual conflicts. Reviews: R-027 (#403–#409), R-028 (#410–#412) in REVIEWS.md; no defects.
 
+Confirmed defects fixed after the freeze (2026-12-15):
+- #400 `e4796e70`: in Liquid Glass every session-control glyph and window card was washed out (hosted
+  screenshots 49352787880: glyph contrast about 1.4:1, Classic about 11:1). A `GlassEffectContainer` drew
+  the glass above glyphs that sit outside the glass views. Removed in the controls and the gallery.
+- #414 `fix/home-connect-target`: Home's primary Connect on a nearby paired Mac sent an untargeted
+  request, which admits whichever paired Mac dials first for 30 s; with two paired Macs nearby it could
+  connect the other one. Now `connectPrimary(peerID:)`, like its Mirror/Extend choices. Since 2026-09.
+Both: iOS builds locally. #414 needs a physical check with two paired Macs.
+
 Merge order into `dev` after items 1–15: #401, #399, #400, #402; then retarget #403–#412 from
-`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3. Wait for each PR's own CI
+`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #414. Wait for each PR's own CI
 after a retarget. Merge commits, one at a time, owner approval each.
 
 Local verification on 80a6094c (owner's Mac, T7 scratch, Xcode 27.1, shared build lock, no simulator booted):
@@ -37,11 +46,14 @@ net-lab findings (one run each, 6000 kbps, 150 ms, 96 KB):
   and not configurable in Tailscale; deferred (section 7), needs real-device data before any change.
 
 Hosted CI (exact head) still open when this was written:
-- Tests on 80a6094c: run 49367016531, queued.
-- #400 screenshots for c11b5e00: run 49352787880, running; the iPad session shots must be inspected in both
-  appearances before #400 merges. Classic is the default and unchanged.
-- #401 net-lab on 3f0899c9: run 49364617351. The job now fails closed (it used to pass with every probe
-  failing, because stock macOS has no `timeout`); its probes must report a `tailnet` line.
+- Tests on 34f67d0c (all but #414's one line): run 49368634958. The exact-head run on the final candidate
+  is dispatched once the candidate stops changing.
+- #400 screenshots: c11b5e00 inspected (Home and Settings fine; the session glyph defect above). New run on
+  e4796e70 pending to confirm the fix. Known design debt for the overhaul, not 2.3: Home's per-Mac glass
+  cards are content-layer glass, which Apple's HIG reserves for controls.
+- #401 net-lab on 3f0899c9: run 49364617351 passed with real measurements (steady links: median frame
+  age 332–345 ms, latency 11 fps, balanced 21 fps; outage cases peak during the 12 s pause as expected).
+  The job now fails closed (it used to pass with every probe failing: stock macOS has no `timeout`).
 - Tests on #400, #401 and #402: queued behind runner shortages; only failed jobs are rerun.
 
 Owner blockers: authorization of #375 (Built-In Tailscale); each merge into `dev`; the short physical QA in
