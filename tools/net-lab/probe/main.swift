@@ -46,6 +46,7 @@ final class Stats: @unchecked Sendable {
     var ages: [(t: Double, age: Double)] = []
     var bytes = 0
     var offered = 0, sent = 0, held = 0, legacyDrops = 0, windowOff = 0
+    var heldAt: [Double] = []   // when each frame was held (sender queue only)
     func add(_ t: Double, _ a: Double, _ b: Int) { lock.lock(); ages.append((t, a)); bytes += b; lock.unlock() }
 }
 
@@ -120,7 +121,7 @@ final class Sender: @unchecked Sendable {
         stats.offered += 1
         if pending >= 3 { stats.legacyDrops += 1; return }
         if useWindow, !window.isActive(nowMs: now()) { stats.windowOff += 1 }
-        if useWindow, window.shouldHold(nowMs: now()) { stats.held += 1; return }
+        if useWindow, window.shouldHold(nowMs: now()) { stats.held += 1; stats.heldAt.append(now()); return }
         snd += 1
         var h = Data(count: 20)
         h.withUnsafeMutableBytes {
@@ -197,6 +198,9 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
         let start = now()
         var frame = 0
         var outageEnd: Double? = nil
+        // "10:idle12000": from 10 s the Mac offers no frames for 12 s (a still screen), then resumes;
+        // "6:delay150": from 6 s each link's one-way delay is 150 ms. Resume is measured after idle.
+        var idleUntil: Double? = nil, resumeAt: Double? = nil
         // MEOW_STEPS="10:4000,20:20000": at 10 s the link drops to 4 Mbps, at 20 s rises to 20.
         // "15:pause8000": at 15 s nothing moves for 8 s (an outage); recovery is measured after it.
         var steps: [(Double, String)] = (ProcessInfo.processInfo.environment["MEOW_STEPS"] ?? "").split(separator: ",").compactMap {
@@ -207,6 +211,12 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             _ = try? await URLSession.shared.data(from: c.url!)
         }
         // MEOW_TRACE=1: every 250 ms, stream 0's window state (stderr).
+        // The relay outlives one case: clear a delay or rate an earlier case's steps left behind.
+        for (path, name) in [("meow/delay", "ms"), ("meow/rate", "kbps")] {
+            var c = URLComponents(url: control.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+            c.queryItems = [URLQueryItem(name: name, value: "0")]
+            _ = try? await URLSession.shared.data(from: c.url!)
+        }
         let trace = ProcessInfo.processInfo.environment["MEOW_TRACE"] == "1"
         var nextTrace = 0.0
         while now() - start < seconds * 1000 {
@@ -224,7 +234,14 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             }
             if let s = steps.first, now() - start >= s.0 {
                 steps.removeFirst()
-                if s.1.hasPrefix("pause"), let ms = Double(s.1.dropFirst(5)) {
+                if s.1.hasPrefix("idle"), let ms = Double(s.1.dropFirst(4)) {
+                    idleUntil = now() - start + ms
+                    resumeAt = idleUntil
+                } else if s.1.hasPrefix("delay"), let ms = Double(s.1.dropFirst(5)) {
+                    var c = URLComponents(url: control.appendingPathComponent("meow/delay"), resolvingAgainstBaseURL: false)!
+                    c.queryItems = [URLQueryItem(name: "ms", value: String(Int(ms)))]
+                    _ = try? await URLSession.shared.data(from: c.url!)
+                } else if s.1.hasPrefix("pause"), let ms = Double(s.1.dropFirst(5)) {
                     outageEnd = now() - start + ms
                     var c = URLComponents(url: control.appendingPathComponent("meow/pause"), resolvingAgainstBaseURL: false)!
                     c.queryItems = [URLQueryItem(name: "ms", value: String(Int(ms)))]
@@ -234,7 +251,12 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
                 }
             }
             let isKey = frame % 120 == 0
-            for s in senders { s.q.async { s.tick(bytes: isKey ? kBytes : pBytes) } }
+            if let until = idleUntil, now() - start < until {
+                // Idle: nothing offered. The first frame after it is a key frame, as after a still screen.
+            } else {
+                let resumeKey = idleUntil != nil && now() - start - idleUntil! < 1000 / fps
+                for s in senders { s.q.async { s.tick(bytes: isKey || resumeKey ? kBytes : pBytes) } }
+            }
             frame += 1
             let next = start + Double(frame) * 1000 / fps
             let wait = next - now()
@@ -252,6 +274,13 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             let mbps = Double(st.bytes) * 8 / (seconds * 1e6)
             // After an outage: the age of frames that arrive in the 10 s once the link is back.
             var recovery = ""
+            if let r = resumeAt {
+                // The first 2 s after the Mac resumes: what was held, what arrived and how old.
+                let after = st.ages.filter { $0.t - start >= r && $0.t - start < r + 2000 }.map(\.age)
+                let heldN = st.heldAt.filter { $0 - start >= r && $0 - start < r + 2000 }.count
+                recovery += String(format: " resume2s held=%d delivered=%d p50=%.0f p95=%.0f max=%.0f", heldN, after.count,
+                                   pct(after, 0.5), pct(after, 0.95), after.max() ?? .nan)
+            }
             if let end = outageEnd {
                 let after = st.ages.filter { $0.t - start >= end && $0.t - start < end + 10_000 }.map(\.age)
                 recovery = String(format: " recovery10s p50=%.0f p95=%.0f max=%.0f n=%d", pct(after, 0.5), pct(after, 0.95), after.max() ?? .nan, after.count)

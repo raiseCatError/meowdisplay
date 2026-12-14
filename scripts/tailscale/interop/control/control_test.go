@@ -89,6 +89,11 @@ func TestServe(t *testing.T) {
 		k, _ := strconv.Atoi(r.FormValue("kbps"))
 		liveKbps.Store(int64(k))
 	})
+	// A route change: every shaped link's one-way delay becomes ms milliseconds.
+	mux.HandleFunc("/meow/delay", func(w http.ResponseWriter, r *http.Request) {
+		ms, _ := strconv.Atoi(r.FormValue("ms"))
+		liveDelayMs.Store(int64(ms))
+	})
 	// An outage: nothing moves through any shaped link for ms milliseconds (the radio is gone).
 	mux.HandleFunc("/meow/pause", func(w http.ResponseWriter, r *http.Request) {
 		ms, _ := strconv.Atoi(r.FormValue("ms"))
