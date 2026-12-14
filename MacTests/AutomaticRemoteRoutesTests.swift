@@ -32,6 +32,18 @@ final class AutomaticRemoteRoutesTests: XCTestCase {
         XCTAssertNil(TailnetStatus(state: .stopped, peers: [peer]).reportedNodeHost(id: "node-A", addresses: []))
     }
 
+    func testNameMatchesAreOnlyOnlineCandidatesAndNeverARoute() {
+        let mac = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.42"], dnsName: nil, online: true, nodeID: "node-A")
+        let stale = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.9"], dnsName: nil, online: false, nodeID: "node-old")
+        let status = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [stale, mac])
+        XCTAssertEqual(status.candidates(pairedName: "Studio Mac").map(\.nodeID), ["node-A"], "an old offline node is skipped")
+        XCTAssertTrue(status.candidates(pairedName: "Another Mac").isEmpty)
+        XCTAssertTrue(status.candidates(pairedName: "").isEmpty)
+        XCTAssertTrue(TailnetStatus(state: .stopped, peers: [mac]).candidates(pairedName: "Studio Mac").isEmpty)
+        let crowd = (0..<4).map { TailnetPeer(name: "studio-mac", addresses: ["100.64.1.\($0)"], dnsName: nil, online: true, nodeID: "n\($0)") }
+        XCTAssertTrue(TailnetStatus(state: .running(addresses: []), peers: crowd).candidates(pairedName: "Studio Mac").isEmpty)
+    }
+
     func testTheMacRecordsWhatKindOfDeviceReported() throws {
         let suite = "AutomaticRemoteRoutesTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

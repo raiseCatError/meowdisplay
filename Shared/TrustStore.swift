@@ -328,6 +328,11 @@ final class TrustStore: PeerTrustStoring, @unchecked Sendable {
         return pinState.allSPKIs
     }
 
+    /// The live pairing snapshot for route lookup and TLS verification.
+    func cachedPin(for peerID: String) -> Data? {
+        snapshotLock.withLock { pinState.pins.first { $0.peerID == peerID }?.spki }
+    }
+
     /// Which pinned peerID owns this leaf SPKI, from the in-memory snapshot
     /// ONLY — no Keychain I/O, so it is safe on the TLS/video queue right after
     /// a handshake (resolvePeerID). nil if the SPKI matches no current pin.

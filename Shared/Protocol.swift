@@ -804,6 +804,8 @@ enum WireCrypto {
     /// only says whether a user asked (`RemoteConnectRequestIntent`), and
     /// its absence means automatic.
     static let remoteRequestPort: UInt16 = 9003
+    /// Only the embedded Mac node offers this port. Older nodes have no availability service.
+    static let availabilityPort: UInt16 = 9005
     static let maxPairingFrameBytes = 64 * 1024
     static let identityKeychainLabel = "com.opendisplay.identity.v1"
     static let pinKeychainService = "com.opendisplay.trust.v1"

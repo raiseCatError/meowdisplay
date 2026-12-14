@@ -23,6 +23,7 @@ struct TailnetService: Equatable, Sendable {
     /// Mac as a Display" role. A service whose listener isn't up refuses the connection.
     static let mac = [WireCrypto.remoteRequestPort, WireCrypto.remotePairingPort, WireCrypto.tlsPort]
         .map { TailnetService(port: $0, loopbackPort: $0) }
+        + [TailnetService(port: WireCrypto.availabilityPort, loopbackPort: WireCrypto.remoteRequestPort)]
     /// A receiver (iPhone, iPad, Mac Receiver): its pinned-TLS media listener.
     static let receiver = [TailnetService(port: WireCrypto.tlsPort, loopbackPort: WireCrypto.tlsPort)]
 }
@@ -89,6 +90,10 @@ final class IntegratedTailnet: ObservableObject {
         self.isServing = isServing
     }
 
+    /// Called with the running status when its peers change, and at least once a minute.
+    var onRunningPeers: (@Sendable (TailnetStatus) -> Void)?
+    private var lastRunningPeersCall: Date?
+
     /// At launch: starts the node again if the person left the option on. Nothing otherwise.
     func resumeIfEnabled() {
         if isEnabled, supervisor == nil { startSupervisor() }
@@ -146,6 +151,8 @@ final class IntegratedTailnet: ObservableObject {
         guard isOffered else { return nil }
         if let installed = TailnetRoute.current { return installed }
         let tailnet = IntegratedTailnet(hostname: deviceName, services: services)
+        // A receiver looks for its paired Macs' nodes as soon as it can see them.
+        if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
         TailnetRoute.install(tailnet)
         tailnet.resumeIfEnabled()
         return tailnet
@@ -223,8 +230,9 @@ final class IntegratedTailnet: ObservableObject {
         while !Task.isCancelled {
             let status = await node.status()
             guard !Task.isCancelled else { return }
-            peers = status.peers
-            account = status.account
+            let peersChanged = peers != status.peers
+            if peersChanged { peers = status.peers }
+            if account != status.account { account = status.account }
             switch status.state {
             case .running(let addresses):
                 if listeners.isEmpty, routing.bridge == nil {
@@ -238,16 +246,22 @@ final class IntegratedTailnet: ObservableObject {
                     }
                 }
                 routing.update(node: node, status: status)
-                phase = .running(addresses: addresses)
+                let becameRunning = phase != .running(addresses: addresses)
+                if becameRunning { phase = .running(addresses: addresses) }
+                if let onRunningPeers, peersChanged || becameRunning
+                    || lastRunningPeersCall.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
+                    lastRunningPeersCall = Date()
+                    onRunningPeers(status)
+                }
             case .needsLogin(let url):
                 routing.update(node: nil, status: status)
-                phase = .needsLogin(url)
+                if phase != .needsLogin(url) { phase = .needsLogin(url) }
             case .needsApproval:
                 routing.update(node: nil, status: status)
-                phase = .needsApproval
+                if phase != .needsApproval { phase = .needsApproval }
             case .starting:
                 routing.update(node: nil, status: status)
-                phase = .starting
+                if phase != .starting { phase = .starting }
             case .stopped, .failed:
                 routing.update(node: nil, status: status)
                 closeListeners()

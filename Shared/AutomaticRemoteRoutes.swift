@@ -41,6 +41,8 @@ enum AutomaticRemoteRoutes {
     }
 
     /// Resolve at each attempt so sign-out, changed pins and a changed network map take effect.
+    /// Only verified routes: a node the paired Mac reported over an admitted session, or one
+    /// `PairedNodeVerifier` proved with the Mac's pinned key. A matching name alone is never used.
     static func receiverEndpoint(forPeerID peerID: String, pin: Data?) -> KnockEndpoint? {
         guard let pin else { return nil }
         if AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
@@ -63,5 +65,87 @@ enum AutomaticRemoteRoutes {
               let entry = AutomaticRemoteEndpointStore(role: .sender).entry(forPeerID: peerID, currentPin: pin, now: now),
               let host = host(names: entry.names, ips: entry.ips, families: .macDialing(device: entry.device)) else { return nil }
         return (host, WireCrypto.tlsPort, true)
+    }
+}
+
+extension TailnetStatus {
+    /// Online built-in nodes whose requested host name matches a paired Mac's name. Only a lead for
+    /// `PairedNodeVerifier`, which accepts one only after pinned mutual TLS. Old offline nodes
+    /// with the same name are skipped; more than three matches is treated as ambiguous.
+    func candidates(pairedName: String) -> [TailnetPeer] {
+        guard case .running = state, !pairedName.isEmpty else { return [] }
+        let name = IntegratedTailnet.tailnetHostname(pairedName)
+        let matches = peers.filter { $0.online && $0.name.lowercased() == name }
+        return matches.count <= 3 ? matches : []
+    }
+}
+
+/// Finds a paired Mac's built-in node before any session has reported it, so Remote Access sets
+/// itself up once both devices are signed in. A node whose name matches the paired Mac is only a
+/// candidate: it is saved as the Mac's route after it answers the availability check with the
+/// Mac's pinned key over mutual TLS. Nothing here creates, changes or relaxes trust.
+enum PairedNodeVerifier {
+    static let didVerify = Notification.Name("PairedNodeVerifier.didVerify")
+    /// One check per paired Mac and candidate address in this interval.
+    static let minimumInterval: TimeInterval = 30
+
+    private static let queue = DispatchQueue(label: "com.opendisplay.paired-node-verifier")
+    /// Queue-confined.
+    nonisolated(unsafe) private static var lastCheck: [String: Date] = [:]
+
+    /// The receiver's node is running and its peers changed (or a while passed).
+    static func check(_ status: TailnetStatus) {
+        queue.async { run(status, now: Date()) }
+    }
+
+    private static func run(_ status: TailnetStatus, now: Date) {
+        guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
+              let identity = TrustStore.receiverRole.ownIdentity() else { return }
+        let store = AutomaticRemoteEndpointStore(role: .receiverRole)
+        for paired in TrustStore.receiverRole.pinnedPeers() {
+            guard let pin = TrustStore.receiverRole.cachedPin(for: paired.peerID) else { continue }
+            let entry = store.entry(forPeerID: paired.peerID, currentPin: pin, now: now)
+            // A route the Mac reported (or one proved earlier) that still resolves needs nothing.
+            if let entry, status.reportedNodeHost(id: entry.nodeID, addresses: entry.node ?? []) != nil { continue }
+            for peer in status.candidates(pairedName: paired.displayName) {
+                guard let host = status.reportedNodeHost(id: peer.nodeID, addresses: peer.addresses) else { continue }
+                let key = paired.peerID + "|" + host
+                if let last = lastCheck[key], now.timeIntervalSince(last) < minimumInterval { continue }
+                lastCheck[key] = now
+                probe(host: host, peer: peer, peerID: paired.peerID, pin: pin, identity: identity)
+            }
+        }
+    }
+
+    private static func probe(host: String, peer: TailnetPeer, peerID: String, pin: Data, identity: SecIdentity) {
+        RemoteKnock.start(
+            host: host, port: WireCrypto.availabilityPort, frame: Data(), expected: pin,
+            requiresBuiltIn: true, availabilityOnly: true,
+            makeTLS: { onPeerKey in
+                TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: {
+                    TrustStore.receiverRole.cachedPin(for: peerID) == pin ? [pin] : []
+                }, isListener: false, queue: queue, onPeerKey: onPeerKey)
+            },
+            queue: queue,
+            completion: { result in
+                guard result == .delivered else { return }
+                queue.async { record(peer: peer, peerID: peerID, pin: pin) }
+            })
+    }
+
+    /// The pinned Mac answered at `peer`: keep that node as its route, unless the pairing or the
+    /// network map changed meanwhile. A later session's own report replaces it.
+    private static func record(peer: TailnetPeer, peerID: String, pin: Data) {
+        guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
+              TrustStore.receiverRole.cachedPin(for: peerID) == pin,
+              let current = TailnetRoute.current?.runningStatus?.peers.first(where: {
+                  $0.nodeID == peer.nodeID && $0.addresses == peer.addresses
+              }) else { return }
+        let addresses = TailnetEndpointFilter.filter(names: [], addresses: current.addresses).addresses
+        guard !addresses.isEmpty else { return }
+        let report = RemoteEndpointsWire.Report(names: [], ips: addresses, node: addresses, nodeID: current.nodeID)
+        AutomaticRemoteEndpointStore(role: .receiverRole).record(report, forPeerID: peerID, pin: pin)
+        Log.info("routeDebug: verified a paired Mac's built-in node peer=\(peerID)")
+        NotificationCenter.default.post(name: didVerify, object: nil)
     }
 }

@@ -2389,6 +2389,9 @@ struct IdleView: View {
         .onChange(of: receiver.pairingSuccessCount) { _ in refreshPairedMacCount() }
         .onChange(of: receiver.lastForgottenPeerID) { _ in refreshPairedMacCount() }
         .onChange(of: remoteRefresh) { _ in refreshPairedMacCount() }
+        .onReceive(NotificationCenter.default.publisher(for: PairedNodeVerifier.didVerify).receive(on: RunLoop.main)) { _ in
+            remoteRefresh += 1
+        }
         .onChange(of: showSettings) { shown in if !shown { refreshPairedMacCount() } }
     }
 
@@ -2584,7 +2587,7 @@ struct IdleView: View {
     private func homeMacs() -> [HomeMac] {
         _ = remoteRefresh
         func hasRoute(_ id: String) -> Bool {
-            AutomaticRemoteRoutes.receiverEndpoint(forPeerID: id, pin: TrustStore.receiverRole.pin(peerID: id)) != nil
+            AutomaticRemoteRoutes.receiverEndpoint(forPeerID: id, pin: TrustStore.receiverRole.cachedPin(for: id)) != nil
         }
         var nearbyPaired: [String: (result: NWBrowser.Result, switchedOut: Bool, title: String, blocked: Bool)] = [:]
         var toPair: [HomeMac] = []

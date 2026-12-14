@@ -5792,8 +5792,9 @@ final class StreamReceiver: ObservableObject {
         RemoteKnock.start(
             host: hint.host, port: WireCrypto.remoteRequestPort, frame: frame, expected: pin, requiresBuiltIn: hint.requiresBuiltIn,
             makeTLS: { onPeerKey in
-                TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: { [pin] },
-                                                 isListener: false, queue: queue, onPeerKey: onPeerKey)
+                TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: {
+                    TrustStore.receiverRole.cachedPin(for: peerID) == pin ? [pin] : []
+                }, isListener: false, queue: queue, onPeerKey: onPeerKey)
             },
             queue: queue,
             otherPeer: { TrustStore.receiverRole.peerID(forSPKI: $0) },
