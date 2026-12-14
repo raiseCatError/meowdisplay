@@ -85,6 +85,16 @@ final class DesignSnapshotTests: XCTestCase {
         try render(SetupWindowView(content: requested), "setup-3c-screen-relaunch-light", dark: false)
     }
 
+    /// iPhone 17 Pro and iPad Pro 13-inch, in points, for pure SwiftUI views shared with iOS.
+    static let iPhone = CGSize(width: 393, height: 852)
+    static let iPad = CGSize(width: 1032, height: 1376)
+
+    /// A pure (UIKit-free) view at a device's size: close to iOS for layout and hierarchy; controls
+    /// draw in their macOS style, so hosted iOS screenshots stay the final check.
+    private func renderDevice<V: View>(_ view: V, _ name: String, size: CGSize, dark: Bool) throws {
+        try render(view.frame(width: size.width, height: size.height), name, dark: dark)
+    }
+
     private func render<V: View>(_ view: V, _ name: String, dark: Bool) throws {
         _ = NSApplication.shared
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -26,6 +26,14 @@ from the 2.3 release candidate; nothing here merges into it until reviewed.
   the released Android parser over it. Appearance-independent (fixes a silent black screen).
   Full Mac suite: 4821 run, the fixture test regenerated and passing.
 
+- iOS groundwork for the new Home: `iOS/HomeMacList.swift` (the Mac list rules, moved out of the
+  Classic `IdleView` unchanged so both Homes share them) and `iOS/ReceiverSetupFacts.swift` (the
+  device's `SetupFacts` from live state). Device-sized offscreen renders: `renderDevice` in
+  `MacTests/DesignSnapshotTests.swift`.
+- Design lead from 2026-12-15 04:37: Astra 6.3 works on branch `design/onboarding-journey`
+  (worktree `design-journey`), writing DIRECTION.md, HANDOFF.md and the iOS journey; renders and
+  builds go through the shared lock.
+
 ## Decisions so far
 1. Setup state is derived (`SetupProgress`); only teaching receipts are remembered.
 2. The receiver never claims a Mac permission is missing without a report from an admitted session.
