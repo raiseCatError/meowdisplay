@@ -27,6 +27,10 @@ for f in StreamingPriority VideoDeliveryWindow; do git -C "$repo" show "$ref:Sha
 for f in TailnetNode TailnetRelay TailnetLibrary LibTailscaleNode; do
   git -C "$repo" show "$tailnet_ref:Shared/$f.swift" >"$work/src/$f.swift"
 done
+# TailnetNode uses TailnetEndpointFilter from #399 on; older refs have neither.
+if git -C "$repo" cat-file -e "$tailnet_ref:Shared/TailnetEndpointFilter.swift" 2>/dev/null; then
+  git -C "$repo" show "$tailnet_ref:Shared/TailnetEndpointFilter.swift" >"$work/src/TailnetEndpointFilter.swift"
+fi
 # The one change to production code: keep TS_DEBUG_ALWAYS_USE_DERP (the library strips TS_ variables),
 # so every byte goes through the shaped DERP relay. Fails loudly if that line ever changes.
 python3 -I - "$work/src/TailnetLibrary.swift" <<'PY'
