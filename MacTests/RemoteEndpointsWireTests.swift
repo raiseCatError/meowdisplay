@@ -173,6 +173,19 @@ final class AutomaticRemoteEndpointStoreTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: RolePreferences.sender.key("remoteEndpointHints.v1")))
     }
 
+    func testDiscoverySnapshotChecksPinsAndAgeAndTheNextPassSeesRemoval() {
+        let now = Date()
+        store.record(report, forPeerID: "A", pin: pin, now: now)
+        let pass = store.snapshot()
+        XCTAssertEqual(pass.entry(forPeerID: "A", currentPin: pin, now: now)?.ips, report.ips)
+        XCTAssertNil(pass.entry(forPeerID: "A", currentPin: nil, now: now))
+        XCTAssertNil(pass.entry(forPeerID: "A", currentPin: Data([9]), now: now))
+        XCTAssertNil(pass.entry(forPeerID: "A", currentPin: pin, now: now + AutomaticRemoteEndpointStore.lifetime))
+        XCTAssertNil(pass.entry(forPeerID: "A", currentPin: pin, now: now - 3600))
+        store.remove(forPeerID: "A")
+        XCTAssertNil(store.snapshot().entry(forPeerID: "A", currentPin: pin, now: now))
+    }
+
     func testPruneDropsUnpairedAndExpiredPeers() {
         let now = Date()
         store.record(report, forPeerID: "A", pin: pin, now: now)
