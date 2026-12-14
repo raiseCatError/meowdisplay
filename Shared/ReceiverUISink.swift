@@ -233,6 +233,10 @@ final class ReceiverUISink: Sendable {
         target?.applyFreshFrameSinceVideoReset(fresh)
     }
 
+    func publishMacNeedsScreenRecording(_ needs: Bool) {
+        target?.applyMacNeedsScreenRecording(needs)
+    }
+
     func publishMacDisplayAsleep(_ asleep: Bool) {
         target?.applyMacDisplayAsleep(asleep)
     }

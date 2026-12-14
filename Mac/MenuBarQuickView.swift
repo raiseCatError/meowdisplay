@@ -5,11 +5,17 @@ import SwiftUI
 /// and Devices → Active Display do, so it can never disagree with them.
 struct MenuBarQuickView: View {
     @ObservedObject var controller: SenderController
+    @AppStorage(DesignExperience.defaultsKey) private var designExperience = DesignExperience.classic.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "MeowDisplay")
                 .font(.headline)
+
+            if designExperience == DesignExperience.unified.rawValue,
+               !SetupWindowModel.progress(controller: controller, permissions: .shared).isComplete {
+                Button("Finish Setup…") { SetupWindow.show() }
+            }
 
             if controller.activeDisplayEntries.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {

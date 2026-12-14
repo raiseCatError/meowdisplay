@@ -233,6 +233,11 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - MacTests
+      - Shared/SetupProgress.swift
+      - Shared/CaptureBlockedWire.swift
+      - Mac/PermissionGuideView.swift
+      - Mac/SetupWindowView.swift
+      - Shared/DeviceLinkView.swift
       - Mac/DisplayArrangement.swift
       - Mac/ExtendPhysicalSize.swift
       - Mac/CoalescingFetch.swift

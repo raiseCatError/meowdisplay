@@ -951,6 +951,9 @@ final class StreamReceiver: ObservableObject {
     /// The Mac's displays are asleep (`macDisplaySleep`, #255): the session is up but there is no
     /// picture to send. False when not said (an older Mac) and after any disconnect.
     @MainActor @Published private(set) var macDisplayAsleep = false
+    /// The Mac said (in its welcome) that MeowDisplay there lacks Screen Recording; cleared by the
+    /// first picture or the session ending.
+    @MainActor @Published private(set) var macNeedsScreenRecording = false
     /// A frame that arrived after the last video reset (lock, video off/on, codec change) has been
     /// handed to presentation. The Mac's lock screen (6.19) shows only once this is true, so no
     /// picture from before the reset (the pre-lock desktop) can show, whichever renderer is on.
@@ -3215,6 +3218,8 @@ final class StreamReceiver: ObservableObject {
             macTakesRemoteEndpoints = macFeatures.contains(RemoteEndpointsWire.welcomeFeature)
             sendRemoteEndpointsIfSupported()
             if let shield = obj["privacyShield"] as? Bool { workspaceEvents.emit(.privacyShield(shield)) }
+            let needsScreenRecording = CaptureBlockedWire.needsScreenRecording(welcome: obj)
+            DispatchQueue.main.async { uiSink.publishMacNeedsScreenRecording(needsScreenRecording) }
             // Who uses this Mac, for the peer that completed mutual TLS only (absent: hidden on the Mac).
             PairedMacUserName.record(obj["user"] as? String, peerID: reconnectContext.current().authenticatedPeerIDHint)
             if macPV < WireProtocol.sessionInvitationWireVersion {
@@ -6729,6 +6734,7 @@ final class StreamReceiver: ObservableObject {
             self.awaitingMirrorDisplay = false
             self.macLock = nil
             self.macDisplayAsleep = false
+            self.macNeedsScreenRecording = false
             self.setLockScreenInputTag(LockScreenInputTagState())
         }
     }
@@ -6893,6 +6899,10 @@ final class StreamReceiver: ObservableObject {
         if freshFrameSinceVideoReset != fresh { freshFrameSinceVideoReset = fresh }
     }
 
+    @MainActor func applyMacNeedsScreenRecording(_ needs: Bool) {
+        if macNeedsScreenRecording != needs { macNeedsScreenRecording = needs }
+    }
+
     @MainActor func applyMacDisplayAsleep(_ asleep: Bool) {
         if macDisplayAsleep != asleep { macDisplayAsleep = asleep }
     }
@@ -6939,6 +6949,8 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func applyPerfUpdate(fps: Int, perf: PerfStats) {
         self.fps = fps
+        if macNeedsScreenRecording,
+           !MacPermissionCoverPolicy.needsScreenRecording(after: fps, was: true) { macNeedsScreenRecording = false }
         self.perf = perf
     }
 
