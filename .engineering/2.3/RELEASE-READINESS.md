@@ -51,7 +51,13 @@ Hosted CI (exact head) still open when this was written:
   (49364617080), #402 c5639104 (49318555090). #402's first attempt had one Duo UI failure
   (AdaptiveLayoutTests, Settings not reachable after rotating upside down); it did not recur in three
   reruns or on the candidate. Treat as a known flake to watch, not a blocker. #414 Tests 49371937922:
-  rerun of a runner-starved job pending.
+  after a runner-starved first attempt, `tailnet-apps` failed once in the carried libtailscale patch
+  tests: `TestSplitRecordIsAcceptedWithItsDescriptor` saw 12 open descriptors, wanted 13. Not #414's
+  change (a one-line Swift edit; the same job passed on the candidate). The test compares the whole
+  process's descriptor count, so a descriptor from the previous test's asynchronous cleanup closing
+  mid-test lowers it; a leak would raise it. Rerun requested. Proposed follow-up (not done during the
+  freeze): compare the set of open descriptors (no new ones but the received connection; ours still
+  open) instead of the total, which keeps leak detection without the cross-test race.
 - #400 screenshots: c11b5e00 inspected (Home and Settings fine; the session glyph defect above). Fix confirmed on
   e4796e70 (run 49368640704): session glyphs read as in Classic on iPhone and iPad (iPhone brightest
   glyph pixels 255 in both appearances, 88 before the fix). Known design debt for the overhaul, not 2.3: Home's per-Mac glass
