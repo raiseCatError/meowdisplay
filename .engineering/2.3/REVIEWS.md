@@ -377,3 +377,20 @@ nor gVisor expose a setting. Base, Codex and #401 behave the same here; the wind
 backlog within 2 s, where without it frame age reaches 2.5 s. Not fixed: a keep-warm on still screens or a
 gVisor patch needs measurements on real remote paths (latency vs. radio/power cost) first. Plain Wi-Fi
 (few-ms RTT) is unaffected in practice.
+
+## R-027 (2026-12-15): Claude, review of Astra's #403–#409 together
+
+Merged in the order #404, #408, #405, #406, #407, #403, #409 onto `codex/23-integration-candidate`
+(branch `integration/2.3-remote-candidate`); no textual conflicts. Local, owner's Mac, Xcode 27.1:
+Mac tests 4797 run, 0 failed, 3 skipped (Accessibility, Screen Recording, opt-in); iOS app builds for the
+generic simulator. No defects found. Checked overlaps:
+- #405/#406 endpoint store: #405's mutation lock calls `TrustStore.cachedPin`, which takes only the
+  snapshot lock and is never held across calls; Forget removes the pin before the endpoint entry, so a
+  late report fails the pin check. No lock-order inversion. #406's snapshot keeps the same pin and age checks.
+- #403/#407 IntegratedTailnet: #407 closes listeners and relays on needs-login/approval; `poll` reopens
+  them when running with no listeners and no bridge, so re-authorization restores inbound without relaunch.
+- #403/#409 settings: consistent; #409's `@AppStorage` default (true) matches `isEnabled`'s default.
+- Verifier: probe keys carry pin and node ID; stale completions are dropped after `invalidate`;
+  "not answering" waits for the peer's last probe.
+Found while reviewing #404: net-lab's run.sh lacked `TailnetEndpointFilter.swift` (needed since #399), so it
+could not build against the candidate or dev after the stack; fixed in #401 3f0899c9.
