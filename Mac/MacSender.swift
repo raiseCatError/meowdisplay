@@ -1067,7 +1067,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Window mode: the last hidden report carried an off-pane position (a plain hidden report
     /// must follow when it no longer applies, so the receiver drops its locator).
     private var offPaneReported = false
-    private var lastCursorPNGHash = 0
+    /// Main-thread sprite polling races sender-queue resets on reconnect and lock transitions.
+    private let cursorSpriteCache = OSAllocatedUnfairLock(initialState: CursorSpriteCache())
     private var cursorSeq: UInt64 = 0
     // Caret-following Zoom While Typing (PROTOCOL.md 6.11): while this
     // receiver has control and reports its keyboard open, the focused text
@@ -1797,7 +1798,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `queue`: send the pointer's position and sprite again on the next poll (a drop while they
     /// weren't allowed must not count as sent).
     private func resetCursorEcho() {
-        lastCursorPNGHash = 0
+        cursorSpriteCache.withLock { $0.reset() }
         lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
     }
@@ -3568,9 +3569,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             releaseCaptureStream()?.stopCapture { _ in }
             invalidateCapturePipeline(discardingLastFrame: true)
             _ = updateCaptureState { $0.captureStarted() }
-            lastCursorPNGHash = 0
-            lastCursorSent = Self.cursorEchoUnsent
-            lastCursorPane = nil
+            resetCursorEcho()
             startCursorEcho()
             sendDisplayState(captureStateSnapshot().receiverDisplayState)
             sendDisplayModeState()
@@ -3678,9 +3677,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // starting only recorded `desiredAudioEnabled`; apply it now.
         audioEnabled = plan.capture.capturesAudio
         liveCapture = LiveCaptureConfiguration(stream: stream, settings: plan.capture)
-        lastCursorPNGHash = 0      // rotation rebuilds: re-send the sprite
-        lastCursorSent = Self.cursorEchoUnsent
-        lastCursorPane = nil
+        resetCursorEcho()
         startCursorEcho()
         // A capture that came back through any path (recovery, rotation,
         // identity fallback) earns the full recovery budget again — without
@@ -5976,7 +5973,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Sprite changes (arrow ↔ I-beam ↔ resize…) must land fast or the wrong
     /// cursor shows over hot areas — poll at 30Hz on the main thread (NSCursor
-    /// is AppKit), hash the raw bitmap, and only PNG-encode + send on change.
+    /// is AppKit), compare the bitmap and geometry, and only PNG-encode + send on change.
     ///
     /// A dedicated timer (cancelled+replaced here, like cursorTimer above) — not
     /// a self-rescheduling asyncAfter chain. Every rebuild re-enters
@@ -5997,7 +5994,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func pollCursorPosition() {
         // Locked and not showing the lock screen here: nothing, and nothing counts as sent.
-        // (The sprite's hash is left alone here: resetting it on every poll would re-encode the
+        // (The sprite's cache is left alone here: resetting it on every poll would re-encode the
         // sprite 30 times a second while locked. Begin, end and unlock reset it.)
         guard cursorEchoAllowed else {
             lastCursorSent = Self.cursorEchoUnsent
@@ -6083,7 +6080,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         #if DEBUG
         logCursorTraceIfDue(reason: "polling: loc=\(loc) bounds=\(bounds) visible=\(lastCursorSent.visible) "
-            + "localCursor=\(localCursor) hasSprite=\(lastCursorPNGHash != 0)")
+            + "localCursor=\(localCursor) hasSprite=\(cursorSpriteCache.withLock { $0.last != nil })")
         #endif
     }
 
@@ -6117,7 +6114,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // Display size read LIVE, not snapshotted at capture start: the
         // HiDPI mode settles (and macOS re-flips it) asynchronously, and a
         // sprite normalized against the 1x size renders at half size on the
-        // device. Mixing the size into the dedup hash re-sends the sprite
+        // device. Including both dimensions in the cache key re-sends the sprite
         // whenever the mode flips, so the proportion always heals.
         // CR2 fix: this timer fires on `.main` (NSCursor is AppKit — see the
         // doc comment above), never on `queue`, so `transportController.
@@ -6130,7 +6127,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // connection isn't ready, exactly as this early gate used to.
         // Skipping this check only means an occasional wasted sprite
         // encode while disconnected — `transportSessionBecameReady` resets
-        // `lastCursorPNGHash` to 0 on every reconnect, so the fresh peer
+        // the sprite cache on every reconnect, so the fresh peer
         // still gets a sprite the moment it's ready. The admission check is
         // lock-guarded and safe here: the sprite is screen content, and a
         // sprite dropped before admission must not count as sent
@@ -6143,6 +6140,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
+        let snapshot = cursorSpriteCache.withLock { $0 }
         let displaySize = CGDisplayBounds(captureDisplayID).size   // points, current mode
         guard displaySize.width > 0, displaySize.height > 0 else { return }
         let image = cursor.image
@@ -6152,8 +6150,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
-        let hash = tiff.hashValue ^ Int(displaySize.width) &* 31
-        guard hash != lastCursorPNGHash else { return }
+        let size = image.size
+        let hot = cursor.hotSpot
+        let key = CursorSpriteCache.Key(tiff: tiff, displaySize: displaySize, imageSize: size, hotSpot: hot)
+        guard key != snapshot.last else { return }
         guard var png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
             #if DEBUG
             Log.info("cursorTrace: cursorImg dropped — could not build a PNG representation")
@@ -6177,9 +6177,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
-        lastCursorPNGHash = hash
-        let size = image.size            // Mac points
-        let hot = cursor.hotSpot
+        let generation = snapshot.generation
+        guard cursorSpriteCache.withLock({ $0.record(key, generation: generation) }) else { return }
         // Normalized against the display so the phone can size/anchor the
         // sprite without knowing capture scale or HiDPI factor.
         let msg = String(format:
@@ -6191,14 +6190,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             size.height > 0 ? hot.y / size.height : 0,
             png.base64EncodedString())
         let selfBox = self.selfBox
-        queue.async { selfBox.currentOnQueue()?.sendCursorSprite(msg) }
+        queue.async {
+            guard let sender = selfBox.currentOnQueue(),
+                  sender.cursorSpriteCache.withLock({ $0.generation == generation }) else { return }
+            sender.sendCursorSprite(msg)
+        }
         #if DEBUG
         logCursorTraceIfDue(reason: "cursorImg sent: \(png.count) bytes size=\(size) hot=\(hot)")
         #endif
     }
 
     /// `queue`: the sprite, under the same rule as the position (`cursorEchoAllowed`). Dropped, it
-    /// is sent again once allowed: the lock screen view and the unlock reset `lastCursorPNGHash`.
+    /// is sent again once allowed: the lock screen view and the unlock reset the sprite cache.
     private func sendCursorSprite(_ msg: String) {
         guard cursorEchoAllowed else { return }
         sendJSONFrame(msg)
@@ -7186,9 +7189,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // input stands (off until it asks again).
             needsKeyframe = true
             if audioEnabled { beginAudioGeneration() }
-            lastCursorPNGHash = 0
-            lastCursorSent = Self.cursorEchoUnsent
-            lastCursorPane = nil
+            resetCursorEcho()
             sendAllowInputState()
             if deferredRotationRebuild, let info = lastHello {
                 deferredRotationRebuild = false
@@ -8778,9 +8779,7 @@ extension MacSender: MacSenderTransportDelegate {
         // cursor would stay invisible until the user hovers something that
         // changes it. Reset the dedup state to re-send sprite + position to
         // the fresh peer — the cursor analogue of forcing a keyframe.
-        lastCursorPNGHash = 0
-        lastCursorSent = Self.cursorEchoUnsent
-        lastCursorPane = nil
+        resetCursorEcho()
         lastReceived = Date()  // fresh grace period for the watchdog
         lastSendCompletionAt = Date()   // fresh grace period for the outbound-stall watchdog
         sendStallReported = false
@@ -9766,13 +9765,14 @@ extension MacSender {
     func markCursorSentForTesting() async throws {
         try await onQueue { sender in
             sender.lastCursorSent = (0.5, 0.5, true)
-            sender.lastCursorPNGHash = 42
+            let key = CursorSpriteCache.Key(tiff: Data([42]), displaySize: .zero, imageSize: .zero, hotSpot: .zero)
+            sender.cursorSpriteCache.withLock { _ = $0.record(key, generation: $0.generation) }
         }
     }
 
     /// Whether the next poll sends the position and sprite again.
     func cursorEchoWillResendForTesting() async throws -> Bool {
-        try await onQueue { sender in sender.lastCursorSent.x < 0 && sender.lastCursorPNGHash == 0 }
+        try await onQueue { sender in sender.lastCursorSent.x < 0 && sender.cursorSpriteCache.withLock { $0.last == nil } }
     }
 }
 #endif
