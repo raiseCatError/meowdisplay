@@ -2978,7 +2978,7 @@ struct IdleView: View {
     /// visible on this network (the Mac is asked, and woken if it can be).
     /// A Mac visible right now without a wake hint keeps the plain Connect
     /// with Mirror/Extend on a long press — it asks the Mac, which is always
-    /// the dialer, to start a session (`requestConnect`).
+    /// the dialer, to start a session with this Mac (`connectPrimary`).
     @ViewBuilder
     private func connectButton(for mac: HomeMac, peerID: String) -> some View {
         let hasWakeHint = WakeMetadataStore.metadata(forPeerID: peerID, role: .receiverRole)?.broadcastAddress != nil
@@ -3012,7 +3012,9 @@ struct IdleView: View {
             } label: {
                 Text("Connect").lineLimit(1).frame(minWidth: 72)
             } primaryAction: {
-                receiver.requestConnect()
+                // The Mac this row names: an untargeted request would accept whichever paired Mac
+                // dials first, so with two nearby the tap could connect the other one.
+                receiver.connectPrimary(peerID: peerID)
             }
             .receiverButtonStyle(prominent: true)
             .fixedSize()
