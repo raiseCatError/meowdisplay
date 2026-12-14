@@ -16,16 +16,28 @@ green). New draft PRs on top of it, each independently reviewable:
 |----|--------|------|------|----|
 | #401 | codex/23-receipt-idle | a05e8df2 | expired receipt minima ignored; the newest sample, not zero, budgets resumed frames; hosted net-lab job (label `net-lab`) | queued |
 | #399 | codex/23-paired-node-routing | 46b27203 | Built-In Tailscale finds a paired Mac with no address and no first session: key-derived node tag, pinned-TLS availability check on 9005, per-Mac readiness | queued |
-| #400 | codex/23-native-appearance | 1af50421 | optional Liquid Glass (Classic default) on Home and all session chrome; screenshot job (label `screenshots`) | queued |
+| #400 | codex/23-native-appearance | c11b5e00 | optional Liquid Glass (Classic default) on Home and all session chrome; screenshot job (label `screenshots`) | queued |
 | #402 | codex/23-release-hook-check | c5639104 | tailnet-apps fails if a Release app carries a QA hook (section 4 becomes a gate) | queued |
 
-Candidate: `codex/23-integration-candidate` cb6aada6 (all four merged; Tests dispatch 49318688677).
+Candidate: `codex/23-integration-candidate` 85626c6e (all four merged).
 Suggested order after the stack: #401, #399, #400, #402.
 
 Section 3 reviews (Claude, independent of the authors; findings in REVIEWS.md R-021–R-025): no defects
 in 1 (window/receipts/hello), 2 (account display), 3 (address list), 4 (verifier), 6 (tooling); 5 is
 automated by #402. The earlier #399 `mac-tests` cancellation was a runner that was never acquired, not a
 hang.
+
+Local verification 2026-12-14 (owner's Mac, T7 scratch, Xcode 27.1, no simulator booted), candidate
+`codex/23-integration-candidate` 85626c6e (#401 a05e8df2, #399 46b27203, #400 c11b5e00, #402 c5639104):
+- Mac tests with CI's flags and `MEOW_REQUIRE_SECURITY_TESTS=1`: 4787 run, 0 failed, 3 skipped
+  (Accessibility, Screen Recording, opt-in live windows).
+- iOS app, generic iOS Simulator destination: builds.
+- net-lab (6000 kbps, 150 ms, 96 KB; steady and a 12 s link pause; one run each): base 841abbf2, Codex
+  49d6f129 and head a05e8df2 match (median age 317–319 ms; latency 12 fps, balanced 24 fps); no
+  regression. The link pause keeps the sender active, so it does not exercise #401's idle-resume path;
+  a case with an idle sender is still needed to measure it.
+- Hosted iPad screenshots (run 49334889598) showed the session identical in both appearances; fixed in
+  c11b5e00 (iPad control discs, Demo capsules) and awaiting a new screenshot run.
 
 Hardware checks still needed (short): with both devices signed in to Built-In Tailscale and no session
 since, the Mac shows Ready and Connect works; the same after renaming the Mac; Liquid Glass legible and
