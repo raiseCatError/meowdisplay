@@ -134,7 +134,7 @@ enum PairedNodeVerifier {
     private static func run(_ status: TailnetStatus, now: Date) {
         guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
               let identity = TrustStore.receiverRole.ownIdentity() else { return }
-        let store = AutomaticRemoteEndpointStore(role: .receiverRole)
+        let store = AutomaticRemoteEndpointStore(role: .receiverRole).snapshot()
         for paired in TrustStore.receiverRole.pinnedPeers() {
             guard let pin = TrustStore.receiverRole.cachedPin(for: paired.peerID) else { continue }
             let entry = store.entry(forPeerID: paired.peerID, currentPin: pin, now: now)
