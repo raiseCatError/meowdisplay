@@ -106,7 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         // Built-In Tailscale (ADR-003): starts only if the person left it on.
-        IntegratedTailnet.launch(services: TailnetService.mac, deviceName: Host.current().localizedName ?? "Mac")
+        // The node's name ends in a tag of this Mac's pinned key, so paired devices find it by key.
+        IntegratedTailnet.launch(services: TailnetService.mac, deviceName: Host.current().localizedName ?? "Mac",
+                                 nodeTag: TrustStore.shared.ownSPKI().map(TrustStore.tailnetNodeTag(spki:)))
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()
@@ -1788,6 +1790,7 @@ final class SenderController: ObservableObject {
         }
         do {
             let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, TailnetAvailability.alpn)
             let params = NWParameters(tls: tls, tcp: tcp)
             params.includePeerToPeer = true
             params.allowLocalEndpointReuse = true
@@ -1906,6 +1909,13 @@ final class SenderController: ObservableObject {
                     let source = connection.currentPath?.remoteEndpoint ?? connection.endpoint
                     let relayedFrom = TailnetRoute.tailnetPeer(behind: source,
                                                                local: connection.currentPath?.localEndpoint)
+                    if TailnetAvailability.negotiated(on: connection) {
+                        guard relayedFrom != nil, AutomaticRemoteAccessPreference.isEnabled(.sender),
+                              Self.resolvePinnedPeerID(from: connection) != nil else { connection.cancel(); return }
+                        connection.send(content: TailnetAvailability.acknowledgement,
+                                        completion: .contentProcessed { _ in connection.cancel() })
+                        return
+                    }
                     let observedHost = TailnetRoute.dialBackHost(observed: source, relayedFrom: relayedFrom)
                     let overTunnel = relayedFrom != nil || Self.arrivedOverTunnel(connection.currentPath)
                     self.readRemoteConnectRequestIntent(from: connection) { [weak self] intent in
