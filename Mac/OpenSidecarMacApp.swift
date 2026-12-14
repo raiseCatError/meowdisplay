@@ -1326,6 +1326,20 @@ final class SenderController: ObservableObject {
     // an unpaired device never gets a `DeviceSession` at all (buildTransport
     // refuses to construct a transport with no pin — see below).
     private var usbPairingAttemptedUDIDs: Set<String> = []
+    @Published private var pairingOverUSB: Set<String> = []
+
+    var setupPairingBusy: Bool {
+        !activePairingPeerIDs.isEmpty || !pairingOverUSB.isEmpty
+            || pairingPrompt.pending != nil || pairingPrompt.confirmedLocally != nil
+    }
+
+    /// An explicit retry may repeat the attachment's one automatic attempt,
+    /// through the very same pin and pairing checks.
+    func retrySetupPairing(udid: String) {
+        guard !setupPairingBusy, let device = usbDevices.first(where: { $0.udid == udid }) else { return }
+        usbPairingAttemptedUDIDs.remove(udid)
+        attemptUSBPairingIfNeeded(devices: [device])
+    }
     private let autoConnectEnabled = UserDefaults.standard.object(forKey: "autostart") == nil
         || UserDefaults.standard.bool(forKey: "autostart")
     /// Auto-Reconnect (Settings toggle, System category): gates only
@@ -1599,7 +1613,14 @@ final class SenderController: ObservableObject {
             let listener = try NWListener(using: parameters)
             listener.service = senderPairingService(localID: localID)
             pairingListener = listener
-            LocalNetworkAccess.onChange = { [weak self] _ in MainActor.assumeIsolated { self?.refreshSenderAdvertisement() } }
+            LocalNetworkAccess.onChange = { [weak self] state in
+                MainActor.assumeIsolated {
+                    self?.refreshSenderAdvertisement()
+                    if state == .denied, DesignExperience.current == .unified {
+                        SetupWindow.show(permission: .localNetwork)
+                    }
+                }
+            }
             #if DEBUG
             Log.info("pairing listener starting: type=_opendisplay-mac-pair._tcp id=\(localID) peerToPeer=true")
             #endif
@@ -2311,8 +2332,10 @@ final class SenderController: ObservableObject {
                 hasPin: hasPin, alreadyAttemptedThisSession: usbPairingAttemptedUDIDs.contains(udid)
             ) else { continue }
             usbPairingAttemptedUDIDs.insert(udid)
+            pairingOverUSB.insert(udid)
             Task { [weak self] in
                 guard let self else { return }
+                defer { self.pairingOverUSB.remove(udid) }
                 do {
                     let connection = try await Usbmux.dial(
                         udid: udid, port: WireCrypto.pairingPort,
@@ -3153,10 +3176,6 @@ final class SenderController: ObservableObject {
         }
         sender.isRemoteSession = remoteRoute
         sender.onWelcomed = { PrivacyShield.shared.connected(id, remote: remoteRoute) }
-        // Someone is trying to connect and macOS blocks capture: in the new experience, explain it now.
-        sender.onAwaitingScreenRecording = {
-            if DesignExperience.current == .unified { SetupWindow.show() }
-        }
         // Explicit actions start a fresh invitation; a pipeline rebuilt by
         // `restartAll()` keeps its session's invitation so the receiver
         // recognizes it.
@@ -3177,6 +3196,12 @@ final class SenderController: ObservableObject {
         session.invitation = invitation
         session.isContinuation = continuation != nil && !userInitiated
         session.awaitingLocalApproval = needsApproval
+        // Startup can notice the missing permission before this invitation is
+        // admitted. Wait for admission in either event order.
+        sender.onAwaitingScreenRecording = { [weak self, weak session] in
+            guard let self, let session, self.owns(session), session.invitationAdmitted else { return }
+            self.showCaptureGuideIfNeeded(session)
+        }
         sender.onInvitationProgress = { [weak self, weak session] progress in
             guard let self, let session, self.owns(session) else { return }
             self.handleInvitationProgress(progress, session: session)
@@ -3234,8 +3259,12 @@ final class SenderController: ObservableObject {
                 sessionID: session.id, peerID: session.deviceID, name: session.name, generation: generation,
                 send: { [weak sender] m in sender?.sendClipboard(m, generation: generation) }), message)
         }
-        sender.onSessionInputGrantChanged = { [weak session] granted in
+        sender.onSessionInputGrantChanged = { [weak self, weak session] granted in
             session?.sessionInputGranted = granted
+            guard granted, DesignExperience.current == .unified, let self, let session,
+                  self.owns(session), session.invitationAdmitted, !PermissionMonitor.shared.accessibility,
+                  MacPrivacyGate.shared.allowsInput else { return }
+            SetupWindow.show(permission: .accessibility, session: session)
         }
         sender.onInputAuthorityReset = { [weak self, weak session] in
             // The connection changed: a request still waiting on the Mac
@@ -4167,6 +4196,12 @@ final class SenderController: ObservableObject {
         }
     }
 
+    private func showCaptureGuideIfNeeded(_ session: DeviceSession) {
+        guard DesignExperience.current == .unified, !session.failed, videoEnabled,
+              !PermissionMonitor.shared.screenRecording else { return }
+        SetupWindow.show(session: session)
+    }
+
     private func handleInvitationProgress(_ progress: SessionInvitationProgress, session: DeviceSession) {
         switch progress {
         case .waitingForReceiver, .waitingForSender:
@@ -4175,6 +4210,7 @@ final class SenderController: ObservableObject {
             session.invitationProgress = nil
             session.awaitingLocalApproval = false
             session.invitationAdmitted = true
+            showCaptureGuideIfNeeded(session)
         case .refused(let result):
             session.invitationProgress = nil
             sessionApprovalPrompt.cancel(id: session.invitation.id)
@@ -4500,9 +4536,18 @@ final class PermissionMonitor: ObservableObject {
 
     func refresh() {
         let screen = CGPreflightScreenCaptureAccess()
+        let lostCapture = screenRecording && !screen
         if screen != screenRecording { screenRecording = screen }
         let trusted = AXIsProcessTrusted()
+        let lostControl = accessibility && !trusted
         if trusted != accessibility { accessibility = trusted }
+        guard lostCapture || lostControl, DesignExperience.current == .unified else { return }
+        let live = SenderController.shared.sessions.filter { $0.invitationAdmitted && !$0.failed }
+        if lostCapture, let session = live.first {
+            SetupWindow.show(permission: .screenRecording, session: session)
+        } else if lostControl, let session = live.first(where: { $0.sessionInputGranted }) {
+            SetupWindow.show(permission: .accessibility, session: session)
+        }
     }
 
     /// Fire the system permission dialog on demand. macOS only shows each

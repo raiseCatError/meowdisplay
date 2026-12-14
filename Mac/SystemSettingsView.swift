@@ -45,25 +45,21 @@ struct SystemSettingsView: View {
                     "Screen Recording",
                     granted: permissions.screenRecording,
                     help: "Required to capture the display.",
-                    anchor: "Privacy_ScreenCapture",
+                    kind: .screenRecording,
                     request: { permissions.requestScreenRecording() }
                 )
                 permissionRow(
                     "Accessibility",
                     granted: permissions.accessibility,
                     help: "Required for touch input from the device.",
-                    anchor: "Privacy_Accessibility",
+                    kind: .accessibility,
                     request: { permissions.requestAccessibility() }
                 )
-                // macOS offers no API to query Local Network access, so
-                // infer from discovery results and let the user check.
-                permissionRow(
-                    "Local Network",
-                    granted: !controller.discovered.isEmpty,
-                    uncertain: controller.discovered.isEmpty,
-                    help: "Required for Wi-Fi mode. If no device appears in the Devices list, allow MeowDisplay under Privacy & Security → Local Network on this Mac AND on the device — and keep the MeowDisplay app open there.",
-                    anchor: "Privacy_LocalNetwork"
-                )
+                if designExperience != DesignExperience.unified.rawValue {
+                    localNetworkRow
+                } else if #available(macOS 15, *) {
+                    localNetworkRow
+                }
                 WakeForNetworkAccessRow()
             }
 
@@ -91,6 +87,9 @@ struct SystemSettingsView: View {
                 Picker("Interface", selection: $designExperience) {
                     Text("Classic").tag(DesignExperience.classic.rawValue)
                     Text("New (Preview)").tag(DesignExperience.unified.rawValue)
+                }
+                .onChange(of: designExperience) { _, design in
+                    if design != DesignExperience.unified.rawValue { SetupWindow.close() }
                 }
                 if designExperience == DesignExperience.unified.rawValue {
                     Button("Show Setup…") { SetupWindow.show() }
@@ -217,12 +216,24 @@ struct SystemSettingsView: View {
         }
     }
 
+    private var localNetworkRow: some View {
+        let preview = designExperience == DesignExperience.unified.rawValue
+        let allowed = preview ? LocalNetworkAccess.state == .allowed : !controller.discovered.isEmpty
+        return permissionRow(
+            "Local Network",
+            granted: allowed,
+            uncertain: preview ? LocalNetworkAccess.state == .unknown : !allowed,
+            help: preview ? "Find nearby devices and connect over Wi-Fi."
+                : "Required for Wi-Fi mode. If no device appears in the Devices list, allow MeowDisplay under Privacy & Security → Local Network on this Mac AND on the device — and keep the MeowDisplay app open there.",
+            kind: .localNetwork)
+    }
+
     @ViewBuilder
     // `LocalizedStringResource`, not `LocalizedStringKey`: the title is also
     // interpolated into the localized help text below, and only a resource
     // interpolates as localized text (a key would appear as its debug form).
     private func permissionRow(_ title: LocalizedStringResource, granted: Bool, uncertain: Bool = false,
-                               help: LocalizedStringKey, anchor: String,
+                               help: LocalizedStringKey, kind: PermissionGuideKind,
                                request: (() -> Void)? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Image(systemName: uncertain ? "questionmark.circle.fill"
@@ -237,14 +248,17 @@ struct SystemSettingsView: View {
                 }
             }
             Spacer()
-            if uncertain || !granted {
+            if designExperience == DesignExperience.unified.rawValue, uncertain || !granted {
+                Button("Show Steps…") { SetupWindow.show(permission: kind) }
+                    .controlSize(.small)
+            } else if uncertain || !granted {
                 if let request {
                     Button("Grant…") { request() }
                         .controlSize(.small)
                         .help("Ask macOS for this permission. If the system dialog was already dismissed once, this registers the app under \(title) in System Settings — flip the toggle there.")
                 }
                 Button("Open Settings") {
-                    PermissionMonitor.openPrivacyPane(anchor)
+                    PermissionMonitor.openPrivacyPane(kind.anchor)
                 }
                 .controlSize(.small)
             }

@@ -6,7 +6,32 @@ import SwiftUI
 struct PairingConfirmationSheet: View {
     @ObservedObject var prompt: PairingPromptModel
 
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
+
     var body: some View {
+        if design == DesignExperience.unified.rawValue {
+            if let pending = prompt.pending {
+                let identity: JourneyPairingState.Identity = switch pending.classification {
+                case .newPeer: .new
+                case .rePairSameKey: .known
+                case .identityChanged: .changed
+                }
+                JourneyPairing(state: .compare(name: pending.peerName, code: pending.sas, identity: identity,
+                                                authenticating: prompt.isAuthenticating),
+                               confirm: { if prompt.pending == pending { prompt.decide(accept: true) } },
+                               cancel: { if prompt.pending == pending { prompt.decide(accept: false) } })
+                    .presentationDetents([.fraction(0.62), .large])
+            } else if let confirmed = prompt.confirmedLocally {
+                JourneyPairing(state: .waiting(name: confirmed.peerName, committing: prompt.isCommitting),
+                               cancel: { prompt.cancelWaiting() })
+                    .presentationDetents([.medium, .large])
+            }
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         // Scrolls so large text or a small screen never cuts off the code or the buttons.
         ScrollView {
             Group {

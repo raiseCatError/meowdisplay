@@ -95,6 +95,23 @@ extension UIWindow {
 // MARK: - Root screen
 
 struct ReceiverScreen: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
+    @AppStorage("journey.controlsIntroduced") private var controlsIntroduced = false
+    @Environment(\.usesReceiverGlass) private var usesGlass
+    @State private var showControlGuide = false
+    @State private var guideViewOnly = false
+    private var unified: Bool { design == DesignExperience.unified.rawValue }
+
+    private var offerControls: Bool {
+        unified && !controlsIntroduced && model.receiver.hasSessionPicture
+            && route == .receiver && model.receiver.videoEnabled && model.receiver.session.allowsLiveInput
+            && model.receiver.macLock == nil && !model.receiver.macDisplayAsleep
+            && !model.receiver.macNeedsScreenRecording && !model.pictureInPicture.isShowingWindow
+            && !sessionActions.isPresented && !showSettings && !keyboardActive && !whatsNewOnScreen
+            && !whatsNewMustYield && !sessionPromptWaiting && !controlStore.rearrangingControls
+            && !model.workspace.overviewOpen && !model.workspace.launchpadOpen
+    }
+
     @StateObject private var model: ReceiverModel
     @StateObject private var versionGate = VersionGate()
     @StateObject private var controlStore: ReceiverControlStore
@@ -415,6 +432,7 @@ struct ReceiverScreen: View {
                                            macLocked: model.receiver.macLock != nil,
                                            userTurnedOff: controlStore.userTurnedOffInput)
             && localInputSurfaceOpen
+            && (!unified || controlsIntroduced || videoOffStatusShown)
     }
 
     /// Video is off on a live, unlocked session (the cover owns a locked Mac).
@@ -470,6 +488,7 @@ struct ReceiverScreen: View {
     /// held, ends delayed actions and lets only releases out while it's false.
     private var localInputSurfaceOpen: Bool {
         scenePhase == .active
+            && !showControlGuide
             && sessionActions.surfaceInteractive(model.presentation)
             && !controlStore.rearrangingControls
             // A session that connected behind What's New takes no input until it has gone.
@@ -1102,7 +1121,7 @@ struct ReceiverScreen: View {
                                 .position(x: choiceArea.midX, y: choiceArea.midY)
                                 .transition(slideTransition(from: .top))
                         }
-                        if inputReachesMac, !videoOffStatusShown, controlStore.preferences.inputMode == .direct,
+                        if !unified, inputReachesMac, !videoOffStatusShown, controlStore.preferences.inputMode == .direct,
                            controlStore.preferences.touchStyle == .natural,
                            !controlStore.preferences.naturalTouchHintShown, !showSettings {
                             // Narrower than a Duo half, so it fits beside the crease.
@@ -1150,7 +1169,17 @@ struct ReceiverScreen: View {
                                                  open: $trackpadPeekOpen, turnVideoOn: turnVideoOnToWindow))
                             .environment(\.controlRequest, InlineControlRequest(state: controlStore.sessionInputState, request: { _ = requestInputFromPrompt() }))
                         }
-                        if workspaceVisible, model.workspace.available, !model.workspace.windowMode, !windowPromptAnswered,
+                        if offerControls, !workspaceOverlayOpen, !workspaceEditing, !controlStore.workspaceMenuOpen,
+                           let centre = JourneyControlTip.placement(in: safeCanvas, avoiding: occupiedControlFrames
+                                + workspaceControls + divisions + occlusions) {
+                            JourneyControlTip(glass: usesGlass, show: {
+                                guideViewOnly = !inputReachesMac
+                                controlsIntroduced = true
+                                showControlGuide = true
+                            }, dismiss: { controlsIntroduced = true })
+                            .frame(maxWidth: min(340, max(0, safeCanvas.width - 24)))
+                            .position(centre)
+                        } else if !unified, workspaceVisible, model.workspace.available, !model.workspace.windowMode, !windowPromptAnswered,
                            !showSettings, !model.workspace.overviewOpen, !videoOffStatusShown, !model.workspace.launchpadOpen {
                             // Full-desktop view: offer Window mode once per launch, never forced.
                             WindowModePrompt(
@@ -1206,6 +1235,15 @@ struct ReceiverScreen: View {
             #endif
             .onChange(of: horizontalSizeClass) { _ in updateControlLayoutClass() }
             .onChange(of: verticalSizeClass) { _ in updateControlLayoutClass() }
+            .sheet(isPresented: $showControlGuide) {
+                JourneyControlGuide(lesson: controlStore.preferences.inputMode == .trackpad ? .trackpad : .touch,
+                                    viewOnly: guideViewOnly, natural: controlStore.preferences.touchStyle == .natural,
+                                    done: { showControlGuide = false })
+            }
+            .onChange(of: whatsNewMustYield) { needed in
+                if unified && needed { showControlGuide = false }
+            }
+            .onChange(of: model.receiver.session.allowsLiveInput) { if !$0 { showControlGuide = false } }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView { onboardingDismissed = true }
             }
@@ -1316,9 +1354,13 @@ struct ReceiverScreen: View {
                onDismiss: { model.receiver.pairingPrompt.notePresentationDismissed() }) {
             PairingConfirmationSheet(prompt: model.receiver.pairingPrompt)
         }
-        .sessionInvitationPrompt(receiver: model.receiver, waits: whatsNewSheetVisible)
+        .sessionInvitationPrompt(receiver: model.receiver, waits: whatsNewSheetVisible, unified: unified)
         .onChange(of: model.receiver.pairingSuccessCount) { count in
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if unified {
+                UIAccessibility.post(notification: .announcement, argument: String(localized: "Paired."))
+                return
+            }
             UIAccessibility.post(notification: .announcement,
                                  argument: String(localized: "Paired successfully. You can now connect to this Mac."))
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showPairedToast = true }
@@ -1411,7 +1453,7 @@ struct ReceiverScreen: View {
         // The Mac is connected but can't share its screen yet: say why, instead of a silent black screen.
         .modifier(MacPermissionCoverOverlay(
             receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,
-            onBackToHome: coverHomeAvailable ? { leaveCoverForHome() } : nil))
+            unified: unified, onBackToHome: coverHomeAvailable ? { leaveCoverForHome() } : nil))
         // The Mac's displays are asleep: no stale picture, and one explicit way to wake it (#255).
         .modifier(MacAsleepCoverOverlay(
             receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,
@@ -1712,7 +1754,7 @@ struct ReceiverScreen: View {
             model.start()
             // Show the first-run hint unless the device has connected before
             // or the user already dismissed it.
-            if !hasConnectedBefore && !onboardingDismissed {
+            if !unified && !hasConnectedBefore && !onboardingDismissed {
                 showOnboarding = true
             }
             // Decided at launch, before anything marked this device as used (`WhatsNewLaunch`).
@@ -2267,12 +2309,18 @@ private struct KeptSessionClipboardNoteView: View {
     }
 }
 
-/// The home screen. Three things, top to bottom: who this is and one short
-/// status line; one card listing Macs (paired, then nearby ones to pair);
-/// and a quiet row of links with Settings & Help beneath it. Everything else
-/// (how to connect, this device's name, Remote Access, Forget) sits one tap
-/// away in a sheet or a menu, so nothing is lost and nothing shouts.
+/// Home adapts the same discovery, pairing, wake and kept-session state for
+/// both interfaces. Sheets and destructive confirmations have a single owner.
 struct IdleView: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
+    @State private var previewMode = DisplayPreviewMode.mirror
+    @State private var pairingStarted = false
+    @State private var pairingInterrupted = false
+    @State private var pairingRowID: String?
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var unified: Bool { design == DesignExperience.unified.rawValue }
+
     @Environment(\.usesReceiverGlass) private var usesGlass
     @ObservedObject var receiver: StreamReceiver
     @ObservedObject var wakeConnect: WakeConnectCoordinator
@@ -2302,7 +2350,7 @@ struct IdleView: View {
 
     /// The two sheets the footer links open.
     private enum HomeSheet: String, Identifiable {
-        case howToConnect, thisDevice
+        case howToConnect, thisDevice, findMac
         var id: String { rawValue }
     }
 
@@ -2323,7 +2371,9 @@ struct IdleView: View {
             Group {
                 // Horizontal class alone on purpose (standard split-view
                 // behaviour); `ReceiverLayoutClass.isRoomy` is for the controls.
-                if horizontalSizeClass == .regular {
+                if unified {
+                    journeyHome
+                } else if horizontalSizeClass == .regular {
                     regularLayout(size: proxy.size)
                 } else if proxy.size.width > proxy.size.height {
                     landscapeLayout
@@ -2372,6 +2422,15 @@ struct IdleView: View {
         }
         .sheet(item: $homeSheet) { sheet in
             switch sheet {
+            case .findMac:
+                NavigationStack {
+                    JourneyConnectionHelp {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { homeSheet = nil } }
+                    }
+                }
             case .howToConnect: HowToConnectSheet()
             case .thisDevice: ThisDeviceSheet(receiver: receiver)
             }
@@ -2393,13 +2452,129 @@ struct IdleView: View {
         // Pairing can change through a pairing ceremony, Forget (here, in
         // Settings or Remote Access) or a reset in Settings; re-read after each.
         .onAppear(perform: refreshPairedMacCount)
-        .onChange(of: receiver.pairingSuccessCount) { _ in refreshPairedMacCount() }
+        .onChange(of: receiver.pairingSuccessCount) { _ in
+            refreshPairedMacCount()
+            pairingStarted = false
+            pairingInterrupted = false
+            pairingRowID = nil
+        }
+        .onChange(of: receiver.pairingPrompt.pending) { pending in
+            guard unified, pending != nil else { return }
+            pairingStarted = true
+            pairingInterrupted = false
+            closeJourneySheets()
+        }
+        .onReceive(receiver.pairingPrompt.$status.dropFirst()) { status in
+            // A success also publishes a status, followed by pairingSuccessCount.
+            // Never classify an outcome by matching a localized error string.
+            guard unified, status != nil, pairingStarted else { return }
+            pairingStarted = false
+            pairingRowID = nil
+            pairingInterrupted = true
+        }
+        .onChange(of: receiver.pendingSessionApproval) { if unified, $0 != nil { closeJourneySheets() } }
+        .onChange(of: receiver.connected) { if unified, $0 { closeJourneySheets() } }
         .onChange(of: receiver.lastForgottenPeerID) { _ in refreshPairedMacCount() }
         .onChange(of: remoteRefresh) { _ in refreshPairedMacCount() }
         .onReceive(NotificationCenter.default.publisher(for: PairedNodeVerifier.didVerify).receive(on: RunLoop.main)) { _ in
             remoteRefresh += 1
         }
         .onChange(of: showSettings) { shown in if !shown { refreshPairedMacCount() } }
+    }
+
+    private func closeJourneySheets() {
+        homeSheet = nil
+        showRemoteAccessSetup = false
+    }
+
+    private var journeyHome: some View {
+        let macs = homeMacs()
+        let state = JourneyHomeState(
+            deviceName: receiver.serviceName, macs: macs.map(journeyRow),
+            pairingInterrupted: pairingInterrupted, demoAvailable: keptSession == nil,
+            remoteAvailable: TailnetRoute.current != nil, sessionKept: keptSession != nil,
+            glass: usesGlass && !solid && contrast != .increased)
+        let actions = JourneyHomeActions(
+            select: performJourneyAction,
+            forget: { id in
+                guard let mac = homeMacs().first(where: { $0.id == id }), let peer = mac.peerID else { return }
+                forgetConfirmation.request(peerID: peer, name: mac.name)
+            },
+            settings: { showSettings = true }, device: { homeSheet = .thisDevice },
+            demo: onExploreDemo, remote: { presentRemoteSettings(peerID: nil) },
+            help: { homeSheet = .findMac }, dismissIssue: { pairingInterrupted = false })
+        return JourneyHome(state: state, actions: actions, mode: $previewMode)
+    }
+
+    private func journeyRow(_ mac: HomeMac) -> JourneyHomeState.Mac {
+        let role = sessionRole(mac)
+        var detail = macSubtitle(mac) ?? String(localized: "Nearby")
+        var action = JourneyHomeState.Mac.Action.none
+        var issue: String?
+        if role == .current, keptSession != nil {
+            action = .resume
+        } else if mac.switchedOut {
+            detail = String(localized: "Switch to your account on this Mac.")
+        } else if let peer = mac.peerID {
+            if role == .available {
+                if wakeConnect.isRunning(forPeerID: peer) {
+                    action = .cancel
+                } else if !wakeConnect.isActive && !pairingStarted {
+                    let wake = WakeMetadataStore.metadata(forPeerID: peer, role: .receiverRole)?.broadcastAddress != nil
+                    action = wakeConnect.failed(forPeerID: peer) ? .retry : (wake ? .wake : .connect)
+                    if mac.localNetworkBlocked {
+                        detail = String(localized: "Check Local Network on the Mac")
+                        issue = String(localized: "In System Settings, open Privacy & Security, then Local Network. Turn on MeowDisplay.")
+                    } else if action == .retry, let problem = remoteProblem(mac, peerID: peer) {
+                        switch problem {
+                        case .differentMac:
+                            detail = String(localized: "A different Mac answered")
+                            issue = String(localized: "Nothing connected. Check the Mac nearby before trying again.")
+                            action = .none
+                        case .notAccepted:
+                            detail = String(localized: "This Mac didn’t recognize this device")
+                            issue = String(localized: "Check the pairing on your Mac. If it was removed, pair again nearby.")
+                            action = .none
+                        default:
+                            detail = String(localized: "Couldn’t reach your Mac")
+                            issue = String(localized: "Keep your Mac awake and check that Tailscale is on for both devices.")
+                        }
+                    } else if action == .retry && wakeConnect.failureReason(forPeerID: peer) != "cancelled" {
+                        issue = String(localized: "Wake your Mac and open MeowDisplay. Check Wi-Fi or try a USB cable.")
+                    } else if mac.nearby == nil && !mac.hasRemote {
+                        detail = String(localized: "Not nearby")
+                    }
+                }
+            }
+            if let short = TrustStore.shared.shortID(peerID: peer) {
+                detail = String(localized: "\(detail) · ID \(short)")
+            }
+        } else if pairingRowID == mac.id {
+            detail = String(localized: "Starting pairing…")
+        } else if role == .available && !wakeConnect.isActive && !pairingStarted {
+            action = .pair
+        }
+        return .init(id: mac.id, name: mac.name, paired: mac.isPaired, detail: detail, action: action, issue: issue)
+    }
+
+    private func performJourneyAction(_ row: JourneyHomeState.Mac, mode: DisplayPreviewMode) {
+        guard let mac = homeMacs().first(where: { $0.id == row.id }),
+              journeyRow(mac).action == row.action else { return }
+        switch row.action {
+        case .pair:
+            guard let result = mac.nearby else { return }
+            pairingInterrupted = false
+            pairingStarted = true
+            pairingRowID = row.id
+            receiver.pairWithMac(result)
+        case .connect, .retry, .wake:
+            guard let peer = mac.peerID else { return }
+            knockOutcomes.reset(peerID: peer)
+            wakeConnect.begin(peerID: peer, mode: mode == .mirror ? .mirror : .extend)
+        case .cancel: wakeConnect.cancel()
+        case .resume: keptSession?.onResume()
+        case .none: break
+        }
     }
 
     // MARK: Layouts

@@ -73,16 +73,106 @@ final class DesignSnapshotTests: XCTestCase {
         for (name, progress, device) in steps {
             var content = SetupWindowContent(progress: progress, deviceName: device, appIcon: appIcon)
             content.frozenPhase = 0.8
+            if progress.facts.connected {
+                content.liveMode = .extend
+                content.canStop = true
+            }
             try render(SetupWindowView(content: content), "setup-\(name)-light", dark: false)
             try render(SetupWindowView(content: content), "setup-\(name)-dark", dark: true)
         }
         let screen = steps[2].1
         var requested = SetupWindowContent(progress: screen, deviceName: "Travel iPad", appIcon: appIcon)
-        requested.screenRecordingRequested = true
+        requested.requested = true
         requested.frozenPhase = 0.8
         try render(SetupWindowView(content: requested), "setup-3b-screen-requested-light", dark: false)
-        requested.screenRecording = .needsRelaunch
+        requested.guideState = .needsRelaunch
         try render(SetupWindowView(content: requested), "setup-3c-screen-relaunch-light", dark: false)
+    }
+
+    func testJourneyHome() throws {
+        let nearby = JourneyHomeState.Mac(id: "near", name: "Studio Mac", paired: false, detail: "Not paired", action: .pair)
+        let paired = JourneyHomeState.Mac(id: "known", name: "Studio Mac", paired: true,
+                                          detail: "Nearby · ID 403B", action: .connect)
+        let offline = JourneyHomeState.Mac(id: "away", name: "Max’s MacBook Pro", paired: true,
+                                           detail: "Not nearby", action: .wake)
+        let retry = JourneyHomeState.Mac(id: "away", name: "Max’s MacBook Pro", paired: true,
+                                         detail: "Couldn’t reach your Mac", action: .retry,
+                                         issue: "Keep your Mac awake and check that Tailscale is on for both devices.")
+        for (label, size) in [("phone", Self.iPhone), ("pad", Self.iPad)] {
+            let name = label == "phone" ? "Arun’s iPhone" : "Travel iPad"
+            for dark in [false, true] {
+                let suffix = "\(label)-\(dark ? "dark" : "light")"
+                let screens: [(String, JourneyHomeState, DisplayPreviewMode)] = [
+                    ("welcome", .init(deviceName: name), .mirror),
+                    ("found", .init(deviceName: name, macs: [nearby]), .extend),
+                    ("paired", .init(deviceName: name, macs: [paired, offline], remoteAvailable: true), .mirror),
+                    ("stopped", .init(deviceName: name, macs: [nearby], pairingInterrupted: true), .mirror),
+                    ("retry", .init(deviceName: name, macs: [retry, nearby], remoteAvailable: true), .extend)
+                ]
+                for (title, state, mode) in screens {
+                    try renderDevice(JourneyHome(state: state, mode: .constant(mode)),
+                                     "home-\(title)-\(suffix)", size: size, dark: dark)
+                }
+                try renderDevice(JourneyConnectionHelp(), "help-\(suffix)", size: size, dark: dark)
+            }
+        }
+    }
+
+    func testJourneyPairingAndSession() throws {
+        let name = "Studio Mac"
+        let pairing: [(String, JourneyPairingState)] = [
+            ("compare", .compare(name: name, code: "038 641", identity: .new, authenticating: false)),
+            ("known", .compare(name: name, code: "038 641", identity: .known, authenticating: false)),
+            ("changed", .compare(name: name, code: "038 641", identity: .changed, authenticating: false)),
+            ("waiting", .waiting(name: name, committing: false)),
+            ("finishing", .waiting(name: name, committing: true))
+        ]
+        for dark in [false, true] {
+            let suffix = dark ? "dark" : "light"
+            for (title, state) in pairing {
+                try renderDevice(JourneyPairing(state: state), "code-\(title)-\(suffix)",
+                                 size: CGSize(width: 393, height: 528), dark: dark)
+            }
+            for lesson in JourneyControlGuide.Lesson.allCases {
+                try renderDevice(JourneyControlGuide(lesson: lesson, viewOnly: lesson == .touch),
+                                 "controls-\(lesson)-\(suffix)", size: Self.iPhone, dark: dark)
+            }
+            try render(JourneyControlTip().padding(30), "tip-\(suffix)", dark: dark)
+            for phase in [JourneyRemote.Phase.off, .starting, .signIn, .approval, .running, .retrying, .unavailable] {
+                try render(JourneyRemote(phase: phase, enabled: .constant(phase != .off && phase != .unavailable))
+                    .padding(20).frame(width: 393), "remote-\(phase)-\(suffix)", dark: dark)
+            }
+        }
+        for reason in [JourneyWaiting.Reason.permission, .picture, .delayed] {
+            for (label, size) in [("phone", Self.iPhone), ("pad", Self.iPad)] {
+                try renderDevice(JourneyWaiting(reason: reason, mac: name, home: {}),
+                                 "waiting-\(reason)-\(label)", size: size, dark: true)
+            }
+        }
+    }
+
+    func testAdditionalMacSteps() throws {
+        var facts = SetupFacts(role: .mac)
+        facts.pairedDevices = 1
+        facts.screenRecording = .granted
+        var content = SetupWindowContent(progress: SetupProgress(facts), deviceName: "Travel iPad", devices: [
+            .init(id: "one", name: "Travel iPad", transport: "USB", paired: true),
+            .init(id: "two", name: "Arun’s iPhone", transport: "Wi-Fi", paired: false)
+        ], appIcon: appIcon)
+        for dark in [false, true] {
+            let suffix = dark ? "dark" : "light"
+            for pause in [SetupWindowContent.Pause.choose, .unavailable, .requesting, .pairing,
+                          .interrupted, .checkDevice, .checkMac, .paused, .videoOff] {
+                content.pause = pause
+                content.canStop = [.checkDevice, .checkMac, .paused, .videoOff].contains(pause)
+                try render(SetupWindowView(content: content), "setup-\(pause)-\(suffix)", dark: dark)
+            }
+            content.pause = nil
+            content.canStop = false
+            try render(SetupWindowView(content: content, mode: .extend), "setup-extend-\(suffix)", dark: dark)
+            try render(PermissionGuideView(kind: .localNetwork, state: .waiting, appIcon: appIcon,
+                                           requested: true, frozenPhase: 1), "local-network-\(suffix)", dark: dark)
+        }
     }
 
     /// iPhone 17 Pro and iPad Pro 13-inch, in points, for pure SwiftUI views shared with iOS.

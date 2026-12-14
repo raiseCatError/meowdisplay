@@ -350,25 +350,31 @@ private struct PairingPanelView: View {
         Group {
             if let pending = prompt.pending {
                 VStack(spacing: 16) {
-                    switch pending.classification {
-                    case .newPeer:
-                        Text("Pair with \(pending.peerName)?").font(.headline)
-                    case .rePairSameKey:
-                        Text("\(pending.peerName) is already paired with this Mac.")
-                            .font(.headline)
-                        Text("The device is requesting to pair again.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    case .identityChanged:
-                        Text("This device's cryptographic identity has changed.")
-                            .font(.headline)
-                        Text("Re-pair only if you trust \(pending.peerName) — its saved key no longer matches.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Text(pending.sas).font(.system(.title, design: .monospaced)).bold()
-                    VStack(spacing: 2) {
-                        Text(PairingCopy.sasTitle).font(.subheadline.weight(.semibold))
-                        Text(PairingCopy.sasHelper).font(.caption).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                    if DesignExperience.current == .unified {
+                        PairingComparison(name: pending.peerName, code: pending.sas,
+                                          repeatPairing: pending.classification != .newPeer,
+                                          identityChanged: pending.classification == .identityChanged)
+                    } else {
+                        switch pending.classification {
+                        case .newPeer:
+                            Text("Pair with \(pending.peerName)?").font(.headline)
+                        case .rePairSameKey:
+                            Text("\(pending.peerName) is already paired with this Mac.")
+                                .font(.headline)
+                            Text("The device is requesting to pair again.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        case .identityChanged:
+                            Text("This device's cryptographic identity has changed.")
+                                .font(.headline)
+                            Text("Re-pair only if you trust \(pending.peerName) — its saved key no longer matches.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text(pending.sas).font(.system(.title, design: .monospaced)).bold()
+                        VStack(spacing: 2) {
+                            Text(PairingCopy.sasTitle).font(.subheadline.weight(.semibold))
+                            Text(PairingCopy.sasHelper).font(.caption).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
                     }
                     if prompt.grantRefused {
                         Text(Self.refusedGrantMessage)
@@ -417,12 +423,20 @@ private struct PairingPanelView: View {
                 .padding(24)
             } else if let confirmed = prompt.confirmedLocally {
                 VStack(spacing: 12) {
-                    ProgressView()
-                    Text(PairingCopy.waitingTitle).font(.headline)
-                    Text(PairingCopy.waitingHelper(
-                        otherDevice: PairingCopy.otherDevice(localIsMac: true, peerName: confirmed.peerName)))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    if DesignExperience.current == .unified {
+                        Text(prompt.isCommitting ? "Finishing pairing" : "Check \(confirmed.peerName)")
+                            .font(.headline)
+                        Text(prompt.isCommitting ? "Keep both apps open." : "Confirm the matching code on the other device.")
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        ProgressView()
+                        Text(PairingCopy.waitingTitle).font(.headline)
+                        Text(PairingCopy.waitingHelper(
+                            otherDevice: PairingCopy.otherDevice(localIsMac: true, peerName: confirmed.peerName)))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                     if !prompt.isCommitting {
                         Button("Cancel", role: .cancel) { prompt.cancelWaiting() }
                     }
@@ -551,13 +565,14 @@ private struct SessionApprovalPanelView: View {
     var body: some View {
         Group {
             if let pending = prompt.current {
+                let unified = DesignExperience.current == .unified
                 VStack(spacing: 20) {
                     VStack(spacing: 6) {
-                        Text("\(pending.peerName) wants to use this Mac as a display source")
+                        Text(unified ? "Share this Mac’s screen with \(pending.peerName)?" : "\(pending.peerName) wants to use this Mac as a display source")
                             .font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.center)
-                        Text("Remote input stays off until you allow it.")
+                        Text(unified ? "Choose how to share this time. Control requires separate permission." : "Remote input stays off until you allow it.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -570,7 +585,9 @@ private struct SessionApprovalPanelView: View {
                             Button("Allow & Extend") { if ConsentGrant.allowed() { prompt.decide(.allowExtend, for: pending.id) } }
                                 .disabled(!armed)
                         }
-                        Button("Allow Permanently") { if ConsentGrant.allowed() { prompt.decide(.allowPermanently, for: pending.id) } }
+                        Button(unified ? "Always Accept from This Device" : "Allow Permanently") {
+                            if ConsentGrant.allowed() { prompt.decide(.allowPermanently, for: pending.id) }
+                        }
                             .disabled(!armed)
                         Text("Future requests from this device connect automatically. Change anytime in Settings.")
                             .font(.caption)
@@ -580,9 +597,9 @@ private struct SessionApprovalPanelView: View {
                     }
                     Divider()
                     HStack(spacing: 8) {
-                        Button("Reject for This Session") { prompt.decide(.rejectForSession, for: pending.id) }
+                        Button(unified ? "Decline" : "Reject for This Session") { prompt.decide(.rejectForSession, for: pending.id) }
                             .keyboardShortcut(.cancelAction)
-                        Button("Reject Permanently") { prompt.decide(.rejectPermanently, for: pending.id) }
+                        Button(unified ? "Block This Device" : "Reject Permanently") { prompt.decide(.rejectPermanently, for: pending.id) }
                             .foregroundStyle(.red)
                     }
                 }

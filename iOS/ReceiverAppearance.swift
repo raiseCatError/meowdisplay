@@ -14,10 +14,12 @@ enum ReceiverAppearance: String {
 }
 
 struct ReceiverAppearanceModifier: ViewModifier {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
     @AppStorage(ReceiverAppearance.key) private var preference = ReceiverAppearance.classic
 
     func body(content: Content) -> some View {
         content.environment(\.usesReceiverGlass, preference.usesGlass)
+            .environment(\.clearControlGlass, design == DesignExperience.unified.rawValue)
     }
 }
 

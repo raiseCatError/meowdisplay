@@ -238,6 +238,10 @@ targets:
       - Mac/PermissionGuideView.swift
       - Mac/SetupWindowView.swift
       - Shared/DeviceLinkView.swift
+      - Shared/DisplayPreview.swift
+      - Shared/JourneyRemote.swift
+      - iOS/JourneyHome.swift
+      - iOS/JourneySession.swift
       - Mac/DisplayArrangement.swift
       - Mac/ExtendPhysicalSize.swift
       - Mac/CoalescingFetch.swift

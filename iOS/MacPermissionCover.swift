@@ -7,6 +7,8 @@ struct MacPermissionCoverOverlay: ViewModifier {
     @ObservedObject var receiver: StreamReceiver
     let macName: String
     let sessionOnScreen: Bool
+    var unified = false
+    @State private var delayed = false
     var onBackToHome: (() -> Void)?
 
     private var showing: Bool {
@@ -67,11 +69,35 @@ struct MacPermissionCoverOverlay: ViewModifier {
         .accessibilityIdentifier("macPermissionCover")
     }
 
+    private var waiting: JourneyWaiting.Reason? {
+        guard unified, sessionOnScreen, receiver.connected, receiver.session.allowsLiveInput,
+              receiver.macLock == nil, !receiver.macDisplayAsleep, receiver.videoEnabled,
+              !receiver.awaitingMirrorDisplay, !receiver.mirrorUnavailable else { return nil }
+        if showing { return .permission }
+        guard !receiver.hasSessionPicture, receiver.videoSize == .zero,
+              SetupProgress(ReceiverSetupFacts.facts(receiver: receiver)).current == .firstPicture else { return nil }
+        return delayed ? .delayed : .picture
+    }
+
     func body(content: Content) -> some View {
+        let reason = waiting
         content
+            .accessibilityHidden(reason != nil)
+            .allowsHitTesting(reason == nil)
             .overlay {
-                if showing { cover.transition(.opacity) }
+                if let reason {
+                    JourneyWaiting(reason: reason, mac: name, home: onBackToHome, disconnect: { receiver.disconnect() })
+                        .accessibilityIdentifier(reason == .permission ? "macPermissionCover" : "waitingForPicture")
+                } else if !unified && showing {
+                    cover.transition(.opacity)
+                }
             }
-            .animation(.easeOut(duration: 0.15), value: showing)
+            .task(id: reason == .picture || reason == .delayed) {
+                delayed = false
+                guard reason == .picture else { return }
+                do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                delayed = true
+            }
+            .animation(unified ? nil : .easeOut(duration: 0.15), value: showing)
     }
 }

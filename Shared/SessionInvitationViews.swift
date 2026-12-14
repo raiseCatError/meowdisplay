@@ -98,14 +98,15 @@ extension View {
     /// Receiver approval actions for a Mac's invitation: the Sender already
     /// chose Mirror/Extend, so there is no mode choice here. `waits`: another presentation is
     /// still going away (What's New stepping aside); the prompt shows once it has gone.
-    func sessionInvitationPrompt(receiver: StreamReceiver, waits: Bool = false) -> some View {
-        modifier(SessionInvitationPromptModifier(receiver: receiver, waits: waits))
+    func sessionInvitationPrompt(receiver: StreamReceiver, waits: Bool = false, unified: Bool = false) -> some View {
+        modifier(SessionInvitationPromptModifier(receiver: receiver, waits: waits, unified: unified))
     }
 }
 
 private struct SessionInvitationPromptModifier: ViewModifier {
     @ObservedObject var receiver: StreamReceiver
     let waits: Bool
+    let unified: Bool
 
     func body(content: Content) -> some View {
         content
@@ -117,18 +118,23 @@ private struct SessionInvitationPromptModifier: ViewModifier {
                 titleVisibility: .visible,
                 presenting: receiver.pendingSessionApproval
             ) { pending in
-                Button("Allow") { receiver.respondToSessionInvitation(id: pending.id, decision: .allow) }
-                Button("Allow Permanently") {
+                Button(unified ? "Accept Once" : "Allow") { receiver.respondToSessionInvitation(id: pending.id, decision: .allow) }
+                Button(unified ? "Always Accept from This Mac" : "Allow Permanently") {
                     receiver.respondToSessionInvitation(id: pending.id, decision: .allowPermanently)
                 }
-                Button("Reject Permanently", role: .destructive) {
+                Button(unified ? "Block This Mac" : "Reject Permanently", role: .destructive) {
                     receiver.respondToSessionInvitation(id: pending.id, decision: .rejectPermanently)
                 }
-                Button("Reject for This Session", role: .cancel) {
+                Button(unified ? "Decline" : "Reject for This Session", role: .cancel) {
                     receiver.respondToSessionInvitation(id: pending.id, decision: .rejectForSession)
                 }
             } message: { pending in
-                Text(pending.receiverPromptMessage)
+                if unified {
+                    Text(pending.mode == .mirror ? "Mirror shows the same picture on both screens."
+                                                : "Extend adds this screen to your Mac’s desktop.")
+                } else {
+                    Text(pending.receiverPromptMessage)
+                }
             }
             .overlay(alignment: .bottom) {
                 if let name = receiver.awaitingSenderApprovalName {

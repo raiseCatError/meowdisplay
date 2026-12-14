@@ -15,6 +15,7 @@ import SwiftUI
 /// saved. Nothing on this page checks a network: it reads only what this
 /// device already stores.
 struct RemoteAccessSettingsView: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
     @ObservedObject var receiver: StreamReceiver
     /// Preselects a paired Mac in the editor (e.g. from a Home remote row's menu).
     var initialPeerID: String?
@@ -39,6 +40,30 @@ struct RemoteAccessSettingsView: View {
     }
 
     var body: some View {
+        if design == DesignExperience.unified.rawValue {
+            SettingsForm {
+                if let tailnet = TailnetRoute.current {
+                    Section { JourneyRemoteSection(tailnet: tailnet) }
+                    if TrustStore.receiverRole.pinnedPeers().isEmpty {
+                        Text("Pair with your Mac nearby first. Use the same Wi-Fi or a USB cable.")
+                    } else {
+                        PairedMacReadinessSection(tailnet: tailnet, concise: true)
+                    }
+                } else {
+                    Section { JourneyRemote(phase: .unavailable, enabled: .constant(false)) }
+                }
+                Section {
+                    AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs, concise: true)
+                        .settingsAnchor("shareTailscaleAddresses")
+                }
+            }
+            .navigationTitle("Remote Access")
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         SettingsForm {
             if let tailnet = TailnetRoute.current {
                 Section("Built-In Tailscale") {
@@ -366,6 +391,7 @@ struct RemoteAccessHelpView: View {
 /// Whether each paired Mac is reachable over Built-In Tailscale now, and if not, what was found.
 private struct PairedMacReadinessSection: View {
     @ObservedObject var tailnet: IntegratedTailnet
+    var concise = false
     @AppStorage(AutomaticRemoteAccessPreference.key(.receiverRole)) private var sharingEnabled = true
     @State private var refresh = 0
 
@@ -394,6 +420,7 @@ private struct PairedMacReadinessSection: View {
             switch PairedNodeVerifier.finding(forPeerID: peerID) {
             case .checking?, nil: return ("ellipsis.circle", "Looking for this Mac…", .secondary)
             case .notAnswering?: return ("exclamationmark.circle", "Found, but MeowDisplay isn't answering. Open it on the Mac and turn on Remote Access.", .orange)
+            case .notFound? where concise: return ("questionmark.circle", "Sign in to Built-In Tailscale on your Mac with the same account.", .secondary)
             case .notFound?: return ("questionmark.circle", "Not on your tailnet. Turn on Built-In Tailscale on the Mac and sign in to the same tailnet.", .secondary)
             }
         }()

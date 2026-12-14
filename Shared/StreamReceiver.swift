@@ -858,6 +858,9 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor @Published var status = "Starting…"
     @MainActor @Published var fps = 0
+    /// A positive frame sample from this session. The existing session and perf
+    /// publications drive the view. A still desktop can later report zero fps.
+    @MainActor private(set) var hasSessionPicture = false
     @MainActor @Published private(set) var streamingProfile: StreamingProfile = .performance
     @Published private(set) var customFrameRate: CustomFrameRateSelection = .auto
     /// The Mac's Streaming Mode, as it last reported it; nil when the Mac
@@ -6636,6 +6639,7 @@ final class StreamReceiver: ObservableObject {
     /// reachable from `ReceiverUISink`.
     @MainActor func applyUISessionSnapshot(_ snapshot: ReceiverSessionState) {
         let endsLiveInput = session.allowsLiveInput && !snapshot.allowsLiveInput
+        if session.generation != snapshot.generation { hasSessionPicture = false }
         session = snapshot
         // A pause, recovery or end: nothing started before it carries on afterwards.
         if endsLiveInput { controlResetGeneration &+= 1 }
@@ -6701,6 +6705,7 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyConnectedUIMirrorFields(_ value: Bool) {
         connected = value
         if !value {
+            hasSessionPicture = false
             connectionPath = nil
             applyTrackpadLayoutSupport(false)
             self.authenticatedPeerID = nil
@@ -6948,6 +6953,7 @@ final class StreamReceiver: ObservableObject {
     }
 
     @MainActor func applyPerfUpdate(fps: Int, perf: PerfStats) {
+        if connected && fps > 0 { hasSessionPicture = true }
         self.fps = fps
         if macNeedsScreenRecording,
            !MacPermissionCoverPolicy.needsScreenRecording(after: fps, was: true) { macNeedsScreenRecording = false }

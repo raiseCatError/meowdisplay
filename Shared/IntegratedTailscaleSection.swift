@@ -144,3 +144,32 @@ struct IntegratedTailscaleSection: View {
         }
     }
 }
+
+/// Simplified settings share the same node, activation, sign-in and sign-out.
+struct JourneyRemoteSection: View {
+    @ObservedObject var tailnet: IntegratedTailnet
+    var onMac = false
+    @Environment(\.openURL) private var openURL
+    @AppStorage(IntegratedTailnet.enabledKey) private var enabled = false
+
+    private var phase: JourneyRemote.Phase {
+        switch tailnet.phase {
+        case .off: .off
+        case .starting: .starting
+        case .needsLogin: .signIn
+        case .needsApproval: .approval
+        case .running: .running
+        case .failed: .retrying
+        case .unavailable: .unavailable
+        }
+    }
+
+    var body: some View {
+        JourneyRemote(phase: phase, onMac: onMac, signOutFailed: tailnet.signOutProblem != nil,
+                      enabled: Binding(get: { enabled }, set: { value in
+                          Task { await tailnet.setEnabled(value) }
+                      }), signIn: {
+                          if case .needsLogin(let url) = tailnet.phase { openURL(url) }
+                      }, signOut: { Task { await tailnet.signOut() } })
+    }
+}

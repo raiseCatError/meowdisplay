@@ -89,3 +89,35 @@ final class SetupProgressTests: XCTestCase {
         XCTAssertTrue(progress(.receiver) { $0.remote = .ready }.isDone(.remote))
     }
 }
+
+@MainActor
+final class JourneyPresentationTests: XCTestCase {
+    func testADeviceChoiceOrInvitationComesBeforeTheCaptureGuide() {
+        var facts = SetupFacts(role: .mac)
+        facts.pairedDevices = 1
+        facts.screenRecording = .missing
+        var content = SetupWindowContent(progress: SetupProgress(facts))
+        for pause in [SetupWindowContent.Pause.choose, .unavailable, .checkDevice, .checkMac, .pairing] {
+            content.pause = pause
+            XCTAssertNil(content.guide)
+        }
+        content.pause = nil
+        XCTAssertEqual(content.guide, .screenRecording)
+    }
+
+    func testControlsTipKeepsClearOfToolbarAndHidesIfThereIsNoRoom() throws {
+        let safe = CGRect(x: 0, y: 44, width: 393, height: 720)
+        let toolbar = CGRect(x: 0, y: 44, width: 393, height: 72)
+        let centre = try XCTUnwrap(JourneyControlTip.placement(in: safe, avoiding: [toolbar]))
+        XCTAssertGreaterThan(centre.y - 36, toolbar.maxY)
+        XCTAssertNil(JourneyControlTip.placement(in: safe, avoiding: [safe]))
+        XCTAssertNil(JourneyControlTip.placement(in: .null, avoiding: []))
+    }
+
+    func testControlsTipCanUseOneSideOfADivision() throws {
+        let safe = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let division = CGRect(x: 440, y: 0, width: 20, height: 700)
+        let centre = try XCTUnwrap(JourneyControlTip.placement(in: safe, avoiding: [division]))
+        XCTAssertGreaterThan(abs(centre.x - division.midX), 180)
+    }
+}

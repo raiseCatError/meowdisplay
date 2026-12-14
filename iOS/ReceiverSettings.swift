@@ -286,6 +286,9 @@ struct SettingNote: View {
 // MARK: - General
 
 private struct GeneralSettingsPage: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
+    @AppStorage("journey.controlsIntroduced") private var controlsIntroduced = false
+    @State private var showGuide = false
     @AppStorage(ReceiverAppearance.key) private var appearance = ReceiverAppearance.classic
     let receiver: StreamReceiver
     @ObservedObject var controlStore: ReceiverControlStore
@@ -303,6 +306,22 @@ private struct GeneralSettingsPage: View {
                 Text("Name")
             } footer: {
                 Text("Shown in the Mac app's Wi-Fi connection menu. iOS hides this \(deviceKind)'s real name from apps, so set it here once.")
+            }
+            Section {
+                Picker("Interface", selection: $design) {
+                    Text("Classic").tag(DesignExperience.classic.rawValue)
+                    Text("New (Preview)").tag(DesignExperience.unified.rawValue)
+                }
+                if design == DesignExperience.unified.rawValue {
+                    Button("Essential Controls") {
+                        controlsIntroduced = true
+                        showGuide = true
+                    }
+                    .sheet(isPresented: $showGuide) {
+                        JourneyControlGuide(natural: controlStore.preferences.touchStyle == .natural,
+                                            done: { showGuide = false })
+                    }
+                }
             }
             if #available(iOS 26, *) {
                 Section {

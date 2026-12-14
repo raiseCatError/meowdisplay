@@ -10,6 +10,7 @@ import SwiftUI
 /// that. Remote QR pairing, relay productization, and QUIC are explicitly
 /// out of scope for this milestone.
 struct RemoteAccessSettingsView: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
     @ObservedObject var controller: SenderController
 
     private var remoteEntries: [SenderController.ActiveDisplayEntry] {
@@ -17,6 +18,22 @@ struct RemoteAccessSettingsView: View {
     }
 
     var body: some View {
+        if design == DesignExperience.unified.rawValue, let tailnet = TailnetRoute.current {
+            Form {
+                Section { JourneyRemoteSection(tailnet: tailnet, onMac: true) }
+                Section { AutomaticRemoteAccessToggle(role: .sender, peers: .devices, concise: true) }
+                Section("Connected remotely") {
+                    if remoteEntries.isEmpty { Text("No remote sessions") }
+                    ForEach(remoteEntries) { entry in Text(verbatim: entry.name) }
+                }
+            }
+            .formStyle(.grouped)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         Form {
             Section("Status") {
                 if remoteEntries.isEmpty {

@@ -4,6 +4,7 @@ import SwiftUI
 /// entirely from `SenderController.activeDisplayEntries`, the same canonical
 /// projection Devices → Active Display and the menu bar use.
 struct OverviewSettingsView: View {
+    @AppStorage(DesignExperience.defaultsKey) private var design = DesignExperience.classic.rawValue
     @ObservedObject var controller: SenderController
     @ObservedObject var permissions: PermissionMonitor
     let onOpenDisplays: () -> Void
@@ -13,7 +14,13 @@ struct OverviewSettingsView: View {
 
     var body: some View {
         Form {
-            if !permissions.screenRecording || !permissions.accessibility {
+            if design == DesignExperience.unified.rawValue {
+                if controller.activeDisplayEntries.isEmpty || !permissions.screenRecording {
+                    Section {
+                        Button("Set Up a Display…") { SetupWindow.show() }
+                    }
+                }
+            } else if !permissions.screenRecording || !permissions.accessibility {
                 Section {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -42,7 +49,7 @@ struct OverviewSettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("No active display")
                                 .font(.headline)
-                            Text("Ready to connect")
+                            Text(design == DesignExperience.unified.rawValue ? "Open MeowDisplay on your other device." : "Ready to connect")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

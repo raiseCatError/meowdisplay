@@ -12,9 +12,9 @@ struct MenuBarQuickView: View {
             Text(verbatim: "MeowDisplay")
                 .font(.headline)
 
-            if designExperience == DesignExperience.unified.rawValue,
-               !SetupWindowModel.progress(controller: controller, permissions: .shared).isComplete {
-                Button("Finish Setup…") { SetupWindow.show() }
+            if designExperience == DesignExperience.unified.rawValue {
+                let ready = SetupWindowModel.progress(controller: controller, permissions: .shared).isComplete
+                Button(ready ? "Set Up a Display…" : "Finish Setup…") { SetupWindow.show() }
             }
 
             if controller.activeDisplayEntries.isEmpty {
@@ -44,6 +44,14 @@ struct MenuBarQuickView: View {
                         }
                         .font(.caption)
                         if let session = controller.session(for: entry.id) {
+                            if designExperience == DesignExperience.unified.rawValue, session.invitationAdmitted,
+                               !session.failed, controller.videoEnabled {
+                                Menu("Display Mode") {
+                                    Button("Mirror") { controller.requestMode(.mirror, for: session) }
+                                    Button("Extend") { controller.requestMode(.extend, for: session) }
+                                    Button("Use Mac Default") { controller.followDefaultMode(for: session) }
+                                }
+                            }
                             HStack(spacing: 8) {
                                 if session.canPauseOrResume {
                                     Button(session.isPaused ? "Resume" : "Pause") {

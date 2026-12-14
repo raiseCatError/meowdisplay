@@ -7,12 +7,14 @@ struct AutomaticRemoteAccessToggle: View {
     let role: RolePreferences
     /// "devices" on the Mac, "Macs" on a receiver.
     let peers: Peers
+    var concise = false
 
     enum Peers { case devices, macs }
 
     @State private var enabled: Bool
 
-    init(role: RolePreferences, peers: Peers) {
+    init(role: RolePreferences, peers: Peers, concise: Bool = false) {
+        self.concise = concise
         self.role = role
         self.peers = peers
         _enabled = State(initialValue: AutomaticRemoteAccessPreference.isEnabled(role))
@@ -31,8 +33,14 @@ struct AutomaticRemoteAccessToggle: View {
             case .macs: Text("Share Tailscale Addresses with Paired Macs")
             }
         }
-        Text("After a connection, this device and the other one tell each other their Tailscale addresses, so Remote Access can reach it later without typing one. Only addresses are shared. They never grant trust: every connection still needs the existing secure pairing. Turning this off forgets the addresses others shared.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        if concise {
+            Text("Paired devices exchange connection details so they can find each other later. Turning this off forgets the details they shared.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Text("After a connection, this device and the other one tell each other their Tailscale addresses, so Remote Access can reach it later without typing one. Only addresses are shared. They never grant trust: every connection still needs the existing secure pairing. Turning this off forgets the addresses others shared.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }

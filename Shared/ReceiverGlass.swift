@@ -8,7 +8,16 @@ private struct ReceiverGlassKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct ClearControlGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var clearControlGlass: Bool {
+        get { self[ClearControlGlassKey.self] }
+        set { self[ClearControlGlassKey.self] = newValue }
+    }
+
     /// The person chose Liquid Glass (and the system has it). Set at the app's root.
     var usesReceiverGlass: Bool {
         get { self[ReceiverGlassKey.self] }
@@ -21,6 +30,7 @@ extension EnvironmentValues {
 /// touch response.
 struct GlassBackground<S: Shape, Classic: View>: View {
     @Environment(\.usesReceiverGlass) private var usesGlass
+    @Environment(\.clearControlGlass) private var clearGlass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
@@ -38,7 +48,11 @@ struct GlassBackground<S: Shape, Classic: View>: View {
     var body: some View {
         #if os(iOS)
         if #available(iOS 26, *), usesGlass, !reduceTransparency, contrast != .increased {
-            Color.clear.glassEffect(glass, in: shape)
+            if clearGlass {
+                shape.fill(.black.opacity(0.35)).glassEffect(glass, in: shape)
+            } else {
+                Color.clear.glassEffect(glass, in: shape)
+            }
         } else {
             classic()
         }
@@ -50,7 +64,7 @@ struct GlassBackground<S: Shape, Classic: View>: View {
     #if os(iOS)
     @available(iOS 26, *)
     private var glass: Glass {
-        var glass = Glass.regular
+        var glass = clearGlass ? Glass.clear : Glass.regular
         if let tint { glass = glass.tint(tint) }
         if interactive { glass = glass.interactive() }
         return glass
