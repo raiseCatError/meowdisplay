@@ -19,6 +19,13 @@ from the 2.3 release candidate; nothing here merges into it until reviewed.
 - iOS baseline tour: `iOSUITests/ProductTourScreenshotTests.swift`, run by the `Appearance screenshots`
   workflow on #413 (label `screenshots`).
 
+- Permissions incomplete, seen from the device: the Mac's welcome carries `captureBlocked:
+  screenRecording` while it lacks Screen Recording (`Shared/CaptureBlockedWire.swift`); the
+  device shows `iOS/MacPermissionCover.swift` until the first picture. In the new experience the
+  Mac opens setup at that moment. The Android 2.0 fixture records the key (stand-in), so CI runs
+  the released Android parser over it. Appearance-independent (fixes a silent black screen).
+  Full Mac suite: 4821 run, the fixture test regenerated and passing.
+
 ## Decisions so far
 1. Setup state is derived (`SetupProgress`); only teaching receipts are remembered.
 2. The receiver never claims a Mac permission is missing without a report from an admitted session.

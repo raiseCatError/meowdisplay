@@ -1408,6 +1408,10 @@ struct ReceiverScreen: View {
                     .transition(slideTransition(from: .top))
             }
         }
+        // The Mac is connected but can't share its screen yet: say why, instead of a silent black screen.
+        .modifier(MacPermissionCoverOverlay(
+            receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,
+            onBackToHome: coverHomeAvailable ? { leaveCoverForHome() } : nil))
         // The Mac's displays are asleep: no stale picture, and one explicit way to wake it (#255).
         .modifier(MacAsleepCoverOverlay(
             receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,

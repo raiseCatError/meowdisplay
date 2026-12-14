@@ -3153,6 +3153,10 @@ final class SenderController: ObservableObject {
         }
         sender.isRemoteSession = remoteRoute
         sender.onWelcomed = { PrivacyShield.shared.connected(id, remote: remoteRoute) }
+        // Someone is trying to connect and macOS blocks capture: in the new experience, explain it now.
+        sender.onAwaitingScreenRecording = {
+            if DesignExperience.current == .unified { SetupWindow.show() }
+        }
         // Explicit actions start a fresh invitation; a pipeline rebuilt by
         // `restartAll()` keeps its session's invitation so the receiver
         // recognizes it.

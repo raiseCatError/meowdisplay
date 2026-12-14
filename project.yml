@@ -234,6 +234,7 @@ targets:
     sources:
       - MacTests
       - Shared/SetupProgress.swift
+      - Shared/CaptureBlockedWire.swift
       - Mac/PermissionGuideView.swift
       - Mac/SetupWindowView.swift
       - Shared/DeviceLinkView.swift

@@ -292,6 +292,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     var isRemoteSession = false
     /// The welcome went out (the device is connected). Runs on the main actor.
     var onWelcomed: (@MainActor @Sendable () -> Void)?
+    /// A session is waiting for Screen Recording: the moment to explain it. Runs on the main actor.
+    var onAwaitingScreenRecording: (@MainActor @Sendable () -> Void)?
 
     @MainActor var onStatus: ((String) -> Void)? {
         get { statusSink.onStatus }
@@ -2369,6 +2371,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if !CGPreflightScreenCaptureAccess() {
             await status("Screen Recording permission needed — see Permissions below")
             Log.info("Screen Recording permission missing — waiting for grant via the permission panel")
+            if let awaiting = onAwaitingScreenRecording { Task { @MainActor in awaiting() } }
             while !CGPreflightScreenCaptureAccess() {
                 try await Task.sleep(for: .seconds(2))
                 if stopped { return }
@@ -8335,6 +8338,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                                       "min": WireProtocol.minSupportedPeer]
         // The device shows whether this Mac's screens are covered while it's connected.
         welcome["privacyShield"] = PrivacyShieldPolicy.isOn(remote: isRemoteSession)
+        // Why no picture is coming yet, so the device can say so instead of waiting silently.
+        welcome.merge(CaptureBlockedWire.welcomeFields(screenRecordingAllowed: CGPreflightScreenCaptureAccess())) { $1 }
         // Paired devices show who uses this Mac (welcome only goes over the authenticated session).
         if let user = PairedMacUserName.outgoing() { welcome["user"] = user }
         if let welcomed = onWelcomed { Task { @MainActor in welcomed() } }

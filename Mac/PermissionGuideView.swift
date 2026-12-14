@@ -22,10 +22,12 @@ enum PermissionGuideKind: Equatable, Sendable {
         }
     }
 
-    /// The name of the System Settings list, as macOS shows it.
+    /// The name of the System Settings list, as this Mac's macOS shows it (renamed in macOS 15).
     var paneName: LocalizedStringKey {
         switch self {
-        case .screenRecording: "Screen & System Audio Recording"
+        case .screenRecording:
+            ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0))
+                ? "Screen & System Audio Recording" : "Screen Recording"
         case .accessibility: "Accessibility"
         }
     }

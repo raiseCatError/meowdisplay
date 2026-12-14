@@ -460,7 +460,8 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
     /// always replaced (set even where this Mac left them out) by fixed values that Android 2.0
     /// parses the same way. Never this Mac's addresses, names or user in the fixture.
     private static var standInValues: [String: [String: Any]] {
-        ["welcome": ["user": "Test User"],
+        // Present only while this Mac lacks Screen Recording: always set, so Android 2.0 parses it.
+        ["welcome": ["user": "Test User", "captureBlocked": "screenRecording"],
          "pong": ["mt": 2_000.5],
          "sessionInvite": ["id": "00000000-0000-0000-0000-000000000001"],
          "remoteEndpoints": ["ips": ["100.64.0.1", "fd7a:115c:a1e0::1"], "names": ["test-mac.example.ts.net"]],
