@@ -154,7 +154,7 @@ final class IntegratedTailnet: ObservableObject {
         if let installed = TailnetRoute.current { return installed }
         let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag(), services: services)
         // A receiver looks for its paired Macs' nodes as soon as it can see them.
-        if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
+        if services == TailnetService.receiver { tailnet.onRunningPeers = { _ in PairedNodeVerifier.check() } }
         TailnetRoute.install(tailnet)
         tailnet.resumeIfEnabled()
         return tailnet
@@ -335,6 +335,7 @@ final class IntegratedTailnet: ObservableObject {
         supervisor?.cancel()
         supervisor = nil
         routing.update(node: nil, status: TailnetStatus(state: .stopped))
+        if onRunningPeers != nil { PairedNodeVerifier.invalidate() }
         closeListeners()
         peers = []
         account = nil

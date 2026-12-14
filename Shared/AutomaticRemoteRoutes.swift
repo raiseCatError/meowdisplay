@@ -97,8 +97,15 @@ enum PairedNodeVerifier {
     static let minimumInterval: TimeInterval = 30
 
     private static let queue = DispatchQueue(label: "com.opendisplay.paired-node-verifier")
-    /// Queue-confined.
-    nonisolated(unsafe) private static var lastCheck: [String: Date] = [:]
+    private struct ProbeKey: Hashable {
+        let peerID: String
+        let pin: Data
+        let nodeID: String?
+        let host: String
+    }
+    /// Queue-confined. A replacement node or new pairing gets its own attempt.
+    nonisolated(unsafe) private static var lastCheck: [ProbeKey: Date] = [:]
+    nonisolated(unsafe) private static var pending: [ProbeKey: RemoteKnock] = [:]
 
     /// What the last look found for a paired Mac without a working built-in route.
     enum Finding: Equatable, Sendable {
@@ -126,14 +133,36 @@ enum PairedNodeVerifier {
         if changed { NotificationCenter.default.post(name: didVerify, object: nil) }
     }
 
-    /// The receiver's node is running and its peers changed (or a while passed).
-    static func check(_ status: TailnetStatus) {
-        queue.async { run(status, now: Date()) }
+    /// Pairing and preference changes can happen without a network map change.
+    static func check() {
+        queue.async {
+            guard let status = TailnetRoute.current?.runningStatus else { return }
+            run(status, now: Date())
+        }
+    }
+
+    /// Invalidate queued completions as well as live probes. Re-enabling or re-pairing
+    /// should not inherit the old attempt's cooldown or readiness message.
+    static func invalidate(peerID: String? = nil) {
+        queue.async {
+            let matches: (ProbeKey) -> Bool = { peerID == nil || $0.peerID == peerID }
+            for key in pending.keys.filter(matches) {
+                pending.removeValue(forKey: key)?.cancel()
+            }
+            lastCheck = lastCheck.filter { !matches($0.key) }
+            findingsLock.withLock {
+                if let peerID { findings[peerID] = nil } else { findings.removeAll() }
+            }
+            NotificationCenter.default.post(name: didVerify, object: nil)
+        }
     }
 
     private static func run(_ status: TailnetStatus, now: Date) {
-        guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
-              let identity = TrustStore.receiverRole.ownIdentity() else { return }
+        guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole) else { return }
+        lastCheck = lastCheck.filter { key, date in
+            pending[key] != nil || (0..<minimumInterval).contains(now.timeIntervalSince(date))
+        }
+        var identity: SecIdentity?
         let store = AutomaticRemoteEndpointStore(role: .receiverRole)
         let snapshot = store.snapshot()
         for paired in TrustStore.receiverRole.pinnedPeers() {
@@ -149,29 +178,36 @@ enum PairedNodeVerifier {
             if candidates.isEmpty { note(.notFound, peerID: paired.peerID); continue }
             for peer in candidates {
                 guard let host = status.reportedNodeHost(id: peer.nodeID, addresses: peer.addresses) else { continue }
-                let key = paired.peerID + "|" + host
-                if let last = lastCheck[key], now.timeIntervalSince(last) < minimumInterval { continue }
+                let key = ProbeKey(peerID: paired.peerID, pin: pin, nodeID: peer.nodeID, host: host)
+                guard lastCheck[key] == nil, pending[key] == nil else { continue }
+                if identity == nil { identity = TrustStore.receiverRole.ownIdentity() }
+                guard let identity else { return }
                 lastCheck[key] = now
                 if finding(forPeerID: paired.peerID) != .notAnswering { note(.checking, peerID: paired.peerID) }
-                probe(host: host, peer: peer, peerID: paired.peerID, pin: pin, identity: identity)
+                probe(key, peer: peer, identity: identity, started: now)
             }
         }
     }
 
-    private static func probe(host: String, peer: TailnetPeer, peerID: String, pin: Data, identity: SecIdentity) {
-        RemoteKnock.start(
-            host: host, port: WireCrypto.availabilityPort, frame: Data(), expected: pin,
+    private static func probe(_ key: ProbeKey, peer: TailnetPeer, identity: SecIdentity, started: Date) {
+        let peerID = key.peerID, pin = key.pin
+        pending[key] = RemoteKnock.start(
+            host: key.host, port: WireCrypto.availabilityPort, frame: Data(), expected: pin,
             requiresBuiltIn: true, availabilityOnly: true,
             makeTLS: { onPeerKey in
                 TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: {
-                    TrustStore.receiverRole.cachedPin(for: peerID) == pin ? [pin] : []
+                    AutomaticRemoteAccessPreference.isEnabled(.receiverRole)
+                        && TrustStore.receiverRole.cachedPin(for: peerID) == pin ? [pin] : []
                 }, isListener: false, queue: queue, onPeerKey: onPeerKey)
             },
             queue: queue,
             completion: { result in
                 queue.async {
+                    guard lastCheck[key] == started else { return }
+                    pending[key] = nil
                     if result == .delivered { record(peer: peer, peerID: peerID, pin: pin) }
-                    else if finding(forPeerID: peerID) == .checking { note(.notAnswering, peerID: peerID) }
+                    else if !pending.keys.contains(where: { $0.peerID == peerID }),
+                            finding(forPeerID: peerID) == .checking { note(.notAnswering, peerID: peerID) }
                 }
             })
     }
@@ -182,13 +218,12 @@ enum PairedNodeVerifier {
         guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
               TrustStore.receiverRole.cachedPin(for: peerID) == pin,
               let current = TailnetRoute.current?.runningStatus?.peers.first(where: {
-                  $0.nodeID == peer.nodeID && $0.addresses == peer.addresses
+                  $0.online && $0.nodeID == peer.nodeID && $0.addresses == peer.addresses
               }) else { return }
         let addresses = TailnetEndpointFilter.filter(names: [], addresses: current.addresses).addresses
         guard !addresses.isEmpty else { return }
         let report = RemoteEndpointsWire.Report(names: [], ips: addresses, node: addresses, nodeID: current.nodeID)
         AutomaticRemoteEndpointStore(role: .receiverRole).record(report, forPeerID: peerID, pin: pin)
-        Log.info("routeDebug: verified a paired Mac's built-in node peer=\(peerID)")
         findingsLock.withLock { findings[peerID] = nil }
         NotificationCenter.default.post(name: didVerify, object: nil)
     }
