@@ -21,19 +21,6 @@ struct ReceiverAppearanceModifier: ViewModifier {
     }
 }
 
-struct ReceiverGlassGroup: ViewModifier {
-    @Environment(\.usesReceiverGlass) private var enabled
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *), enabled, !reduceTransparency {
-            GlassEffectContainer(spacing: 0) { content }
-        } else {
-            content
-        }
-    }
-}
-
 /// Home's buttons: the system glass styles in Liquid Glass, the bordered ones in Classic.
 /// Prominent is the one action a row offers (Connect, Pair, Resume).
 struct ReceiverButtonStyle: ViewModifier {
