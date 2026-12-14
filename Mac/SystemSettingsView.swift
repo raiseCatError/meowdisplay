@@ -4,6 +4,7 @@ import Sparkle
 /// The macOS application itself — permissions, app behavior, updates.
 struct SystemSettingsView: View {
     @ObservedObject var controller: SenderController
+    @AppStorage(DesignExperience.defaultsKey) private var designExperience = DesignExperience.classic.rawValue
     @ObservedObject var permissions: PermissionMonitor
     let updater: SPUStandardUpdaterController?
 
@@ -85,6 +86,14 @@ struct SystemSettingsView: View {
                     ForEach(AppPresentation.allCases, id: \.self) { p in
                         Text(p.label).tag(p)
                     }
+                }
+
+                Picker("Interface", selection: $designExperience) {
+                    Text("Classic").tag(DesignExperience.classic.rawValue)
+                    Text("New (Preview)").tag(DesignExperience.unified.rawValue)
+                }
+                if designExperience == DesignExperience.unified.rawValue {
+                    Button("Show Setup…") { SetupWindow.show() }
                 }
 
                 Toggle("Start at Login", isOn: $controller.startAtLoginEnabled)

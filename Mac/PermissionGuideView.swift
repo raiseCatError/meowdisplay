@@ -110,7 +110,9 @@ struct PermissionGuideStatus: View {
             if requested {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Turn on MeowDisplay in System Settings. This updates by itself.")
+                    Text(kind == .screenRecording
+                         ? "Turn on MeowDisplay there. If macOS asks, choose Quit & Reopen."
+                         : "Turn on MeowDisplay there. This updates by itself.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

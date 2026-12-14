@@ -111,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  nodeTag: TrustStore.shared.ownSPKI().map(TrustStore.tailnetNodeTag(spki:)))
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
+        SetupWindow.showAtLaunchIfNeeded()
         EncoderWarmUp.start()
         // Performance Lab (#123): listens for tools/perf-lab `start`; inert unless diagnostics are on.
         PerformanceLabRemoteStart.install()
@@ -4472,20 +4473,32 @@ final class SenderController: ObservableObject {
 /// exactly what's missing instead of failing silently.
 @MainActor
 final class PermissionMonitor: ObservableObject {
-    @Published var screenRecording = false
-    @Published var accessibility = false
-    private var timer: Timer?
+    /// One owner for the whole app (Settings, setup, menu bar), so every view agrees.
+    static let shared = PermissionMonitor()
 
-    init() {
+    @Published private(set) var screenRecording = false
+    @Published private(set) var accessibility = false
+    private var timer: Timer?
+    private var activationObserver: NSObjectProtocol?
+
+    private init() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            Task { @MainActor in self.refresh() }
+        // Cheap reads; published only on change, so idle views don't redraw.
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            Task { @MainActor in PermissionMonitor.shared.refresh() }
+        }
+        // Back from System Settings: show the new state at once.
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in PermissionMonitor.shared.refresh() }
         }
     }
 
     func refresh() {
-        screenRecording = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+        let screen = CGPreflightScreenCaptureAccess()
+        if screen != screenRecording { screenRecording = screen }
+        let trusted = AXIsProcessTrusted()
+        if trusted != accessibility { accessibility = trusted }
     }
 
     /// Fire the system permission dialog on demand. macOS only shows each

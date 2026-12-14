@@ -10,7 +10,12 @@ from the 2.3 release candidate; nothing here merges into it until reviewed.
   no stored "done" flag; 12 unit tests in `MacTests/SetupProgressTests.swift`).
 - Rendered offscreen (Mac): `Mac/PermissionGuideView.swift` (Screen Recording / Accessibility guide),
   `Shared/DeviceLinkView.swift` (the link motif), `Mac/SetupWindowView.swift` (Mac first-run window).
-  None is wired into the app yet.
+  Wired (opt-in): Settings > System > Interface: New (Preview) (`Shared/DesignExperience.swift`,
+  Classic default). `Mac/SetupWindowController.swift` feeds the window from SenderController,
+  TrustStore pins and the now-shared `PermissionMonitor` (1 s, publishes on change, refreshes on
+  activation). Opens on a deliberate first launch of a never-set-up Mac, never at login; returns
+  after macOS's Quit & Reopen (`setup.windowOpen`); menu bar "Finish Setup…" while incomplete.
+  Not yet exercised in the running app (needs an owner-driven run).
 - iOS baseline tour: `iOSUITests/ProductTourScreenshotTests.swift`, run by the `Appearance screenshots`
   workflow on #413 (label `screenshots`).
 

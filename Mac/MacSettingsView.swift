@@ -12,7 +12,7 @@ final class MacSettingsSplitViewController: NSSplitViewController, NSToolbarDele
     let controller: SenderController
     let updater: SPUStandardUpdaterController?
     let navigationModel: SettingsNavigationModel
-    let permissions = PermissionMonitor()
+    let permissions = PermissionMonitor.shared
 
     private var didConfigureToolbar = false
     private weak var detailTitleField: NSTextField?
