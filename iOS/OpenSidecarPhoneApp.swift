@@ -2696,15 +2696,13 @@ struct IdleView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 0) {
-                if demoLivesInCard, keptSession == nil {
-                    demoButton
-                    Divider()
-                }
-                remoteMenu(hasRemoteMacs: macs.contains { $0.hasRemote })
+            remoteMenu(hasRemoteMacs: macs.contains { $0.hasRemote })
+                .padding(.horizontal, 16)
+                .background(homeCardBackground)
+            // Glass reads over the background, not on an opaque card.
+            if demoLivesInCard, keptSession == nil {
+                demoButton
             }
-            .padding(.horizontal, 16)
-            .background(homeCardBackground)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

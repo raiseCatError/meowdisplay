@@ -3106,6 +3106,16 @@ struct PadChip: View {
     let onRail: Bool
 
     var body: some View {
+        // Liquid Glass: a floating disc is glass. A key on a rail stays quiet (the rail is the
+        // surface) and a selected one stays solid white.
+        if onRail || selected {
+            classicFace
+        } else {
+            GlassBackground(shape: Circle(), tint: .black.opacity(0.35), interactive: true) { classicFace }
+        }
+    }
+
+    private var classicFace: some View {
         Circle()
             .fill(selected ? Color.white.opacity(0.92)
                            : (onRail ? Color.white.opacity(0.12) : Color(white: 0.2).opacity(0.88)))
