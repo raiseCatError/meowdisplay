@@ -147,10 +147,12 @@ final class IntegratedTailnet: ObservableObject {
     /// At launch: the app's integrated node, installed for its connections (`TailnetRoute`). It
     /// starts only if the person left the option on; otherwise nothing of Tailscale loads.
     @discardableResult
-    static func launch(services: [TailnetService], deviceName: String, nodeTag: String? = nil) -> IntegratedTailnet? {
+    /// `nodeTag` is read only when the node is offered (it may touch the Keychain).
+    static func launch(services: [TailnetService], deviceName: String,
+                       nodeTag: @autoclosure () -> String? = nil) -> IntegratedTailnet? {
         guard isOffered else { return nil }
         if let installed = TailnetRoute.current { return installed }
-        let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag, services: services)
+        let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag(), services: services)
         // A receiver looks for its paired Macs' nodes as soon as it can see them.
         if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
         TailnetRoute.install(tailnet)
