@@ -134,10 +134,11 @@ enum PairedNodeVerifier {
     private static func run(_ status: TailnetStatus, now: Date) {
         guard AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
               let identity = TrustStore.receiverRole.ownIdentity() else { return }
-        let store = AutomaticRemoteEndpointStore(role: .receiverRole).snapshot()
+        let store = AutomaticRemoteEndpointStore(role: .receiverRole)
+        let snapshot = store.snapshot()
         for paired in TrustStore.receiverRole.pinnedPeers() {
             guard let pin = TrustStore.receiverRole.cachedPin(for: paired.peerID) else { continue }
-            let entry = store.entry(forPeerID: paired.peerID, currentPin: pin, now: now)
+            let entry = snapshot.entry(forPeerID: paired.peerID, currentPin: pin, now: now)
             // A route the Mac reported (or one proved earlier) that still resolves needs nothing.
             if let entry, status.reportedNodeHost(id: entry.nodeID, addresses: entry.node ?? []) != nil {
                 note(nil, peerID: paired.peerID)
