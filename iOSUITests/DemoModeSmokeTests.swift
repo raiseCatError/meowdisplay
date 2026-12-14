@@ -12,6 +12,30 @@ final class DemoModeSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testHomeAndDemoInBothAppearances() throws {
+        let app = XCUIApplication()
+        for style in ["classic", "liquidGlass"] {
+            app.launchArguments = ["-receiverAppearance", style, "-onboardingDismissed", "YES"]
+            app.launch()
+            let close = app.buttons["Close"]
+            if close.waitForExistence(timeout: 2) { close.tap() }
+            let explore = app.buttons["exploreDemo"]
+            XCTAssertTrue(explore.waitForExistence(timeout: 8))
+            let title = app.staticTexts["MeowDisplay"].firstMatch
+            XCTAssertTrue(title.exists)
+            if #available(iOS 26, *) {
+                let header = app.descendants(matching: .any)["glassHomeHeader"].firstMatch
+                XCTAssertEqual(header.exists, style == "liquidGlass")
+            }
+            snapshot(app, "appearance-\(style)-home")
+            tapWhenSettled(explore, in: app)
+            XCTAssertTrue(app.buttons["Exit Demo"].waitForExistence(timeout: 6))
+            snapshot(app, "appearance-\(style)-demo")
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testExploreDemoSettingsAndExitLandscape() {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }

@@ -286,6 +286,7 @@ struct SettingNote: View {
 // MARK: - General
 
 private struct GeneralSettingsPage: View {
+    @AppStorage(ReceiverAppearance.key) private var appearance = ReceiverAppearance.automatic
     let receiver: StreamReceiver
     @ObservedObject var controlStore: ReceiverControlStore
     @AppStorage(ScreenAwakePolicy.preferenceKey) private var keepScreenAwake = ScreenAwakePolicy.defaultEnabled
@@ -302,6 +303,15 @@ private struct GeneralSettingsPage: View {
                 Text("Name")
             } footer: {
                 Text("Shown in the Mac app's Wi-Fi connection menu. iOS hides this \(deviceKind)'s real name from apps, so set it here once.")
+            }
+            if #available(iOS 26, *) {
+                Section {
+                    Picker("Appearance", selection: $appearance) {
+                        Text("Automatic").tag(ReceiverAppearance.automatic)
+                        Text("Liquid Glass").tag(ReceiverAppearance.liquidGlass)
+                        Text("Classic").tag(ReceiverAppearance.classic)
+                    }
+                }
             }
             Section {
                 AutoReconnectToggle(receiver: receiver)
