@@ -106,13 +106,16 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertFalse(window.isActive(nowMs: 30))
     }
 
-    func testResumingAfterIdleDoesNotSpendAnExpiredRoundTripBudget() {
+    func testResumingAfterIdleUsesTheNewestRoundTripNotAnExpiredMinimum() {
         var window = VideoDeliveryWindow(policy: .init(slackMs: 80, maxOutstanding: 8))
-        window.noteSent(snd: 0, nowMs: 0)
-        window.noteReceipt(snd: 0, nowMs: 400)
-        window.noteSent(snd: 1, nowMs: 12_000)
-        XCTAssertFalse(window.shouldHold(nowMs: 12_080))
-        XCTAssertTrue(window.shouldHold(nowMs: 12_081))
+        window.noteSent(snd: 0, nowMs: 0); window.noteReceipt(snd: 0, nowMs: 40)        // 40 ms, then
+        window.noteSent(snd: 1, nowMs: 2_000); window.noteReceipt(snd: 1, nowMs: 2_400) // 400 ms
+        XCTAssertEqual(window.baseRoundTripMs(at: 2_400), 40)
+        window.noteSent(snd: 2, nowMs: 12_100)
+        // Both samples are past the span: the newest (400 ms) is the budget, not 40 ms or nothing.
+        XCTAssertEqual(window.baseRoundTripMs(at: 12_100), 400)
+        XCTAssertFalse(window.shouldHold(nowMs: 12_580))
+        XCTAssertTrue(window.shouldHold(nowMs: 12_581))
     }
 
     func testBaseRoundTripIsTheRecentMinimum() {

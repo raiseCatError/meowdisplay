@@ -80,9 +80,12 @@ struct VideoDeliveryWindow: Sendable {
     /// The lowest receipt delay over the last `baseSpanMs`, or nil before the first receipt.
     var baseRoundTripMs: Double? { minima.lazy.map(\.rttMs).min() }
 
-    /// The budget at capture time, including the first captures after an idle interval.
+    /// The budget at capture time. Samples older than `baseSpanMs` no longer count, so a low
+    /// minimum from before an idle spell (or another path) can't make the first captures look
+    /// late. With none fresh, the newest sample stands in: a zero budget would stall the
+    /// resumed picture for a whole round trip on a slow remote path.
     func baseRoundTripMs(at nowMs: Double) -> Double? {
-        minima.lazy.filter { nowMs - $0.secondMs <= Self.baseSpanMs }.map(\.rttMs).min()
+        minima.lazy.filter { nowMs - $0.secondMs <= Self.baseSpanMs }.map(\.rttMs).min() ?? minima.last?.rttMs
     }
 
     var outstandingCount: Int { outstanding.count }
