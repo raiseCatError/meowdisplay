@@ -40,7 +40,13 @@ final class AppearanceScreenshotTests: XCTestCase {
                 sleep(1)
                 snap(app, "\(prefix)-2-settings-general")
             }
-            app.buttons["Done"].firstMatch.tap()
+            // iPhone pushes General over the list (a back button); iPad's split view keeps Done.
+            let done = app.buttons["Done"].firstMatch
+            if !done.waitForExistence(timeout: 2) {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
+            XCTAssertTrue(done.waitForExistence(timeout: 4))
+            done.tap()
             XCTAssertTrue(explore.waitForExistence(timeout: 5))
         }
 
