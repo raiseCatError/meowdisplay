@@ -357,11 +357,12 @@ struct RemoteAccessHelpView: View {
 /// Whether each paired Mac is reachable over Built-In Tailscale now, and if not, what was found.
 private struct PairedMacReadinessSection: View {
     @ObservedObject var tailnet: IntegratedTailnet
+    @AppStorage(AutomaticRemoteAccessPreference.key(.receiverRole)) private var sharingEnabled = true
     @State private var refresh = 0
 
     var body: some View {
         let macs = TrustStore.receiverRole.pinnedPeers()
-        if case .running = tailnet.phase, !macs.isEmpty {
+        if sharingEnabled, case .running = tailnet.phase, !macs.isEmpty {
             Section {
                 ForEach(macs, id: \.peerID) { mac in
                     row(name: mac.displayName, peerID: mac.peerID)
