@@ -2583,7 +2583,9 @@ struct IdleView: View {
     /// Mac: a paired Mac that is also nearby or has Remote details is one row.
     private func homeMacs() -> [HomeMac] {
         _ = remoteRefresh
-        let remoteIDs = Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole))
+        func hasRoute(_ id: String) -> Bool {
+            AutomaticRemoteRoutes.receiverEndpoint(forPeerID: id, pin: TrustStore.receiverRole.pin(peerID: id)) != nil
+        }
         var nearbyPaired: [String: (result: NWBrowser.Result, switchedOut: Bool, title: String, blocked: Bool)] = [:]
         var toPair: [HomeMac] = []
         for group in receiver.nearbyMacGroups {
@@ -2606,14 +2608,14 @@ struct IdleView: View {
             let near = nearbyPaired[peer.peerID]
             return HomeMac(id: "paired-" + peer.peerID, name: peer.displayName, peerID: peer.peerID,
                            nearby: near?.result, switchedOut: near?.switchedOut ?? false,
-                           hasRemote: remoteIDs.contains(peer.peerID), localNetworkBlocked: near?.blocked ?? false)
+                           hasRemote: hasRoute(peer.peerID), localNetworkBlocked: near?.blocked ?? false)
         }
         // A paired Mac that is visible always gets a row, even if the pin
         // list and the discovery record briefly disagree.
         let listed = Set(paired.compactMap(\.peerID))
         for (id, near) in nearbyPaired where !listed.contains(id) {
             paired.append(HomeMac(id: "paired-" + id, name: near.title, peerID: id, nearby: near.result,
-                                  switchedOut: near.switchedOut, hasRemote: remoteIDs.contains(id),
+                                  switchedOut: near.switchedOut, hasRemote: hasRoute(id),
                                   localNetworkBlocked: near.blocked))
         }
         paired.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -2911,7 +2913,7 @@ struct IdleView: View {
         Menu {
             if let peerID = mac.peerID {
                 // The Mac's Remote Access address (TERMINOLOGY.md: Address).
-                if mac.hasRemote {
+                if RemoteEndpointStore.endpoint(forPeerID: peerID, role: .receiverRole) != nil {
                     Button("Edit Address…") { presentRemoteSettings(peerID: peerID) }
                     Button("Remove Address", role: .destructive) {
                         RemoteEndpointStore.removeEndpoint(forPeerID: peerID, role: .receiverRole)

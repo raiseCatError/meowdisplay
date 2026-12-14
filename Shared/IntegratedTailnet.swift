@@ -160,6 +160,8 @@ final class IntegratedTailnet: ObservableObject {
     /// The node's own tailnet addresses while it runs, for this side's `remoteEndpoints` report.
     nonisolated var tailnetAddresses: [String] { routing.addresses }
 
+    nonisolated var runningStatus: TailnetStatus? { routing.runningStatus }
+
     /// Dials `host` through the node and returns a one-shot 127.0.0.1 port for the app's own
     /// NWConnection (TLS and pinning run on top, unchanged).
     /// At most `maxPendingDials` dials wait on the node at once; past that a dial fails at once.
@@ -410,6 +412,13 @@ private final class Routing: @unchecked Sendable {
     }
 
     func endDial() { lock.withLock { pendingDials -= 1 } }
+
+    var runningStatus: TailnetStatus? {
+        lock.withLock {
+            guard node != nil, currentBridge != nil, case .running = status.state else { return nil }
+            return status
+        }
+    }
 
     var addresses: [String] {
         lock.withLock {

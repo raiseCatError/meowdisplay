@@ -21,6 +21,17 @@ final class AutomaticRemoteRoutesTests: XCTestCase {
         XCTAssertEqual(TailnetFamilies.appleReceiverKnocking, .none)
     }
 
+    func testCurrentNodeIdentityWinsAfterAddressChangeAndRejectsReassignment() {
+        let peer = TailnetPeer(name: "same-name", addresses: ["100.64.0.42"], dnsName: nil, online: true, nodeID: "node-A")
+        let other = TailnetPeer(name: "same-name", addresses: ["100.64.0.7"], dnsName: nil, online: true, nodeID: "node-B")
+        let live = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [other, peer])
+        XCTAssertEqual(live.reportedNodeHost(id: "node-A", addresses: ["100.64.0.7"]), "100.64.0.42")
+        XCTAssertNil(live.reportedNodeHost(id: "absent", addresses: ["100.64.0.7"]))
+        XCTAssertEqual(live.reportedNodeHost(id: nil, addresses: ["100.64.0.42"]), "100.64.0.42")
+        XCTAssertNil(live.reportedNodeHost(id: nil, addresses: ["100.64.0.99"]))
+        XCTAssertNil(TailnetStatus(state: .stopped, peers: [peer]).reportedNodeHost(id: "node-A", addresses: []))
+    }
+
     func testTheMacRecordsWhatKindOfDeviceReported() throws {
         let suite = "AutomaticRemoteRoutesTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

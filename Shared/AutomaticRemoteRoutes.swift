@@ -35,6 +35,24 @@ enum AutomaticRemoteRoutes {
         return nil
     }
 
+    struct KnockEndpoint {
+        let host: String
+        let requiresBuiltIn: Bool
+    }
+
+    /// Resolve at each attempt so sign-out, changed pins and a changed network map take effect.
+    static func receiverEndpoint(forPeerID peerID: String, pin: Data?) -> KnockEndpoint? {
+        guard let pin else { return nil }
+        if AutomaticRemoteAccessPreference.isEnabled(.receiverRole),
+           let status = TailnetRoute.current?.runningStatus,
+           let report = AutomaticRemoteEndpointStore(role: .receiverRole).entry(forPeerID: peerID, currentPin: pin),
+           let host = status.reportedNodeHost(id: report.nodeID, addresses: report.node ?? []) {
+            return KnockEndpoint(host: host, requiresBuiltIn: true)
+        }
+        guard let manual = RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole) else { return nil }
+        return KnockEndpoint(host: manual.host, requiresBuiltIn: false)
+    }
+
     /// Where the Mac dials `peerID`'s media listener: its typed address, else what it reported,
     /// on a verified path only and only while automatic Remote Access is on.
     static func macMediaEndpoint(forPeerID peerID: String, pin: Data?, now: Date = Date()) -> (host: String, port: UInt16, automatic: Bool)? {
