@@ -1,5 +1,31 @@
 import XCTest
 
+final class CursorSpriteCacheTests: XCTestCase {
+    private func key(height: CGFloat = 900, size: CGFloat = 24, hotX: CGFloat = 1) -> CursorSpriteCache.Key {
+        .init(tiff: Data([1, 2]), displaySize: CGSize(width: 1440, height: height),
+              imageSize: CGSize(width: size, height: size), hotSpot: CGPoint(x: hotX, y: 2))
+    }
+
+    func testIdenticalPixelsWithChangedGeometryNeedANewSprite() {
+        XCTAssertEqual(key(), key())
+        XCTAssertNotEqual(key(), key(height: 1080))
+        XCTAssertNotEqual(key(), key(size: 48))
+        XCTAssertNotEqual(key(), key(hotX: 8))
+    }
+
+    func testResetDuringEncodingCannotSuppressTheNextSprite() {
+        var cache = CursorSpriteCache()
+        let old = cache.generation
+        cache.reset()
+        XCTAssertFalse(cache.record(key(), generation: old))
+        XCTAssertNil(cache.last)
+        XCTAssertTrue(cache.record(key(), generation: cache.generation))
+        XCTAssertEqual(cache.last, key())
+        cache.reset()
+        XCTAssertNil(cache.last)
+    }
+}
+
 /// `Mac/CursorWirePosition.swift`: the sender reports a cursor move whenever its four-decimal
 /// wire value changes, instead of waiting for a 0.0004 movement threshold.
 final class CursorWirePositionTests: XCTestCase {
