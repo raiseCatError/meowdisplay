@@ -513,6 +513,9 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     @State private var arrowPreviewLingerTask: Task<Void, Never>?
     @GestureState private var keypadFinger: CGPoint?
     @GestureState private var arrowButtonDrag: CGSize?
+    @Environment(\.usesReceiverGlass) private var usesGlass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
@@ -615,6 +618,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 }
             }
         }
+        .modifier(ReceiverGlassGroup())
         .onAppear {
             if !interaction.latchedModifiers.isEmpty || !interaction.temporaryModifiers.isEmpty {
                 apply(interaction.resetAll())
@@ -1131,7 +1135,17 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// The one visual primitive: a translucent circle. Deliberately lighter
     /// than a system material card — it has to read over live video without
     /// frosting the desktop behind it.
-    private func chip(selected: Bool) -> some View {
+    @ViewBuilder private func chip(selected: Bool) -> some View {
+        if usesGlass, reduceTransparency || contrast == .increased {
+            Circle().fill(selected ? Color.white : Color(white: 0.13))
+        } else if #available(iOS 26, *), usesGlass {
+            Color.clear.glassEffect(.regular.tint(selected ? .white : .black.opacity(0.55)), in: Circle())
+        } else {
+            classicChip(selected: selected)
+        }
+    }
+
+    private func classicChip(selected: Bool) -> some View {
         Circle()
             .fill(.ultraThinMaterial)
             .opacity(selected ? 0.9 : 0.45)
