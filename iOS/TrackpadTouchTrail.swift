@@ -55,6 +55,7 @@ import UIKit.UIGestureRecognizerSubclass
     private var strokes: [ObjectIdentifier: Stroke] = [:]
     private var nextStroke = 0
     private var expiry: Task<Void, Never>?
+    private var expiresAt = ContinuousClock.now
 
     var isActive: Bool { !samples.isEmpty || !taps.isEmpty }
 
@@ -81,8 +82,16 @@ import UIKit.UIGestureRecognizerSubclass
         }
     }
 
+    func cancelTouches(_ touches: Set<ObjectIdentifier>) {
+        for touch in touches { strokes[touch] = nil }
+    }
+
     private func append(_ sample: Sample) {
         let horizon = Self.tailSpan + Self.fadeOut
+        // A continuous gesture can keep the trail active long after earlier taps faded.
+        if let first = taps.first, sample.time - first.time >= Self.tapDuration {
+            taps.removeAll { sample.time - $0.time >= Self.tapDuration }
+        }
         samples.removeAll { sample.time - $0.time > horizon }
         samples.append(sample)
         if samples.count > Self.maximumSamples { samples.removeFirst(samples.count - Self.maximumSamples) }
@@ -90,11 +99,16 @@ import UIKit.UIGestureRecognizerSubclass
     }
 
     private func scheduleExpiry() {
-        expiry?.cancel()
         let wait = max(Self.tailSpan + Self.fadeOut, Self.tapDuration)
+        expiresAt = .now.advanced(by: .seconds(wait))
+        // Extend the deadline under a moving finger without replacing a task per sample.
+        guard expiry == nil else { return }
         expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled else { return }
+            while let deadline = self?.expiresAt, deadline > .now {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled else { return }
+            }
+            self?.expiry = nil
             self?.samples.removeAll()
             self?.taps.removeAll()
         }
@@ -203,7 +217,10 @@ struct TrackpadTouchTrailWatch: UIViewRepresentable {
         }
 
         func detach() {
-            if let r = recognizer { r.view?.removeGestureRecognizer(r) }
+            if let r = recognizer {
+                r.cancelTrackedTouches()
+                r.view?.removeGestureRecognizer(r)
+            }
             recognizer = nil
         }
     }
@@ -248,6 +265,11 @@ struct TrackpadTouchTrailWatch: UIViewRepresentable {
 
         override func reset() {
             super.reset()
+            cancelTrackedTouches()
+        }
+
+        func cancelTrackedTouches() {
+            trail()?.cancelTouches(down)
             down.removeAll()
         }
 
