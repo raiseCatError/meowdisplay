@@ -78,7 +78,12 @@ struct VideoDeliveryWindow: Sendable {
     func isActive(nowMs: Double) -> Bool { receiptsEstablished }
 
     /// The lowest receipt delay over the last `baseSpanMs`, or nil before the first receipt.
-    var baseRoundTripMs: Double? { minima.map(\.rttMs).min() }
+    var baseRoundTripMs: Double? { minima.lazy.map(\.rttMs).min() }
+
+    /// The budget at capture time, including the first captures after an idle interval.
+    func baseRoundTripMs(at nowMs: Double) -> Double? {
+        minima.lazy.filter { nowMs - $0.secondMs <= Self.baseSpanMs }.map(\.rttMs).min()
+    }
 
     var outstandingCount: Int { outstanding.count }
 
@@ -134,7 +139,7 @@ struct VideoDeliveryWindow: Sendable {
     func wouldHold(nowMs: Double) -> Bool {
         guard isActive(nowMs: nowMs), let oldest = outstanding.first else { return false }
         let late = outstanding.count >= policy.maxOutstanding
-            || nowMs - oldest.sentAtMs > (baseRoundTripMs ?? 0) + policy.slackMs
+            || nowMs - oldest.sentAtMs > (baseRoundTripMs(at: nowMs) ?? 0) + policy.slackMs
         guard late else { return false }
         // A probe: receipts must be able to resume (and the window to release) after a stall.
         if let lastSendAtMs, nowMs - lastSendAtMs >= Self.probeIntervalMs { return false }
