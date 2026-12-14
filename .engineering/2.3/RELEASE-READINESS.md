@@ -46,8 +46,12 @@ net-lab findings (one run each, 6000 kbps, 150 ms, 96 KB):
   and not configurable in Tailscale; deferred (section 7), needs real-device data before any change.
 
 Hosted CI (exact head) still open when this was written:
-- Tests on 34f67d0c (all but #414's one line): run 49368634958. The exact-head run on the final candidate
-  is dispatched once the candidate stops changing.
+- Exact-head Tests on the final candidate 18eeb46f: run 49377226795, **passed** (one rerun of a job
+  that never got a hosted runner). Per-PR Tests passed: #400 e4796e70 (49368640707), #401 3f0899c9
+  (49364617080), #402 c5639104 (49318555090). #402's first attempt had one Duo UI failure
+  (AdaptiveLayoutTests, Settings not reachable after rotating upside down); it did not recur in three
+  reruns or on the candidate. Treat as a known flake to watch, not a blocker. #414 Tests 49371937922:
+  rerun of a runner-starved job pending.
 - #400 screenshots: c11b5e00 inspected (Home and Settings fine; the session glyph defect above). Fix confirmed on
   e4796e70 (run 49368640704): session glyphs read as in Classic on iPhone and iPad (iPhone brightest
   glyph pixels 255 in both appearances, 88 before the fix). Known design debt for the overhaul, not 2.3: Home's per-Mac glass
