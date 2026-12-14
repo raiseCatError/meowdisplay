@@ -364,3 +364,16 @@ bridge's own `connect()` succeeds. Redesign patches: T7 `scratch/23-mission/s6/t
   receiver's pinned verify rejects an impostor before sending its own certificate. Someone in the
   tailnet with four or more nodes using the tag makes discovery give up (falls back to reports and
   typed addresses); accepted. Read lazily, only when the framework is present (46b27203).
+
+## R-026 (2026-12-14): resume after a still screen over Built-In Tailscale
+
+Measured locally with net-lab's new sender-idle case (#401 cc9f96ad), 150 ms one-way, 6 Mb/s. After the
+Mac sends nothing for longer than one TCP retransmission timeout, the first frames arrive about 1.5 s old
+(steady state 317 ms), with or without the delivery window, after 3 s idle as after 12 s, and in the
+first 2 s of every new connection. Cause: the embedded node's TCP (gVisor netstack,
+`pkg/tcpip/transport/tcp/snd.go` `sendData`) cuts the congestion window to its initial 10 segments after
+idle > RTO (RFC 5681 4.1); a key frame then needs 3-4 round trips. Neither Tailscale's netstack options
+nor gVisor expose a setting. Base, Codex and #401 behave the same here; the window then clears the
+backlog within 2 s, where without it frame age reaches 2.5 s. Not fixed: a keep-warm on still screens or a
+gVisor patch needs measurements on real remote paths (latency vs. radio/power cost) first. Plain Wi-Fi
+(few-ms RTT) is unaffected in practice.
