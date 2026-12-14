@@ -7,6 +7,30 @@ changed, stop and re-read the PR.
 
 Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
+## 0. Update 2026-12-14 (Claude, continuing Codex)
+
+Codex consolidated items 1–15 into `codex/23-reviewed-integration` 841abbf2 (Tests run 49291980394
+green). New draft PRs on top of it, each independently reviewable:
+
+| PR | Branch | Head | What | CI |
+|----|--------|------|------|----|
+| #401 | codex/23-receipt-idle | a05e8df2 | expired receipt minima ignored; the newest sample, not zero, budgets resumed frames; hosted net-lab job (label `net-lab`) | queued |
+| #399 | codex/23-paired-node-routing | 46b27203 | Built-In Tailscale finds a paired Mac with no address and no first session: key-derived node tag, pinned-TLS availability check on 9005, per-Mac readiness | queued |
+| #400 | codex/23-native-appearance | 1af50421 | optional Liquid Glass (Classic default) on Home and all session chrome; screenshot job (label `screenshots`) | queued |
+| #402 | codex/23-release-hook-check | c5639104 | tailnet-apps fails if a Release app carries a QA hook (section 4 becomes a gate) | queued |
+
+Candidate: `codex/23-integration-candidate` cb6aada6 (all four merged; Tests dispatch 49318688677).
+Suggested order after the stack: #401, #399, #400, #402.
+
+Section 3 reviews (Claude, independent of the authors; findings in REVIEWS.md R-021–R-025): no defects
+in 1 (window/receipts/hello), 2 (account display), 3 (address list), 4 (verifier), 6 (tooling); 5 is
+automated by #402. The earlier #399 `mac-tests` cancellation was a runner that was never acquired, not a
+hang.
+
+Hardware checks still needed (short): with both devices signed in to Built-In Tailscale and no session
+since, the Mac shows Ready and Connect works; the same after renaming the Mac; Liquid Glass legible and
+smooth over live video on iPhone and iPad.
+
 ## 1. Integration order
 
 A trial merge of all 15 PRs onto `dev` 710451ec, in this order, had no conflicts (worktree `23-s11-trial`,
@@ -105,7 +129,7 @@ uninstall or re-pair.
 ## 6. Release gates (owner only)
 
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
-- [ ] Section 3 reviews are done and their findings closed.
+- [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
 - [ ] Section 5 phone check passes.
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release-binary hook check (section 4) repeated on the release commit.

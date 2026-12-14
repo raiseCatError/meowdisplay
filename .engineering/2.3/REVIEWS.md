@@ -343,3 +343,24 @@ This corrects R-016 finding 2: no caller refuses a connection because of the gap
 transiently. The impostor issue (R-018) existed only in the redesign; the baseline publishes after the
 bridge's own `connect()` succeeds. Redesign patches: T7 `scratch/23-mission/s6/ts07/redesign/`; the local branch
 `fix/23-tailnet-peer-record-first` (worktree `23-ts07`) is not pushed.
+
+## R-021–R-025 (2026-12-14): Claude, section 3 reviews of `codex/23-reviewed-integration` 841abbf2
+
+- R-021 window, receipts, hello (#395–#397): no defect. Receipts reach the Mac on TCP and QUIC through
+  the frame pipeline; the window resets per connection. Low risk, not fixed: a mid-session move to a
+  slower path without a reconnect keeps the old 10 s minimum and is throttled until it ages out; TCP
+  always reconnects on a route change. The idle-expiry follow-up is #401.
+- R-022 account display (#391, #398): no defect. Not logged or stored; #399 resets the reveal when the
+  account changes.
+- R-023 address list (#390): no defect. Reports without `node` still decode; a rate-limited first send on a
+  new connection is retried by the 2 s ping.
+- R-024 verifier `__LINKEDIT` (#392): no defect. Fails closed on fat-64, signed or malformed input; only
+  the 8-byte vmsize is masked, bounded by 1 MiB of reservation.
+- R-025 device-QA tooling (#394): no defect. Installs need a rollback folder and refuse a changed
+  designated requirement. #393's Release check is automated by #402.
+- Discovery tag (#399): HKDF of the Mac's public key, 32 bits, in the built-in node's host name. Visible
+  to the tailnet's members and admins and the coordination server, stable across renames and tailnets
+  (a linkable device marker there), and not usable to derive the key. Trust never comes from it: the
+  receiver's pinned verify rejects an impostor before sending its own certificate. Someone in the
+  tailnet with four or more nodes using the tag makes discovery give up (falls back to reports and
+  typed addresses); accepted. Read lazily, only when the framework is present (46b27203).
