@@ -132,3 +132,23 @@ This matters for the reconnect keyframe on a constrained link.
 - **H.264 (rtvc).** Sharper text after scrolling (45.6 vs 43.3 dB), but it uses 9.5 vs 5.2 Mbit/s to get
   there, and it is worse on keyframes, video and pans. HEVC stays the right default.
 - **MaxAllowedFrameQP 32.** It is accepted, but it changes nothing at 18 Mbit/s.
+
+### 7. Window view tile scaling (#138): no clear gain (measured)
+
+`WindowScaleBench.swift` draws a text window (code editor and document) at 2x, then scales it into a
+smaller tile in two ways: the compositor's path (`CIImage.transformed(by:)`, bilinear) and
+`CILanczosScaleTransform`. It compares both with an exact area-average downscale of the same source.
+There is no encoding. Results: `results/2026-12-15/window-scale.md`.
+
+- At 0.5 and 0.25, Core Image already matches the area average (60 dB).
+- At other factors, bilinear skips source pixels: 24–37 dB from the area average, worse the further
+  the factor falls below 1.
+- Lanczos is not consistently closer: +0.7 and +2.4 dB at 0.3 and 0.4, but −0.6 to −10 dB at
+  0.625–0.875. It is a sharper filter with ringing, not an area average.
+- Two `transformed(by:)` calls in a row do not stage a downscale: Core Image folds them into one
+  transform. A staged downscale would need an intermediate render.
+- GPU time for one 1600x1120 window: 0.3–1.2 ms bilinear, 0.5–1.6 ms Lanczos.
+
+Whether an area-average downscale would read sharper in a tile is a perceptual question. PSNR against
+one chosen ideal filter cannot settle it. **Next step, if #138 is picked up:** compare bilinear and an
+area-average (box) downscale side by side on the iPad at 0.6–0.8.
