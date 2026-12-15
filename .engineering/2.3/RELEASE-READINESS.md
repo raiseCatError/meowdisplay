@@ -217,9 +217,28 @@ force-pushes.
 
 ## 5. Focused physical QA (owner's iPhone, about 25 minutes)
 
-**2026-12-15: 9000117's run failed on R-029 (section 0).** Next run: on a QA build that includes #417.
-The owner approves the cases and total minutes first (about 10 minutes), and the run stops at the first
-failed prerequisite.
+**2026-12-15: 9000117's run failed on R-029 (section 0).**
+
+**2026-12-15 13:00 IST: 9000118 (with #417) passed, with Cloudflare WARP connected** (owner-approved,
+10 minutes; 8 min 33 s of phone time). Prerequisites: WARP connected and healthy, default route through
+its tunnel (utun5), and the control server refused en0-pinned connections in 3 ms (the R-029 condition).
+Preflight passed (iPhone unlocked). Install with rollback took 16 s
+(`/Volumes/XcodeBuilds/QA/rollback-before-9000118`, mode 700: it holds the phone node's key).
+Built-In Tailscale started on the Mac. The app held connections to the control server
+(2606:b740:49::112, port 80) and a DERP relay (443) from WARP's tunnel address; 9000117 had none.
+Results in `/Volumes/XcodeBuilds/QA/results/9000118-r029`:
+
+| Case | Status | Route | fps | Mbit/s | receipt p50 / p95 / max (ms) | oldest unreceipted | held |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| builtin-latency | PASS (p95 limit 300) | Remote, Built-In Tailscale (Mac: requested=builtin actual=Remote node=true), TCP | 35 | 0.65 | 12 / 111 / 224 | 1621 ms | 180 s, 0 reconnects |
+| builtin-balanced | PASS (p95 limit 350) | same | 14 | 0.17 | 12 / 108 / 200 | 1887 ms | 180 s, 0 reconnects |
+
+Balanced's 14 fps is not a streaming limit. In trials 1 and 2 the Mac's capture saw about 1 new frame
+a second (`capFps` 1) while the delivery window had nothing outstanding and nothing was dropped. The
+frame-counter fixture was drawing at 60 Hz, so it was most likely covered on the streamed display; a
+full-display window sat on it. Trial 3 ran at 39.7 fps. The harness does not check that the fixture is
+visible: a harness gap, not an app defect. WARP was set back to disconnected afterwards, at the owner's
+request.
 
 Candidate **9000117** from `integration/2.3-remote-candidate` 9eea3826 (18eeb46f + #415). It replaces
 9000116, which was never installed. Apps: `/Volumes/XcodeBuilds/QA/9000117` (PROVENANCE.txt,
@@ -258,7 +277,8 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
-- [ ] Section 5 physical QA passes, on a QA build that includes #417 (9000117's run failed: R-029).
+- [x] Section 5 physical QA passes on a QA build that includes #417: 9000118, builtin-latency and
+  builtin-balanced with WARP connected (2026-12-15).
 - [ ] #417 (R-029) is merged, or the owner records Built-In Tailscale with WARP as a known limitation.
 - [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
 - [ ] `dev` Tests run is green on the final merge commit.
