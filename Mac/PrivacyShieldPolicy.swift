@@ -81,7 +81,8 @@ enum PrivacyShieldPolicy {
 
     /// Control messages still handled while unlocking: liveness, the handshake and teardown.
     static let messagesAllowedWhileUnlocking: Set<String> = [
-        "ping", "stats", "kf", "hello", WireMessage.sessionInviteResponse, WireMessage.sleeping, WireMessage.closing,
+        "ping", "stats", "kf", "hello", VideoReceiptWire.type, WireMessage.sessionInviteResponse, WireMessage.sleeping,
+        WireMessage.closing,
     ]
 
     static func handlesWhileUnlocking(_ type: String) -> Bool { messagesAllowedWhileUnlocking.contains(type) }

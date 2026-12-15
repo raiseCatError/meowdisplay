@@ -95,7 +95,13 @@
     2000,
     3000,
     5000,
-    10000
+    7500,
+    10000,
+    15000,
+    20000,
+    30000,
+    45000,
+    60000
   ],
   "limitations" : [
     "AVSampleBufferDisplayLayer enqueue is counted as enqueued for presentation, not as presented.",
@@ -109,7 +115,7 @@
     "Frame-ID counts exist only on the receiver's experimental Metal path, which itself changes presentation timing.",
     "Operator steps are done by hand; their timing varies between trials."
   ],
-  "metricDictionaryVersion" : 2,
+  "metricDictionaryVersion" : 3,
   "metrics" : [
     {
       "caveat" : "ScreenCaptureKit delivers a complete frame only when the screen changed, so long intervals on a static screen are idle, not stalls. Capture runs at about 2x the target rate (DisplayCaptureSettings).",
@@ -192,7 +198,7 @@
       "unit" : "ms"
     },
     {
-      "caveat" : "The performance overlay labels this \"latency\". It starts at encoder submission (not capture) and ends when the frame is handed to the presenter, before any A\/V delay, queueing, decode or display. Offset error is up to about half the best round trip. Values outside -50 to 5000 ms are dropped (clock mapping not settled), so p99 and max under-report a pathological latency.",
+      "caveat" : "The performance overlay labels this \"latency\". It starts at encoder submission (not capture) and ends when the frame is handed to the presenter, before any A\/V delay, queueing, decode or display. Offset error is up to about half the best round trip. Values below -50 ms (clock mapping not settled) or above 60 s are dropped.",
       "id" : "receiver.wire.submit_to_receive_ms",
       "side" : "receiver",
       "source" : "Receiver wall clock (mapped with the ping\/pong offset) minus cap at presentDecodedSample",
@@ -224,7 +230,7 @@
       "unit" : "ms"
     },
     {
-      "caveat" : "Experimental Metal path only, which itself changes timing. Starts at encoder submission, not capture. Not capture-to-photon. Values outside -50 to 5000 ms are dropped, so p99 and max under-report a pathological latency.",
+      "caveat" : "Experimental Metal path only, which itself changes timing. Starts at encoder submission, not capture. Not capture-to-photon. Values below -50 ms or above 60 s are dropped.",
       "id" : "receiver.presentation.observed_submit_to_glass_ms",
       "side" : "receiver",
       "source" : "Metal drawable presented handler (StreamReceiver.recordPresented) minus cap",
@@ -232,7 +238,7 @@
       "unit" : "ms"
     },
     {
-      "caveat" : "Control-message round trip; it rides behind any queued video on the same connection. Both ends of the span are this device's wall clock (the ping time also feeds the clock offset), so a clock step during a round trip skews one sample; samples outside 0-2000 ms are dropped.",
+      "caveat" : "Control-message round trip; it rides behind any queued video on the same connection. Both ends of the span are this device's wall clock (the ping time also feeds the clock offset), so a clock step during a round trip skews one sample; samples outside 0-60000 ms are dropped (only those under 2000 ms update the clock offset).",
       "id" : "receiver.rtt_ms",
       "side" : "receiver",
       "source" : "Receiver ping to sender pong on the control channel",

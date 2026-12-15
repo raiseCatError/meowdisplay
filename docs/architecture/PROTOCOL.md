@@ -918,7 +918,7 @@ section 4.
 | `type` | Since | Fields | Purpose |
 |---|---|---|---|
 | `pong` | pv 1 | `t`, `mt` | Clock-sync reply |
-| `ping` | pv 1 | `drops`?, `encDrops`?, `netDrops`?, `pending`?, `inp50`?, `inp95`?, `capFps`?, `diag`?, `adaptive`? | Liveness + sender health; `adaptive` announces section 6.20 |
+| `ping` | pv 1 | `drops`?, `encDrops`?, `netDrops`?, `pending`?, `inp50`?, `inp95`?, `capFps`?, `vr`?, `diag`?, `adaptive`? | Liveness + sender health; `adaptive` announces section 6.20; `vr` asks for video receipts (section 8.3) |
 | `cursor` | pv 1 | `x`?, `y`?, `v` | Cursor position/visibility |
 | `cursorImg` | pv 1 | `nw`, `nh`, `ax`, `ay`, `png` | Cursor sprite |
 | `welcome` | pv 2 | `pv`, `min` | Sender's side of the version handshake |
@@ -948,8 +948,8 @@ of the reply. See section 8.1.
 the receiver's performance overlay: `encDrops`/`netDrops` (frames dropped
 at the encoder / network stage), `drops` (legacy combined counter, superseded
 by `encDrops`), `pending` (in-flight sends), `inp50`/`inp95` (input latency
-percentiles, ms), `capFps` (capture rate), and `diag` while streaming
-diagnostics are on (section 6.2.1). All fields optional, informational
+percentiles, ms), `capFps` (capture rate), `vr` (asks for video receipts,
+section 8.3), and `diag` while streaming diagnostics are on (section 6.2.1). All fields optional, informational
 only. Note the asymmetry: the receiver's `ping` solicits a `pong`; the
 sender's does not.
 
@@ -2307,8 +2307,9 @@ The receiver measures the clock offset to the sender NTP-style over
 3. Receiver, at arrival time `t2`, computes `rtt = t2 - t1` and
    `offset = mt - (t1 + t2) / 2`.
 
-The official receiver discards samples with `rtt < 0` or `rtt >= 2000` ms,
-keeps the last 15, and uses the offset of the **minimum-RTT sample** (the
+The official receiver keeps for the offset only samples with
+`0 <= rtt < 2000` ms (it still reports round trips up to 60 s), keeps the
+last 15, and uses the offset of the **minimum-RTT sample** (the
 sample least distorted by queueing). The offset feeds two things: mapping
 the video telemetry prefix (`cap`, `snd`) onto the receiver's clock for
 end-to-end latency, and stamping `touch.t`/`pencil.t` in the sender's
@@ -2340,6 +2341,34 @@ unambiguous: after `closing`, after a few actively refused dials in a row
 (reachable device, nothing listening), or when the receiver's Bonjour
 service withdraws while the connection is down. `sleeping` also ends the
 session, but the sender keeps waiting for the device to come back.
+
+### 8.3 Video receipts (additive)
+
+Optional, no `pv` bump. A sender that wants to know when its video reached
+the receiver adds `"vr": 1` (receipt version) to its `ping`. From then on,
+for that connection only, a receiver that supports receipts answers every
+admitted video frame whose telemetry prefix carries `snd` with a control
+message:
+
+```json
+{ "type": "vr", "s": 1765300000123 }
+```
+
+`s` is the frame's `snd`, echoed as an integer when the whole frame has
+arrived (before decode). Receipts for frames of an earlier connection are
+never sent, and none are sent before the session is admitted. A receiver
+that ignores `vr` sends none; a sender that never asks sees none.
+
+The official Mac uses receipts to keep video delay bounded where its own
+send completions cannot see the queue (a tunnel or user-space network
+stack that buffers megabytes): it holds new captures while the oldest
+unreceipted frame is older than the recent minimum receipt delay plus a
+priority-dependent slack (Latency 40 ms, Balanced 100 ms, Smoothness
+200 ms), or while too many frames are unreceipted (8 / 16 / 30). A held
+capture is replaced by the next one; at least one frame goes out every
+500 ms; and after 5 s without receipts the sender returns to its plain
+send-completion gate. Because the stream is ordered, a receipt also
+covers every earlier frame.
 
 ## 9. Session lifecycle
 
@@ -2543,6 +2572,7 @@ This file is versioned by git; the authoritative change log is
 | 2026-09-30 | Documented optional HEVC video (section 5.4, `pv` 19) and the `pv` 15/16/18 rows; no wire change. The sender now also falls back to H.264 when an HEVC encoder produces no frames or a new `hello` drops `"hevc"` |
 | 2026-09-26 | Hardening, no `pv` change: session admission and input grants are per connection (section 6.9); the same `hello` identity/current-pin check on USB (section 2.2); the Remote Access knock declares its intent |
 | 2026-10-25 | Additive, no `pv` change: `keyboard` `"down"` may carry `repeat`; the Mac Receiver sends the full physical-keyboard usage range |
+| 2026-12-10 | Additive, no `pv` change: video receipts (`ping.vr`, `vr` message, section 8.3); the receiver reports round trips up to 60 s |
 | 2026-10-27 | No wire change: Android receivers (section 2.2a); `hello.device` `"Android"` and `updateRequired.target` `"android"`. Cross-platform test vectors in `fixtures/receiver-protocol/` |
 | 2026-10-27 | Additive, no `pv` change: opt-in same-Mac login-session TXT keys `hg`/`hn`/`sl`/`ss` on `_opendisplay-mac-pair._tcp` (section 2.1) |
 | 2026-10-29 | Additive, no `pv` change: text caret (section 6.11), `welcome.features` `textCaret`, `keyboardState`, `textCaret` |
