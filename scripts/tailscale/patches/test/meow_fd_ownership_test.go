@@ -71,7 +71,12 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fdB)
+	fdBOpen := true
+	defer func() {
+		if fdBOpen {
+			syscall.Close(fdB)
+		}
+	}()
 	if fdB != fdA {
 		t.Skipf("the kernel did not reuse %d (got %d); the leak needs a reused number", fdA, fdB)
 	}
@@ -90,6 +95,19 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 	if n, err := syscall.Read(fdB, buf); n != 1 || err != nil || buf[0] != 'b' {
 		t.Fatalf("connection B broken: n=%d err=%v", n, err)
 	}
+
+	// End B the way A ended and wait for its cleanup too. Left running, B's Go side closes during
+	// the next test, whose count of open descriptors then comes up one short.
+	goSideB := meowTestGoSide(tailnetB)
+	if goSideB == nil {
+		t.Fatal("connection B not registered")
+	}
+	syscall.Close(fdB)
+	fdBOpen = false
+	appB.Close()
+	eventually(t, "connection B's Go side stayed open after it ended (leak)", func() bool {
+		return meowTestGoSide(tailnetB) == nil && isClosed(goSideB)
+	})
 }
 
 func sendRecord(t *testing.T, sp int, rec []byte, fd int, split int) {
