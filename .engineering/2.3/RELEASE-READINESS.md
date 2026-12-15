@@ -11,7 +11,9 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 **Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
 `integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
-Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is **installed on the owner's Mac and iPhone** (2026-12-15 14:13, for the
+Exact-head CI: draft PR #421 (do not merge), Tests run 49494379825 on 380516cc: **every job passed**
+(changes, conventional, mac, mac-tests, apple-builds, tailnet-apps, ios-duo, duo-tests 1 and 2, android,
+release-tooling, press-kit, promotion-gate). QA build **9000119** of this head is **installed on the owner's Mac and iPhone** (2026-12-15 14:13, for the
 owner's manual QA; rollback `/Volumes/XcodeBuilds/QA/rollback-before-9000119`, mode 700, holds the phone
 node's key): `/Volumes/XcodeBuilds/QA/9000119` (SOURCE-SHA
 380516cc, PROVENANCE). MeowDisplay Dev.app and OpenSidecariOS.app are both 9000119, signed (team CZ8BW9J896);
@@ -24,7 +26,7 @@ tooling PRs. Onboarding and the redesign are in neither.
 | --- | --- | --- | --- |
 | #418 | f0adc935 | Remote Access hides Tailscale addresses and the account until Show Network Details | local: 42 focused Mac tests, iOS and Mac Receiver builds; hosted CI green |
 | #419 | 50a19e74 | Restart MeowDisplay beside Quit (Mac) | local: AppRestartTests 9, real-process helper checks; hosted CI green (`tailnet-apps` finished 2026-12-15) |
-| #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted: mac, mac-tests, apple-builds, android, press-kit, release-tooling pass; `tailnet-apps` and Duo still running at the time of writing |
+| #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted: Tests run 49494277085 on 081d3da8, every job passed |
 
 None of the three has had a rendered-UI check or a device run; the owner's manual checklist covers them
 (`MANUAL-QA-2.3.md`).
@@ -384,7 +386,9 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 - [ ] Owner's manual QA (`MANUAL-QA-2.3.md`) on 9000119, now installed on both devices.
 - [ ] #417 (R-029) is merged. R-029 itself is resolved and physically verified on 9000118 with WARP
   connected (Exclude-only mode, the configuration that failed); other VPNs were not tested.
-- [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
+- [x] Exact-head Tests and net-lab on the candidate 9eea3826 pass (section 0).
+- [x] Exact-head Tests on the final consolidated candidate 380516cc pass (#421, run 49494379825), and
+  #418, #419 and #420 each pass their own Tests.
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release preflight run from `main` before the release.
 - [ ] Release-binary hook check (section 4) repeated on the release commit.
