@@ -27,8 +27,20 @@ Confirmed defects fixed after the freeze (2026-12-15):
 Both: iOS builds locally. #414 needs a physical check with two paired Macs.
 
 Merge order into `dev` after items 1–15: #401, #399, #400, #402; then retarget #403–#412 from
-`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #414. Wait for each PR's own CI
-after a retarget. Merge commits, one at a time, owner approval each.
+`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #415, then #414 (#415
+first: without it #414's `tailnet-apps` can hit the descriptor-count flake). Merge commits, one at a time,
+owner approval each.
+
+PR CI state on 2026-12-15 07:10, and what to do before each merge:
+- Real failures: none in the 2.3 code. #391's `mac-tests` (exit 65) is the IntegratedTailnetTests race #398
+  fixes; it goes green once #398 is in its base. #414's `tailnet-apps` is the flake #415 fixes.
+- Cancelled, never ran (runner shortage overnight): #403 #405 #408 `mac-tests`, #406 #411 #412
+  `apple-builds`, #404 `tailnet-apps`, #394 `mac-tests`. The same code passed on the candidate's exact head.
+- `conventional` shows red on #403–#409, #374, #378: stale. The title check failed before the titles were
+  fixed, and passed on the same commit minutes later.
+- Retargeting a PR's base does not start Tests (the workflow runs on opened, synchronize and reopened).
+  After each retarget, rerun that PR's Tests (`gh run rerun <id>` or `gh workflow run tests.yml --ref
+  <branch>`) and merge only when it is green.
 
 Local verification on 80a6094c (owner's Mac, T7 scratch, Xcode 27.1, shared build lock, no simulator booted):
 - Mac tests with CI's flags and `MEOW_REQUIRE_SECURITY_TESTS=1`: 4801 run, 0 failed, 3 skipped
