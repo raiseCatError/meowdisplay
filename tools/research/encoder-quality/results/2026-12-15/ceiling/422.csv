@@ -1,0 +1,7 @@
+label,size,codec,bitrate,raster,speed,maxqp,aq,scene,phase,index,bytes,key,latency_ms,psnr_y,psnr_c,ssim_y,edge_psnr_y,edge_psnr_c
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,static,ceiling,0,0,1,0.00,61.792,43.248,0.99964,57.816,37.878
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,type,ceiling,0,0,1,0.00,61.792,43.248,0.99964,57.816,37.879
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,scroll,ceiling,0,0,1,0.00,61.792,43.248,0.99964,57.816,37.878
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,drag,ceiling,0,0,1,0.00,61.792,43.248,0.99964,57.816,37.878
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,video,ceiling,0,0,1,0.00,59.507,42.266,0.99943,57.584,35.121
+ceiling1,2560x1600,hevc422,18000000,1.0,1,0,-1,pan,ceiling,0,0,1,0.00,56.316,35.371,0.99921,55.819,28.870

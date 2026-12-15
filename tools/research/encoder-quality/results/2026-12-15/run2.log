@@ -1,0 +1,95 @@
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-18M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-18M] MaxFrameDelayCount refused: -12900
+[r075-18M] PrioritizeEncodingSpeedOverQuality refused: -12900
+r075-18M: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run2/r075-18M.csv
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[base-3M] static: 6 frames dropped
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] type: 7 frames dropped
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] scroll: 14 frames dropped
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] drag: 14 frames dropped
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] video: 26 frames dropped
+[base-3M] MaxFrameDelayCount refused: -12900
+[base-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-3M] pan: 13 frames dropped
+base-3M: 269 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run2/base-3M.csv
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[r075-3M] static: 4 frames dropped
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] type: 2 frames dropped
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] scroll: 4 frames dropped
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] drag: 4 frames dropped
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] video: 4 frames dropped
+[r075-3M] MaxFrameDelayCount refused: -12900
+[r075-3M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-3M] pan: 34 frames dropped
+r075-3M: 297 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run2/r075-3M.csv
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[base-4M] static: 6 frames dropped
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] type: 7 frames dropped
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] scroll: 13 frames dropped
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] drag: 13 frames dropped
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] video: 13 frames dropped
+[base-4M] MaxFrameDelayCount refused: -12900
+[base-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-4M] pan: 13 frames dropped
+base-4M: 284 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run2/base-4M.csv
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[r075-4M] static: 4 frames dropped
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] type: 2 frames dropped
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] scroll: 4 frames dropped
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] drag: 4 frames dropped
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] video: 4 frames dropped
+[r075-4M] MaxFrameDelayCount refused: -12900
+[r075-4M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-4M] pan: 9 frames dropped
+r075-4M: 322 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run2/r075-4M.csv
+exit 0

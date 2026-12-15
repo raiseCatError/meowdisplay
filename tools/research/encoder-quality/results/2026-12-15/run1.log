@@ -1,0 +1,183 @@
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base] MaxFrameDelayCount refused: -12900
+[base] PrioritizeEncodingSpeedOverQuality refused: -12900
+base: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/base.csv
+[ave-speed] MaxFrameDelayCount refused: -12900
+[ave-speed] encoder com.apple.videotoolbox.videoencoder.ave.hevc 2560x1600
+[ave-speed] MaxFrameDelayCount refused: -12900
+[ave-speed] MaxFrameDelayCount refused: -12900
+[ave-speed] MaxFrameDelayCount refused: -12900
+[ave-speed] MaxFrameDelayCount refused: -12900
+[ave-speed] MaxFrameDelayCount refused: -12900
+ave-speed: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/ave-speed.csv
+[ave-quality] MaxFrameDelayCount refused: -12900
+[ave-quality] encoder com.apple.videotoolbox.videoencoder.ave.hevc 2560x1600
+[ave-quality] MaxFrameDelayCount refused: -12900
+[ave-quality] MaxFrameDelayCount refused: -12900
+[ave-quality] MaxFrameDelayCount refused: -12900
+[ave-quality] MaxFrameDelayCount refused: -12900
+[ave-quality] MaxFrameDelayCount refused: -12900
+ave-quality: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/ave-quality.csv
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+[h264] encoder com.apple.videotoolbox.videoencoder.h264.rtvc 2560x1600
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+[h264] MaxFrameDelayCount refused: -12900
+[h264] PrioritizeEncodingSpeedOverQuality refused: -12900
+h264: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/h264.csv
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+[hevc422] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+[hevc422] MaxFrameDelayCount refused: -12900
+[hevc422] PrioritizeEncodingSpeedOverQuality refused: -12900
+hevc422: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/hevc422.csv
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+[aq0] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+[aq0] MaxFrameDelayCount refused: -12900
+[aq0] PrioritizeEncodingSpeedOverQuality refused: -12900
+[aq0] SpatialAdaptiveQPLevel refused: -12900
+aq0: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/aq0.csv
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+[maxqp32] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+[maxqp32] MaxFrameDelayCount refused: -12900
+[maxqp32] PrioritizeEncodingSpeedOverQuality refused: -12900
+maxqp32: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/maxqp32.csv
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[base-6M] static: 4 frames dropped
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] type: 2 frames dropped
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] scroll: 4 frames dropped
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] drag: 4 frames dropped
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] video: 4 frames dropped
+[base-6M] MaxFrameDelayCount refused: -12900
+[base-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-6M] pan: 4 frames dropped
+base-6M: 327 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/base-6M.csv
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-10M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2560x1600
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[base-10M] MaxFrameDelayCount refused: -12900
+[base-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+base-10M: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/base-10M.csv
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-6M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-6M] MaxFrameDelayCount refused: -12900
+[r075-6M] PrioritizeEncodingSpeedOverQuality refused: -12900
+r075-6M: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/r075-6M.csv
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-10M] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+[r075-10M] MaxFrameDelayCount refused: -12900
+[r075-10M] PrioritizeEncodingSpeedOverQuality refused: -12900
+r075-10M: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/r075-10M.csv
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-1920] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 1920x1200
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-1920] MaxFrameDelayCount refused: -12900
+[size-1920] PrioritizeEncodingSpeedOverQuality refused: -12900
+size-1920: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/size-1920.csv
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-2732] encoder com.apple.videotoolbox.videoencoder.hevc.rtvc 2732x2048
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+[size-2732] MaxFrameDelayCount refused: -12900
+[size-2732] PrioritizeEncodingSpeedOverQuality refused: -12900
+size-2732: 349 frames -> /Volumes/T7Tmp/ai-dev/scratch/23-mission/perf-research/encoder/run1/size-2732.csv
+exit 0
