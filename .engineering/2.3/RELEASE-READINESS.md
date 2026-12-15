@@ -29,6 +29,21 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
 - #415 `98359c91` (test-only, `fix/libtailscale-fd-test-isolation`): a libtailscale patch test counted
   open descriptors before the previous test's connection had closed, so `tailnet-apps` failed at random
   (seen on #414). The test now waits for that cleanup. PR CI green.
+- #417 `fix/tailnet-follow-system-routes` (R-029, **open, not in 9eea3826**): Built-In Tailscale never
+  started while Cloudflare WARP was connected. tsnet's netns pinned the node's control and DERP sockets
+  to en0, and WARP refuses traffic outside its tunnel, so the node never reached the control server
+  ("Built-In Tailscale stopped (timed out)"). Patch 0004 turns netns off, as tailscaled does with
+  userspace networking. The defect has been there since the built-in node (#375); it is not a regression
+  in #399 or #403–#410. Patch tests, interop and a throwaway node with WARP connected pass locally; CI
+  is pending. A QA build containing it has not been made or installed.
+
+Device run of 9000117, 2026-12-15 (stopped after about 12 minutes at the owner's request): install
+with rollback passed (`/Volumes/XcodeBuilds/QA/rollback-before-9000117`), and both apps are on 9000117.
+builtin-latency and builtin-balanced failed with "no session reached the Mac". The cause is R-029: WARP
+was connected on the Mac for the whole run. It is not the harness, discovery, route selection or recovery.
+Evidence is in `/Volumes/XcodeBuilds/QA/investigation-9000117-no-session` (private). 9000114's last
+passing device run was on 2026-12-10, before WARP was blocking; 9000114 carries the same framework
+binary.
 
 Exact-head verification of 9eea3826, through draft PR #416 (do not merge; base
 `codex/23-reviewed-integration` so net-lab compares 2.3 builds):
@@ -48,8 +63,8 @@ Exact-head verification of 9eea3826, through draft PR #416 (do not merge; base
   run from `main` at release time (section 6); not a candidate defect.
 
 Merge order into `dev` after items 1–15: #401, #399, #400, #402; then retarget #403–#412 from
-`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #415, then #414 (#415
-first: without it #414's `tailnet-apps` can hit the descriptor-count flake). Merge commits, one at a time,
+`codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #415, then #417, then
+#414 (#415 first: without it #414's and #417's `tailnet-apps` can hit the descriptor-count flake). Merge commits, one at a time,
 owner approval each.
 
 PR CI state on 2026-12-15 07:10, and what to do before each merge:
@@ -189,6 +204,10 @@ force-pushes.
 
 ## 5. Focused physical QA (owner's iPhone, about 25 minutes)
 
+**2026-12-15: 9000117's run failed on R-029 (section 0).** Next run: on a QA build that includes #417.
+The owner approves the cases and total minutes first (about 10 minutes), and the run stops at the first
+failed prerequisite.
+
 Candidate **9000117** from `integration/2.3-remote-candidate` 9eea3826 (18eeb46f + #415). It replaces
 9000116, which was never installed. Apps: `/Volumes/XcodeBuilds/QA/9000117` (PROVENANCE.txt,
 SOURCE-SHA). Build folder with the UI test runner: `/Volumes/XcodeBuilds/DerivedData/23-final-qa`.
@@ -226,7 +245,8 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
-- [ ] Section 5 physical QA of 9000117 passes.
+- [ ] Section 5 physical QA passes, on a QA build that includes #417 (9000117's run failed: R-029).
+- [ ] #417 (R-029) is merged, or the owner records Built-In Tailscale with WARP as a known limitation.
 - [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release preflight run from `main` before the release.

@@ -409,3 +409,22 @@ Local: Mac tests 4801 run, 0 failed, 3 skipped; iOS builds. No defects found.
 - #412 TrackpadTouchTrail: one expiry task whose deadline moves forward, instead of a task per sample;
   @MainActor, so no race on `expiresAt`. Faded taps are dropped during long gestures; touches are cancelled
   when the recognizer is removed.
+
+## R-029 (2026-12-15): Built-In Tailscale never starts while another VPN refuses traffic outside its tunnel
+
+Found investigating QA build 9000117's device run (builtin-latency and builtin-balanced: "no session
+reached the Mac"). The Mac's Settings showed "Built-In Tailscale stopped (timed out)". The node retried
+every 15 s and never reached the control server. Cloudflare WARP was connected (Exclude-only mode) for the
+whole run, per WARP's own service log. On Apple platforms tsnet's `netns` pins every socket the node opens
+to the physical default interface (en0). WARP refuses traffic that bypasses its tunnel: `curl --interface
+en0` to a DERP server is refused in 2 ms, and through the system's routes it connects. A throwaway node
+(fresh state, no login completed) through the app's own framework never reached control in 20 s;
+with `TS_BIND_TO_INTERFACE_BY_ROUTE=1` it had a login URL after 2 s.
+
+Not a regression in #399 or #403–#410: 9000114's and 9000117's MeowTailnet binaries are identical with
+signatures removed, and the node fails before any of those PRs' code runs (discovery, paired-node
+routes, #407's re-authorization path and #410's recovery all need a running node). 9000114 passed on
+2026-12-10, when WARP was not blocking. The pin exists for nodes that own a TUN device; a tsnet node
+owns none, and tailscaled turns netns off in userspace networking. Fix: #417, patch 0004 (netns off
+in `TsnetNewServer`), with a regression test in the patch tests that fails without it. The node's state copy was not started
+(no second instance of the owner's identity); the QA harness and route selection were not at fault.
