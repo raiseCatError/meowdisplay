@@ -34,7 +34,9 @@ None of the three has had a rendered-UI check or a device run; the owner's manua
 **Merge plan into `dev`** (merge commits, one at a time, owner approval each; before each, confirm the
 head above and that the PR's own Tests are green after any retarget):
 1. Items 1–15 (section 1).
-2. #401, #399, #400, #402.
+2. #401, #399, #400, #402. **#400 conflicts after #401** in `scripts/ci/classify_pr_paths.py`: both edit
+   the `RELEASE_WORKFLOWS` line. Keep both entries, as the candidate does. The full runbook, the
+   `gh run rerun` caveat and the promotion conflicts are in `AUDIT-2026-12-15.md` section 7.
 3. Retarget #403–#412 to `dev` and merge in the order of layer 3 below.
 4. #415, then #417 (R-029), then #414. #414 still needs a check with two paired Macs (section 5, item 8).
 5. Retarget #418, #419 and #420 from `integration/2.3-remote-candidate` to `dev`, rerun their Tests, and
