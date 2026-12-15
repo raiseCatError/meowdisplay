@@ -8,8 +8,9 @@ struct IntegratedTailscaleSection: View {
     @Environment(\.openURL) private var openURL
     @State private var enabled: Bool
     @State private var confirmingSignOut = false
-    /// The account shows in full only while the person asks; never persisted.
-    @State private var revealsAccount = false
+    /// The page's Show Network Details choice (`NetworkDetails`): addresses and the account show
+    /// in full only while the person asks; never persisted.
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     init(tailnet: IntegratedTailnet) {
         self.tailnet = tailnet
@@ -27,7 +28,7 @@ struct IntegratedTailscaleSection: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         status
-            .onChange(of: tailnet.account) { _ in revealsAccount = false }
+            .onChange(of: tailnet.account) { _ in revealed.wrappedValue = false }
     }
 
     @ViewBuilder private var status: some View {
@@ -66,7 +67,7 @@ struct IntegratedTailscaleSection: View {
                 accountRows(account)
             }
             if let address = addresses.first(where: { !$0.contains(":") }) ?? addresses.first {
-                row(String(localized: "This Device"), address)
+                addressRow(String(localized: "This Device"), address)
             }
             if tailnet.peers.isEmpty {
                 Text("No other devices in this tailnet yet.")
@@ -81,14 +82,23 @@ struct IntegratedTailscaleSection: View {
                             .accessibilityHidden(true)
                         Text(peer.name)
                         Spacer()
-                        Text(peer.addresses.first ?? "")
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        if revealed.wrappedValue, let address = peer.addresses.first {
+                            Text(address)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            NetworkDetailsCopyButton(value: address)
+                        } else {
+                            // Said once, by the row's accessibility value.
+                            Text(peer.online ? String(localized: "Online") : String(localized: "Offline"))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: revealed.wrappedValue ? .contain : .combine)
                     .accessibilityValue(peer.online ? String(localized: "Online") : String(localized: "Offline"))
                 }
             }
+            NetworkDetailsToggle()
             signOutButton
         case .failed(let reason):
             Text("Built-In Tailscale stopped (\(reason)). It tries again while this is on.")
@@ -99,12 +109,24 @@ struct IntegratedTailscaleSection: View {
 
     @ViewBuilder
     private func accountRows(_ account: TailnetAccount) -> some View {
-        row(String(localized: "Account"), revealsAccount ? account.loginName : TailnetAccount.masked(account.loginName))
+        row(String(localized: "Account"), NetworkDetails.account(account.loginName, revealed: revealed.wrappedValue))
         if let name = account.tailnetName, name != account.loginName {
-            row(String(localized: "Tailnet"), revealsAccount || !name.contains("@") ? name : TailnetAccount.masked(name))
+            row(String(localized: "Tailnet"), NetworkDetails.tailnet(name, revealed: revealed.wrappedValue))
         }
-        Button(revealsAccount ? "Hide Account" : "Show Account") { revealsAccount.toggle() }
-            .accessibilityHint(Text(revealsAccount ? "Masks the account name again." : "Shows the full account name."))
+    }
+
+    /// An address of this node: hidden until the page reveals network details, then selectable with Copy.
+    private func addressRow(_ title: String, _ address: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(NetworkDetails.address(address, revealed: revealed.wrappedValue))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            if revealed.wrappedValue {
+                NetworkDetailsCopyButton(value: address)
+            }
+        }
     }
 
     private var signOutButton: some View {
@@ -112,7 +134,7 @@ struct IntegratedTailscaleSection: View {
             .confirmationDialog("Sign out of Tailscale?", isPresented: $confirmingSignOut) {
                 Button("Sign Out", role: .destructive) {
                     enabled = false
-                    revealsAccount = false
+                    revealed.wrappedValue = false
                     Task { await tailnet.signOut() }
                 }
             } message: {
