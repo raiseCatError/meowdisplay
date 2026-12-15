@@ -11,7 +11,9 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 **Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
 `integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
-Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is ready, not installed: `/Volumes/XcodeBuilds/QA/9000119` (SOURCE-SHA
+Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is **installed on the owner's Mac and iPhone** (2026-12-15 14:13, for the
+owner's manual QA; rollback `/Volumes/XcodeBuilds/QA/rollback-before-9000119`, mode 700, holds the phone
+node's key): `/Volumes/XcodeBuilds/QA/9000119` (SOURCE-SHA
 380516cc, PROVENANCE). MeowDisplay Dev.app and OpenSidecariOS.app are both 9000119, signed (team CZ8BW9J896);
 the framework matches pins.sh (4 patches) and `verify-app-bundle` passes for both. The binaries carry
 #418's, #419's and #420's code and patch 0004's marker.
@@ -310,7 +312,33 @@ pattern. It is not proven: no window positions were recorded, and the iPhone did
 frame IDs (it uses the system display layer, where they cannot be read), so even trial 3's 40 fps is not
 proven to be the pattern. Nothing in the logs points to an app defect, but Balanced's fps, bitrate and
 receipt latency (small static frames) say nothing about Balanced streaming. A rerun with the pattern
-visible needs the owner's approval. Harness fix: `test/perf-lab-fixture-visibility` (below). WARP was set back to disconnected afterwards, at the owner's
+visible needs the owner's approval. Harness fix: `test/perf-lab-fixture-visibility` (below).
+
+**Balanced rerun on 9000119, 2026-12-15 14:13 IST: PASS, with the test pattern visible** (owner-approved,
+5-minute limit; 4 min 11 s of phone time including the install; the owner left the window uncovered; WARP
+was disconnected). Results in `/Volumes/XcodeBuilds/QA/results/9000119-balanced`.
+
+| Measure | Trial 1 | Trial 2 | Trial 3 |
+| --- | --- | --- | --- |
+| Test-pattern visibility samples (#420) | 128, 0 hidden | 128, 0 hidden | 138, 0 hidden |
+| Pattern drawn (fps) | 59.9 | 59.7 | 60.0 |
+| Mac capture, frames admitted (fps) | 59.5 | 59.3 | 59.6 |
+| iPhone arrivals (fps) | 58.7 | 59.2 | 59.6 |
+| Video payload (Mbit/s) | 0.18 | 0.18 | 0.18 |
+| Frames dropped for send backpressure | 1 | 4 | 8 |
+
+- Whole case: route Remote / Built-In Tailscale (Mac: `requested=builtin actual=Remote node=true`), TCP,
+  round trip about 11 ms. Held 180 s with 0 reconnects. Receipts p50 10 ms, p95 99 ms (limit 350), max
+  244 ms; no second with p95 over 1 s.
+- The bitrate is low because the frame-counter pattern changes little between frames; it is not a limit.
+- The longest wait for a receipt (2.4 s) came at 14:17:28, after the measurement, when the UI test closed
+  the iPhone app.
+- macOS's front-app record agrees with the samples: MeowDisplay Dev (the pattern) was in front from
+  14:14:21 to the end, with no other app brought forward.
+- #420 on the device: every trial carried visibility samples (about four a second), the report printed
+  the visibility line, and all three trials counted as complete. Only the visible path ran on the device;
+  the hidden path (BLOCKED) is covered by unit tests.
+- This replaces 9000118's invalid Balanced figure (14 fps). WARP was set back to disconnected afterwards, at the owner's
 request.
 
 Candidate **9000117** from `integration/2.3-remote-candidate` 9eea3826 (18eeb46f + #415). It replaces
@@ -351,7 +379,9 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
 - [x] Section 5 physical QA passes on a QA build that includes #417: 9000118, builtin-latency and
-  builtin-balanced with WARP connected (2026-12-15).
+  builtin-balanced with WARP connected (2026-12-15). Balanced's frame rate was invalid there (pattern
+  hidden); rerun on 9000119 with the pattern visible: PASS, about 59 fps (section 5).
+- [ ] Owner's manual QA (`MANUAL-QA-2.3.md`) on 9000119, now installed on both devices.
 - [ ] #417 (R-029) is merged. R-029 itself is resolved and physically verified on 9000118 with WARP
   connected (Exclude-only mode, the configuration that failed); other VPNs were not tested.
 - [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
