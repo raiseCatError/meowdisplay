@@ -437,6 +437,28 @@ final class TailnetRelayTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.url.path))
         XCTAssertNoThrow(try directory.erase(), "logging out twice is not an error")
     }
+
+    /// The Mac apps aren't sandboxed: MeowDisplay, MeowDisplay Receiver and the Dev builds share one
+    /// Application Support, and each must keep its own node (its own key, name and sign-in).
+    func testEachMacAppKeepsItsOwnNodeState() throws {
+        let apps = ["com.raisecaterror.meowdisplay.mac", "com.raisecaterror.meowdisplay.mac.debug",
+                    "com.raisecaterror.meowdisplay.mac.receiver", "com.raisecaterror.meowdisplay.mac.receiver.debug"]
+        let directories = try apps.map { try TailnetStateDirectory.standard(name: TailnetStateDirectory.defaultName(bundleIdentifier: $0)).url }
+        XCTAssertEqual(Set(directories).count, apps.count, "no two Mac apps share a node directory")
+        for (app, directory) in zip(apps, directories) {
+            XCTAssertEqual(directory.lastPathComponent, app)
+            XCTAssertEqual(directory.deletingLastPathComponent().lastPathComponent, "Tailnet")
+        }
+        // Signing one app out erases only its own node.
+        XCTAssertNotEqual(try TailnetStateDirectory.standard(name: TailnetStateDirectory.defaultName(bundleIdentifier: apps[0])).url,
+                          try TailnetStateDirectory.standard(name: TailnetStateDirectory.defaultName(bundleIdentifier: apps[2])).url)
+        // Nothing usable as a path component falls back to the old name, never "..", "/" or empty.
+        for odd in [nil, "", "..", "a/b", "com.example/../x", "é.app"] {
+            XCTAssertEqual(TailnetStateDirectory.defaultName(bundleIdentifier: odd), "node", "\(odd ?? "nil")")
+        }
+        // The running test host has its own.
+        XCTAssertEqual(TailnetStateDirectory.defaultName(), Bundle.main.bundleIdentifier.map { TailnetStateDirectory.defaultName(bundleIdentifier: $0) } ?? "node")
+    }
 }
 
 private func write(_ fd: Int32, _ data: Data) {

@@ -110,6 +110,16 @@ final class RemoteAccessGuidanceTests: XCTestCase {
         XCTAssertFalse(ready.showsPrerequisitesExpanded)
     }
 
+    func testBuiltInRouteCompletesSetupWithoutASavedAddressOnlyForAPairedMac() {
+        let ready = RemoteAccessSetup(pairedPeerIDs: ["A", "B"], savedAddressPeerIDs: []) { $0 == "B" }
+        XCTAssertEqual(ready, .ready)
+        XCTAssertFalse(ready.showsPrerequisitesExpanded)
+        let forgotten = RemoteAccessSetup(pairedPeerIDs: ["A"], savedAddressPeerIDs: []) { $0 == "B" }
+        XCTAssertEqual(forgotten, .needsAddress)
+        let unpaired = RemoteAccessSetup(pairedPeerIDs: [], savedAddressPeerIDs: []) { _ in true }
+        XCTAssertEqual(unpaired, .needsPairing)
+    }
+
     func testSuggestionPrefersIPv4ThenANameThenIPv6() {
         let v4 = "100.101.102.103", v6 = "fd7a:115c:a1e0::1", name = "mac.tailnet-name.ts.net"
         XCTAssertEqual(RemoteAddressSuggestion.host(sharedNames: [name], sharedIPs: [v6, v4], saved: nil), v4)

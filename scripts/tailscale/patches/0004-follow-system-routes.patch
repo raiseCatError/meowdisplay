@@ -1,0 +1,35 @@
+--- a/tailscale.go
++++ b/tailscale.go
+@@ -28,6 +28,7 @@
+ 	"golang.org/x/sys/unix"
+ 	"tailscale.com/hostinfo"
+ 	"tailscale.com/ipn"
++	"tailscale.com/net/netns"
+ 	"tailscale.com/tsnet"
+ 	"tailscale.com/types/logger"
+ )
+@@ -371,9 +372,24 @@
+ }
+ 
+ var errServerClosed = errors.New("libtailscale: the server is closed")
++
++// followSystemRoutes leaves the node's own sockets (control, DERP, STUN, port
++// mapping, direct UDP paths) to the system's routes, as for any other app. By
++// default netns pins them to the physical default interface on Apple
++// platforms. That only keeps a node that owns a TUN device from routing its
++// own traffic back into itself; a tsnet node has none, and tailscaled turns
++// netns off the same way when it runs with userspace networking. Pinned
++// sockets bypass any other VPN, and one that refuses traffic outside its
++// tunnel (Cloudflare WARP, for one) refused every control and DERP
++// connection: the node never started. netns is process-wide; a process that
++// loads this library runs Tailscale only through it.
++//
++//go:noinline
++func followSystemRoutes() { netns.SetEnabled(false) }
+ 
+ //export TsnetNewServer
+ func TsnetNewServer() C.int {
++	followSystemRoutes()
+ 	servers.mu.Lock()
+ 	defer servers.mu.Unlock()
+ 

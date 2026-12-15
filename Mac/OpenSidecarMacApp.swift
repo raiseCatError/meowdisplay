@@ -33,6 +33,9 @@ struct OpenSidecarMacApp: App {
                 Button("Settings…") { MacSettingsWindow.show() }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(before: .appTermination) {
+                Button("Restart MeowDisplay") { AppRestart.request() }
+            }
         }
     }
 }
@@ -91,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // popping up unasked. Only an interactive launch opens it, and only
         // for the modes that need it to avoid stranding the user without a
         // menu-bar icon or Dock icon to bring the UI back.
-        if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
+        if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon || AppRestart.isRelaunch {
             MacSettingsWindow.show(offeringWhatsNew: false)   // the check below offers it, once calm
         }
         // What's New after an update: only at a launch the person made, and not over a device
@@ -106,7 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         // Built-In Tailscale (ADR-003): starts only if the person left it on.
-        IntegratedTailnet.launch(services: TailnetService.mac, deviceName: Host.current().localizedName ?? "Mac")
+        // The node's name ends in a tag of this Mac's pinned key, so paired devices find it by key.
+        IntegratedTailnet.launch(services: TailnetService.mac, deviceName: Host.current().localizedName ?? "Mac",
+                                 nodeTag: TrustStore.shared.ownSPKI().map(TrustStore.tailnetNodeTag(spki:)))
         // Use This Mac as a Display comes back only if the user left it on.
         controller.applyLaunchRole()
         EncoderWarmUp.start()
@@ -170,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         SenderController.shared.releaseKeepMacAvailable()
+        // Restart MeowDisplay: only now, when termination is certain, so a quit that is held up
+        // never leaves a second copy behind.
+        AppRestart.relaunchIfRequested()
     }
 
     // Background/Dock modes: opening the app again (Spotlight, Finder, Dock
@@ -1788,6 +1796,7 @@ final class SenderController: ObservableObject {
         }
         do {
             let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, TailnetAvailability.alpn)
             let params = NWParameters(tls: tls, tcp: tcp)
             params.includePeerToPeer = true
             params.allowLocalEndpointReuse = true
@@ -1906,6 +1915,13 @@ final class SenderController: ObservableObject {
                     let source = connection.currentPath?.remoteEndpoint ?? connection.endpoint
                     let relayedFrom = TailnetRoute.tailnetPeer(behind: source,
                                                                local: connection.currentPath?.localEndpoint)
+                    if TailnetAvailability.negotiated(on: connection) {
+                        guard relayedFrom != nil, AutomaticRemoteAccessPreference.isEnabled(.sender),
+                              Self.resolvePinnedPeerID(from: connection) != nil else { connection.cancel(); return }
+                        connection.send(content: TailnetAvailability.acknowledgement,
+                                        completion: .contentProcessed { _ in connection.cancel() })
+                        return
+                    }
                     let observedHost = TailnetRoute.dialBackHost(observed: source, relayedFrom: relayedFrom)
                     let overTunnel = relayedFrom != nil || Self.arrivedOverTunnel(connection.currentPath)
                     self.readRemoteConnectRequestIntent(from: connection) { [weak self] intent in
@@ -3555,6 +3571,26 @@ final class SenderController: ObservableObject {
 
     func disconnectAll() {
         sessions.forEach { disconnect($0) }
+    }
+
+    /// Restart MeowDisplay (`AppRestart`): every session says goodbye and is torn down, as with
+    /// Disconnect, then `completion` runs. `MacSender.disconnect` bounds each goodbye to a second.
+    func endAllSessions(completion: @escaping @MainActor @Sendable () -> Void) {
+        let group = DispatchGroup()
+        for session in sessions {
+            group.enter()
+            Log.info("restart: ending session=\(session.id)")
+            // As Disconnect: no auto-connect dials the device again before the app quits.
+            autoConnectPolicy.suppress(identifiers(for: session))
+            session.sender.disconnect { [weak self, weak session] in
+                defer { group.leave() }
+                guard let self, let session else { return }
+                self.end(session)
+            }
+        }
+        group.notify(queue: .main) {
+            MainActor.assumeIsolated { completion() }
+        }
     }
 
     /// Restart a session that failed to start (its pipeline is already

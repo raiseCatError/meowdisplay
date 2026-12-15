@@ -19,27 +19,40 @@ struct RemoteAccessSettingsView: View {
     /// Preselects a paired Mac in the editor (e.g. from a Home remote row's menu).
     var initialPeerID: String?
 
+    @State private var showsManualAddress = false
     @State private var showsPrerequisites: Bool
+    /// Show Network Details (`NetworkDetails`): hidden by default, again whenever this page closes.
+    @State private var revealsNetworkDetails = false
     @Environment(\.settingsHighlight) private var highlight
 
     init(receiver: StreamReceiver, initialPeerID: String? = nil) {
         self.receiver = receiver
         self.initialPeerID = initialPeerID
+        _showsManualAddress = State(initialValue: initialPeerID != nil)
         _showsPrerequisites = State(initialValue: Self.currentSetup().showsPrerequisitesExpanded)
     }
 
     private static func currentSetup() -> RemoteAccessSetup {
-        RemoteAccessSetup(pairedPeerIDs: TrustStore.shared.pinnedPeers().map(\.peerID),
-                          savedAddressPeerIDs: Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole)))
+        RemoteAccessSetup(pairedPeerIDs: TrustStore.receiverRole.pinnedPeers().map(\.peerID),
+                          savedAddressPeerIDs: Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole))) { peerID in
+            AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.cachedPin(for: peerID))?
+                .requiresBuiltIn == true
+        }
     }
 
     var body: some View {
         SettingsForm {
+            if let tailnet = TailnetRoute.current {
+                Section("Built-In Tailscale") {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                }
+                PairedMacReadinessSection(tailnet: tailnet)
+            }
             Section {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
                     if TailnetRoute.current != nil {
                         // This build has Built-In Tailscale: no other app is needed on this device.
-                        prerequisite("network", "Turn on Built-In Tailscale below, or use the Tailscale app, on this \(deviceKind) and on your Mac. Sign in on both to the same tailnet, or one allowed to reach the other.")
+                        prerequisite("network", "Turn on Built-In Tailscale here and on your Mac, or use the Tailscale app. Sign in on both devices to the same tailnet, or one allowed to reach the other.")
                         prerequisite("power", "Keep Tailscale on, on both devices.")
                     } else {
                         prerequisite("network", "Install Tailscale on your Mac and on this \(deviceKind), and sign in on both. They need to be on the same tailnet, or allowed to reach each other.")
@@ -64,13 +77,19 @@ struct RemoteAccessSettingsView: View {
                 }
                 .settingsAnchor("remoteAccessPrerequisites")
             } footer: {
-                Text("MeowDisplay doesn't install, sign in to or change Tailscale. An address only finds your Mac; the pairing decides who it is, and every connection still needs it.")
+                if TailnetRoute.current != nil {
+                    Text("For automatic setup, sign in to Built-In Tailscale on both paired devices and keep address sharing on. You can then connect from Home without entering an address.")
+                } else {
+                    Text("Once both devices are on Tailscale, save your paired Mac’s address under Manual Address.")
+                }
             }
 
             Section {
-                RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                DisclosureGroup("Manual Address", isExpanded: $showsManualAddress) {
+                    RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                }
             } header: {
-                Text("Address")
+                Text("Advanced")
             } footer: {
                 Text("Your Mac's Tailscale address or MagicDNS name. On the Mac, Settings → Remote Access → Check Tailscale shows both.")
             }
@@ -78,8 +97,8 @@ struct RemoteAccessSettingsView: View {
             Section {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
-                if !RemoteAddressSuggestion.connectsAutomatically {
-                    Text("On iPhone and iPad, Remote Access connects with the address saved above. Addresses your Mac shared appear there under Shared by Your Mac, and one is used only after you save it.")
+                if TailnetRoute.current != nil {
+                    Text("Connect checks your paired Mac’s identity before using its built-in route. A saved address is a fallback when that route is unavailable.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -87,13 +106,6 @@ struct RemoteAccessSettingsView: View {
                 Text("Automatic")
             }
 
-            if let tailnet = TailnetRoute.current {
-                Section {
-                    IntegratedTailscaleSection(tailnet: tailnet)
-                } header: {
-                    Text("Built-In Tailscale")
-                }
-            }
 
             Section {
                 Text("To pair a Mac that isn't on this Wi-Fi, first choose Settings → Devices → Open Pair over Remote on the Mac. Then, on Home, choose Remote Access → Pair over Remote and enter the Mac's address.")
@@ -113,6 +125,7 @@ struct RemoteAccessSettingsView: View {
                 .settingsAnchor("remoteAccessHelp")
             }
         }
+        .environment(\.networkDetailsRevealed, $revealsNetworkDetails)
         .navigationTitle(MobileSettingsCategory.remoteAccess.title)
         // A search result for Before You Start opens it, even after setup closed it.
         .onAppear { if highlight == "remoteAccessPrerequisites" { showsPrerequisites = true } }
@@ -144,6 +157,7 @@ struct RemoteEndpointEditorView: View {
     @State private var savedConfirmation = false
     /// Bumped when the saved address changes, so the (non-observable) store is re-read.
     @State private var storeRevision = 0
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     private var pairedMacs: [(peerID: String, displayName: String)] {
         TrustStore.shared.pinnedPeers()
@@ -203,6 +217,7 @@ struct RemoteEndpointEditorView: View {
                         ForEach(candidates) { candidate in
                             sharedAddressRow(candidate)
                         }
+                        NetworkDetailsToggle()
                         Text("Last shared \(entry.updatedAt, format: .relative(presentation: .named)). An address only finds your Mac; whether it answers shows when you connect.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -242,12 +257,23 @@ struct RemoteEndpointEditorView: View {
         }
     }
 
-    /// One shared address: where it comes from, and a tap that fills it in (never saves it).
-    @ViewBuilder
+    /// One shared address: where it comes from, and a tap that fills it in (never saves it). The
+    /// address itself shows, with Copy, only while the page reveals network details.
     private func sharedAddressRow(_ candidate: RemoteAddressCandidate) -> some View {
+        HStack {
+            sharedAddressFillIn(candidate)
+            if revealed.wrappedValue {
+                NetworkDetailsCopyButton(value: candidate.host)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sharedAddressFillIn(_ candidate: RemoteAddressCandidate) -> some View {
         let label = HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: candidate.host).textSelection(.enabled)
+                Text(verbatim: NetworkDetails.address(candidate.host, revealed: revealed.wrappedValue))
+                    .textSelection(.enabled)
                 Text(candidate.source.label).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -350,5 +376,55 @@ struct RemoteAccessHelpView: View {
         }
         .navigationTitle("If Remote Access Doesn't Connect")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Whether each paired Mac is reachable over Built-In Tailscale now, and if not, what was found.
+private struct PairedMacReadinessSection: View {
+    @ObservedObject var tailnet: IntegratedTailnet
+    @AppStorage(AutomaticRemoteAccessPreference.key(.receiverRole)) private var sharingEnabled = true
+    @State private var refresh = 0
+
+    var body: some View {
+        let macs = TrustStore.receiverRole.pinnedPeers()
+        if sharingEnabled, case .running = tailnet.phase, !macs.isEmpty {
+            Section {
+                ForEach(macs, id: \.peerID) { mac in
+                    row(name: mac.displayName, peerID: mac.peerID)
+                }
+            } header: {
+                Text("Your Macs")
+            }
+            .id(refresh)
+            .onReceive(NotificationCenter.default.publisher(for: PairedNodeVerifier.didVerify).receive(on: RunLoop.main)) { _ in
+                refresh += 1
+            }
+        }
+    }
+
+    private func row(name: String, peerID: String) -> some View {
+        let ready = AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.cachedPin(for: peerID))?
+            .requiresBuiltIn == true
+        let (symbol, status, color): (String, LocalizedStringKey, Color) = {
+            if ready { return ("checkmark.circle.fill", "Ready", .green) }
+            switch PairedNodeVerifier.finding(forPeerID: peerID) {
+            case .checking?, nil: return ("ellipsis.circle", "Looking for this Mac…", .secondary)
+            case .notAnswering?: return ("exclamationmark.circle", "Found, but MeowDisplay isn't answering. Open it on the Mac and turn on Remote Access.", .orange)
+            case .notFound?: return ("questionmark.circle", "Not on your tailnet. Turn on Built-In Tailscale on the Mac and sign in to the same tailnet.", .secondary)
+            }
+        }()
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

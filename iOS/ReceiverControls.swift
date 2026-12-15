@@ -1132,6 +1132,12 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// than a system material card — it has to read over live video without
     /// frosting the desktop behind it.
     private func chip(selected: Bool) -> some View {
+        GlassBackground(shape: Circle(), tint: selected ? .white : .black.opacity(0.55)) {
+            classicChip(selected: selected)
+        }
+    }
+
+    private func classicChip(selected: Bool) -> some View {
         Circle()
             .fill(.ultraThinMaterial)
             .opacity(selected ? 0.9 : 0.45)
@@ -1725,12 +1731,14 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
         let segmented = !placement.isBeside
         return ZStack(alignment: .topLeading) {
             if segmented {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.45)
-                    .overlay(Capsule().fill(Color.white.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                GlassBackground(shape: Capsule(), tint: .black.opacity(0.55)) {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .opacity(0.45)
+                        .overlay(Capsule().fill(Color.white.opacity(0.07)))
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                }
                     .opacity(available ? 1 : 0.38)
                     .frame(width: frame.width, height: frame.height)
                     .accessibilityHidden(true)
@@ -3097,6 +3105,16 @@ struct PadChip: View {
     let onRail: Bool
 
     var body: some View {
+        // Liquid Glass: a floating disc is glass. A key on a rail stays quiet (the rail is the
+        // surface) and a selected one stays solid white.
+        if onRail || selected {
+            classicFace
+        } else {
+            GlassBackground(shape: Circle(), tint: .black.opacity(0.35), interactive: true) { classicFace }
+        }
+    }
+
+    private var classicFace: some View {
         Circle()
             .fill(selected ? Color.white.opacity(0.92)
                            : (onRail ? Color.white.opacity(0.12) : Color(white: 0.2).opacity(0.88)))
@@ -3144,14 +3162,17 @@ private struct ArrowKeypadModifierKey: View {
                         .fill(Color.white.opacity(on ? 0.9 : 0))
                         .padding(3)
                 } else {
-                    RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .opacity(on ? 0.95 : 0.45)
-                        .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
-                            .fill(on ? Color.white.opacity(0.9) : Color.white.opacity(0.07)))
-                        .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
-                            .strokeBorder(.white.opacity(on ? 0.7 : 0.28), lineWidth: on ? 1 : 0.5))
-                        .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                    GlassBackground(shape: RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous),
+                                    tint: on ? .white : .black.opacity(0.55)) {
+                        RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .opacity(on ? 0.95 : 0.45)
+                            .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                                .fill(on ? Color.white.opacity(0.9) : Color.white.opacity(0.07)))
+                            .overlay(RoundedRectangle(cornerRadius: size.height * 0.3, style: .continuous)
+                                .strokeBorder(.white.opacity(on ? 0.7 : 0.28), lineWidth: on ? 1 : 0.5))
+                            .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                    }
                 }
             }
             // A small dot under the symbol while it's on, so the state reads
@@ -3204,13 +3225,16 @@ struct ControlTray: View {
     var body: some View {
         GeometryReader { proxy in
             let radius = min(proxy.size.width, proxy.size.height) / 2
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.black.opacity(0.32)))
-                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
-                .environment(\.colorScheme, .dark)
+            GlassBackground(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+                            tint: .black.opacity(0.32)) {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.black.opacity(0.32)))
+                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+            }
+            .environment(\.colorScheme, .dark)
         }
     }
 }
@@ -3668,13 +3692,15 @@ private struct TrayChipButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(.white)
             .background(
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.45)
-                    .overlay(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.3 : 0.07)))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
-                    .frame(width: faceDiameter, height: faceDiameter)
-                    .shadow(color: .black.opacity(0.28), radius: 5, y: 1))
+                GlassBackground(shape: Circle(), tint: .black.opacity(configuration.isPressed ? 0.3 : 0.55)) {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(0.45)
+                        .overlay(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.3 : 0.07)))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+                }
+                .frame(width: faceDiameter, height: faceDiameter))
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
             .animation(.snappy(duration: 0.12), value: configuration.isPressed)
     }

@@ -11,6 +11,8 @@ import SwiftUI
 /// out of scope for this milestone.
 struct RemoteAccessSettingsView: View {
     @ObservedObject var controller: SenderController
+    /// Show Network Details (`NetworkDetails`): hidden by default, again when Settings closes.
+    @State private var revealsNetworkDetails = false
 
     private var remoteEntries: [SenderController.ActiveDisplayEntry] {
         controller.activeDisplayEntries.filter { $0.route == .remote }
@@ -58,6 +60,9 @@ struct RemoteAccessSettingsView: View {
             #endif
         }
         .formStyle(.grouped)
+        .environment(\.networkDetailsRevealed, $revealsNetworkDetails)
+        // The Settings window is kept when closed: hide the details for the next time it opens.
+        .onHostingWindowClose { revealsNetworkDetails = false }
     }
 }
 
@@ -76,6 +81,7 @@ struct RemoteEndpointEditorView: View {
     @State private var port = String(WireCrypto.tlsPort)
     @State private var errorMessage: String?
     @State private var savedConfirmation = false
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     private var pairedPeers: [(peerID: String, displayName: String)] {
         TrustStore.shared.pinnedPeers()
@@ -142,11 +148,23 @@ struct RemoteEndpointEditorView: View {
                     Text(statusText).font(.caption).foregroundStyle(.secondary)
                 }
                 if let reportedHost {
-                    Text("Found automatically: \(reportedHost). An address you save here is used instead.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if revealed.wrappedValue {
+                        HStack {
+                            Text("Found automatically: \(reportedHost). An address you save here is used instead.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            NetworkDetailsCopyButton(value: reportedHost)
+                        }
+                    } else {
+                        Text("Found automatically. An address you save here is used instead.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    NetworkDetailsToggle()
+                        .controlSize(.small)
                 }
 
-                TailscaleSuggestionsView(deviceName: pairedPeers.first { $0.peerID == peerID }?.displayName ?? "") { suggested in
+                TailscaleSuggestionsView(deviceName: pairedPeers.first { $0.peerID == peerID }?.displayName ?? "",
+                                         offersDetailsToggle: reportedHost == nil) { suggested in
                     host = suggested
                     port = String(WireCrypto.tlsPort)
                 }
@@ -221,6 +239,7 @@ struct RemoteEndpointEditorView: View {
 private struct TailscaleThisMacView: View {
     @State private var outcome: TailscaleCLI.Outcome?
     @State private var checking = false
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     var body: some View {
         Text("If this Mac and your device both use Tailscale, enter this Mac's Tailscale name on the device (Remote Access → Add Remote Mac). MeowDisplay reads Tailscale's status only when you check, and never changes Tailscale.")
@@ -231,6 +250,10 @@ private struct TailscaleThisMacView: View {
             if let node = status.selfNode {
                 if let dns = node.dnsName { copyRow("MagicDNS name", dns) }
                 if let ipv4 = node.ipv4 { copyRow("Tailscale IPv4", ipv4) }
+                if node.dnsName != nil || node.ipv4 != nil {
+                    NetworkDetailsToggle()
+                        .controlSize(.small)
+                }
             } else {
                 Text("Tailscale is running but didn't report this Mac.").font(.caption).foregroundStyle(.secondary)
             }
@@ -254,12 +277,12 @@ private struct TailscaleThisMacView: View {
     private func copyRow(_ title: String, _ value: String) -> some View {
         LabeledContent(title) {
             HStack {
-                Text(value).textSelection(.enabled).font(.body.monospaced())
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(value, forType: .string)
+                if revealed.wrappedValue {
+                    Text(value).textSelection(.enabled).font(.body.monospaced())
+                    NetworkDetailsCopyButton(value: value)
+                } else {
+                    Text(NetworkDetails.hiddenText).foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
             }
         }
     }
@@ -270,9 +293,12 @@ private struct TailscaleThisMacView: View {
 /// the address never replaces the pairing that authenticates every session.
 private struct TailscaleSuggestionsView: View {
     let deviceName: String
+    /// False when the section already offers Show Network Details (one switch per section).
+    let offersDetailsToggle: Bool
     let onUse: (String) -> Void
     @State private var outcome: TailscaleCLI.Outcome?
     @State private var checking = false
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     var body: some View {
         HStack {
@@ -294,15 +320,22 @@ private struct TailscaleSuggestionsView: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(node.hostName == "localhost" ? (node.dnsName?.components(separatedBy: ".").first ?? node.hostName) : node.hostName)
-                        Text([node.preferredHost, node.os, node.online ? String(localized: "online") : String(localized: "offline")]
+                        Text([revealed.wrappedValue ? node.preferredHost : nil, node.os,
+                              node.online ? String(localized: "online") : String(localized: "offline")]
                             .compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                     Spacer()
                     if let host = node.preferredHost {
+                        if revealed.wrappedValue { NetworkDetailsCopyButton(value: host) }
                         Button("Use") { onUse(host) }.controlSize(.small)
                     }
                 }
+            }
+            if offersDetailsToggle, candidates.contains(where: { $0.preferredHost != nil }) {
+                NetworkDetailsToggle()
+                    .controlSize(.small)
             }
         case .notInstalled:
             Text("Tailscale isn't installed on this Mac.").font(.caption).foregroundStyle(.secondary)

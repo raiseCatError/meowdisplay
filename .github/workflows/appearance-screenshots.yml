@@ -1,0 +1,83 @@
+name: Appearance screenshots
+
+# Screenshots of Classic and Liquid Glass on iPhone and iPad simulators, for reviewing a change to
+# the receiver's look. Only on a pull request labelled `screenshots`, so it spends no macOS
+# minutes otherwise. Nothing here gates a merge; the Tests workflow does that.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appearance-screenshots-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'screenshots') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Xcode (.xcode-version)
+        run: scripts/ci/select-xcode.sh
+      - name: Install XcodeGen (pinned, scripts/ci/xcodegen.env)
+        run: scripts/ci/install-xcodegen.sh
+      - name: Generate project
+        run: xcodegen generate
+      - name: Resolve Swift packages
+        run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
+      - name: Build the receiver and its UI tests for the Simulator
+        run: |
+          xcodebuild build-for-testing \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -project MeowDisplay.xcodeproj \
+            -scheme OpenSidecariOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=""
+      - name: Screenshots on iPhone and iPad
+        run: |
+          set -uo pipefail
+          xctestrun=$(ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun | head -1)
+          mkdir -p "$RUNNER_TEMP/shots"
+          status=0
+          for model in "iPhone 17 Pro" "iPad Pro 13-inch (M5)"; do
+            # The newest available iOS runtime that supports this model (the JSON lists every platform).
+            read -r type runtime < <(xcrun simctl list -j devicetypes runtimes | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin); m = sys.argv[1]
+          t = [x["identifier"] for x in d["devicetypes"] if x["name"] == m]
+          r = [x for x in d["runtimes"] if x.get("isAvailable") and x.get("platform") == "iOS"
+               and t and any(s.get("identifier") == t[0] for s in x.get("supportedDeviceTypes", []))]
+          r.sort(key=lambda x: [int(p) for p in x["version"].split(".")])
+          print(t[0] if t else "-", r[-1]["identifier"] if r else "-")' "$model")
+            if [[ "$type" == - || "$runtime" == - ]]; then echo "::warning::no iOS simulator for $model"; continue; fi
+            echo "$model: $type on $runtime"
+            udid=$(xcrun simctl create "shots-$RANDOM" "$type" "$runtime")
+            xcrun simctl boot "$udid"
+            xcrun simctl bootstatus "$udid" -b
+            slug=$(echo "$model" | tr -cs 'A-Za-z0-9' '-')
+            xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
+              -only-testing:OpenSidecariOSUITests/AppearanceScreenshotTests \
+              -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 600 || status=1
+            mkdir -p "$RUNNER_TEMP/shots/$slug"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$slug.xcresult" \
+              --output-path "$RUNNER_TEMP/shots/$slug" || status=1
+            xcrun simctl delete "$udid"
+          done
+          ls -R "$RUNNER_TEMP/shots" | head -80
+          [[ -n "$(find "$RUNNER_TEMP/shots" -name '*.png' -print -quit)" ]] || { echo "::error::no screenshots"; status=1; }
+          exit "$status"
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appearance-screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 7

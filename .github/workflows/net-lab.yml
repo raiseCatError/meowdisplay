@@ -1,0 +1,74 @@
+name: net-lab
+
+# tools/net-lab on a hosted Mac: the delivery window of three refs over the real built-in
+# Tailscale path behind a shaped relay, steady and across a 12 s outage (longer than the window's
+# 10 s round-trip span). Only on a pull request labelled `net-lab`; it gates nothing. The pinned
+# libtailscale build (scripts/tailscale/build-libtailscale.sh, checksum-verified Go) runs here, not
+# on a developer's disk.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-lab-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  net-lab:
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'net-lab') }}
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select Xcode (.xcode-version)
+        run: scripts/ci/select-xcode.sh
+      - name: Build the pinned macOS MeowTailnet.framework
+        run: scripts/tailscale/build-libtailscale.sh "$RUNNER_TEMP/ts" macos
+      - name: Window under steady and outage links
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Codex's first receipt-idle commit (zero budget after expiry), for comparison.
+          NETLAB_EXTRA_REFS: 49d6f129a382f4540d37d04a717299a15cf4a57f
+        run: |
+          set -euo pipefail
+          export NETLAB_FRAMEWORK="$RUNNER_TEMP/ts/macos/MeowTailnet.framework/MeowTailnet"
+          export NETLAB_GOROOT=$(ls -d "$RUNNER_TEMP"/ts/.work/go*/go | head -1)
+          export NETLAB_GOPATH="$RUNNER_TEMP/ts/.work/gopath" NETLAB_WORK="$RUNNER_TEMP/netlab"
+          export NETLAB_TAILNET_REF="$HEAD_SHA" GOPROXY=off
+          out="$RUNNER_TEMP/netlab-results.txt"
+          refs="$BASE ${NETLAB_EXTRA_REFS:-} $HEAD_SHA"
+          for ref in $refs; do
+            for shape in steady outage; do
+              steps=""; [[ $shape == outage ]] && steps="10:pause12000"
+              MEOW_STEPS="$steps" NETLAB_ARMED=1 tools/net-lab/run.sh "$ref" "$shape-${ref:0:8}" 6000 150 96 \
+                < tools/net-lab/cases/idle-recovery.txt | tee -a "$out"
+            done
+          done
+          # The Mac goes still for longer than the window's span after the path slowed (#401).
+          for ref in $refs; do
+            MEOW_STEPS="6:delay150,10:idle12000" NETLAB_ARMED=1 tools/net-lab/run.sh "$ref" "idle-${ref:0:8}" 6000 75 96 \
+              < tools/net-lab/cases/sender-idle.txt | tee -a "$out"
+          done
+          { echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Fail closed: a probe that failed, or a run that measured nothing, is not a result.
+          if grep -q '^probe failed' "$out" || ! grep -q '^tailnet ' "$out"; then
+            echo "::error::net-lab probes failed; see probe.stderr in the net-lab artifact"; exit 1
+          fi
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-lab
+          path: |
+            ${{ runner.temp }}/netlab-results.txt
+            ${{ runner.temp }}/netlab/*/probe.stderr
+            ${{ runner.temp }}/netlab/*/build.log
+            ${{ runner.temp }}/netlab/*/control.log
+          retention-days: 14

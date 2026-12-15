@@ -288,6 +288,7 @@ targets:
       - Shared/RouteTestPolicy.swift
       - Mac/WakeInspector.swift
       - Mac/AppPresentation.swift
+      - Mac/AppRestartPolicy.swift
       - Mac/StartAtLoginPolicy.swift
       - Mac/MirrorDisplaySelection.swift
       - Mac/DisplayModeAssignment.swift
@@ -310,6 +311,7 @@ targets:
       - Shared/LibTailscaleNode.swift
       - Shared/IntegratedTailnet.swift
       - Shared/TailnetRoute.swift
+      - Shared/NetworkDetails.swift
       - Shared/QATestHooks.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift

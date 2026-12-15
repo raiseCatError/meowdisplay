@@ -19,10 +19,15 @@ LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # damaged record; a closed server publishes no new listener and starts nothing (every call that
 # can start it passes a gate that TsnetClose closes and waits for, and TsnetClose cancels TsnetUp);
 # lastErr is guarded. Not filed upstream yet.
+# 0004: the node's own sockets follow the system's routes (netns off, as tailscaled does with
+# userspace networking). Pinned to the physical interface, they bypassed another VPN, and one that
+# refuses traffic outside its tunnel (Cloudflare WARP) refused every control and DERP connection:
+# the node never started (QA build 9000117, 2026-12-15). Not filed upstream yet.
 PATCHES=(
   0001-fd-ownership.patch=bb49bbb9c8e639fe48c0035b58a036d2aafc288a41c18f36a187b192fc49256b
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
   0003-accept-in-flight.patch=3fd48b379a6929e0944e968a8db44642ae738dd6687993c73685ebaedc8642a8
+  0004-follow-system-routes.patch=a59c4a5f7cbe2dd3842b6639a2685d6c204cd0585bf7662285f9b544fab3a6df
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
 # so a build that recorded a patch it did not apply fails there. build-libtailscale.sh refuses a
@@ -31,6 +36,7 @@ PATCH_SYMBOLS=(
   0001-fd-ownership.patch=main.recvAcceptRecord
   0002-listener-cleanup.patch='main.(*listener).cleanup'
   0003-accept-in-flight.patch='main.(*listener).sendConn'
+  0004-follow-system-routes.patch=main.followSystemRoutes
 )
 # The oldest systems the framework runs on: Go 1.27 needs macOS 13; the iOS apps need 16.4.
 MACOS_TARGET=13.0   # the Go 1.27 floor; the sender needs 14.0, the Mac receiver 12.0 (gated at run time)

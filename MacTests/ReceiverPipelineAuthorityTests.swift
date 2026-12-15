@@ -256,6 +256,36 @@ final class ReceiverPipelineAuthorityTests: XCTestCase {
         await stopRecovery(pipeline)
     }
 
+    func testTurningOffAutoReconnectStopsExtendedRecoveryAfterQuickAttemptsFail() async {
+        let host = PipelineTestHost()
+        host.remoteEligible.withLock { $0 = true }
+        let pipeline = host.makePipeline(reconnectDelayScale: 0.01)
+        await establishSession(pipeline, host: host, peerID: "mac-A")
+        await pipeline.setConnected(false)
+        let started = await eventually(timeout: 5) { await pipeline.remoteRecoveryActive }
+        XCTAssertTrue(started)
+        host.context.update { $0.autoReconnectPreferenceEnabled = false }
+        await pipeline.cancelAutomaticRecoveryIfNeeded()
+        let active = await pipeline.remoteRecoveryActive
+        XCTAssertFalse(active)
+        await stopRecovery(pipeline)
+    }
+
+    func testDormantRecoveryReleasesItsMonitorWithoutANetworkChange() async {
+        let host = PipelineTestHost()
+        host.remoteEligible.withLock { $0 = true }
+        let config = RemoteRecoveryPolicy.Config(backoffWindowMs: 0, networkWindowMs: 500)
+        let pipeline = host.makePipeline(reconnectDelayScale: 0.01, remoteRecoveryConfig: config)
+        await establishSession(pipeline, host: host, peerID: "mac-A")
+        await pipeline.setConnected(false)
+        let started = await eventually(timeout: 5) { await pipeline.remoteRecoveryActive }
+        XCTAssertTrue(started)
+        let stopped = await eventually(timeout: 3) { await !pipeline.remoteRecoveryActive }
+        XCTAssertTrue(stopped)
+        XCTAssertTrue(host.recoveryKnocks.isEmpty)
+        await stopRecovery(pipeline)
+    }
+
     func testNoExtendedRecoveryWithoutASavedRemoteAddress() async throws {
         let host = PipelineTestHost()
         let pipeline = host.makePipeline(reconnectDelayScale: 0.05)
@@ -681,7 +711,8 @@ private final class PipelineTestHost: Sendable {
 
     /// `reconnectDelayScale` below 1 shortens the quick reconnect attempts, for tests that only
     /// need them to run out; their number and order are unchanged.
-    func makePipeline(reconnectDelayScale: Double = 1) -> ReceiverPipelineActor {
+    func makePipeline(reconnectDelayScale: Double = 1,
+                      remoteRecoveryConfig: RemoteRecoveryPolicy.Config = .init()) -> ReceiverPipelineActor {
         let context = self.context
         let uiEffects = ReceiverPipelineActor.UIEffects(
             publishSessionSnapshot: { _ in },
@@ -731,7 +762,7 @@ private final class PipelineTestHost: Sendable {
         return ReceiverPipelineActor(
             queue: queue, sendTargetBox: StreamReceiver.SendTargetBox(), reconnectContext: context,
             uiEffects: uiEffects, hostEffects: hostEffects, framePipeline: framePipeline,
-            reconnectDelayScale: reconnectDelayScale)
+            reconnectDelayScale: reconnectDelayScale, remoteRecoveryConfig: remoteRecoveryConfig)
     }
 }
 

@@ -610,7 +610,7 @@ final class PerformanceLabRunTests: XCTestCase {
         "sender", "commit", "context", "index", "status", "issues", "unit", "side", "timebase", "source", "caveat",
         "scenarioID", "trialIndex", "requestedWindows", "measuredSeconds", "windows", "sequence", "offsetSeconds",
         "durationSeconds", "snapshot", "verdict", "stages", "counters", "gaps", "receiverSummaries", "summary", "fixture",
-        "drawnFrames", "drawInterval", "sum", "min", "buckets", "frameIDUniqueFPS",
+        "drawnFrames", "drawInterval", "visibility", "hiddenSamples", "maxCoveredShare", "sum", "min", "buckets", "frameIDUniqueFPS",
         "frameIDDuplicates", "frameIDMissing", "frameIDUnreadable", "frameIDUnexamined", "frameIDIntervalP95Ms",
         "receiverAlignment", "receiverCounting", "receiverWindowsMissed", "expectedRestarts", "restartUnmeasuredSeconds",
         "windowSeriesID", "windowSequence", "peerWindowSequenceAtStart",

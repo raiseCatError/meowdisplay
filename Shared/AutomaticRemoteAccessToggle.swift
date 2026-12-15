@@ -22,6 +22,9 @@ struct AutomaticRemoteAccessToggle: View {
         Toggle(isOn: Binding(get: { enabled }, set: { newValue in
             enabled = newValue
             AutomaticRemoteAccessPreference.set(newValue, role)
+            if peers == .macs {
+                if newValue { PairedNodeVerifier.check() } else { PairedNodeVerifier.invalidate() }
+            }
         })) {
             switch peers {
             case .devices: Text("Share Tailscale Addresses with Paired Devices")

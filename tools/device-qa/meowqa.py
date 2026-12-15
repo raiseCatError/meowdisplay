@@ -555,6 +555,11 @@ def run_case(name, case, args, udid, out_dir):
         ended = [e for e in read_journal(journal) if e["event"] == "session" and e.get("state") == "ended"]
         if ended and done and ended[0]["t"] < done[-1]["t"]:
             result["reasons"].append("the session ended before the Performance Lab finished")
+    hidden = fixture_hidden_trials(bundle)
+    if hidden:
+        # The capture measured whatever covered the test pattern: neither a pass nor a product failure.
+        return finish("BLOCKED", "the test pattern was hidden (covered, off screen or on another Space) in trial(s) %s: "
+                      "its numbers are not valid; keep it visible and rerun" % ", ".join(map(str, hidden)))
     limits = case.get("limits", {})
     lat = result["latency"]
     for key, limit in limits.items():
@@ -562,6 +567,23 @@ def run_case(name, case, args, udid, out_dir):
         if value is None or value > limit:
             result["reasons"].append("%s = %s (limit %s)" % (key, value, limit))
     return finish("PASS" if not result["reasons"] else "FAIL")
+
+
+def fixture_hidden_trials(bundle):
+    """Trials of a Performance Lab bundle that the app flagged fixtureHidden."""
+    if not bundle or not os.path.isdir(bundle):
+        return []
+    hidden = []
+    for name in sorted(os.listdir(bundle)):
+        if re.fullmatch(r"trial-\d+\.json", name):
+            try:
+                with open(os.path.join(bundle, name)) as f:
+                    trial = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if "fixtureHidden" in trial.get("issues", []):
+                hidden.append(trial.get("trialIndex"))
+    return hidden
 
 
 def cmd_run(args):

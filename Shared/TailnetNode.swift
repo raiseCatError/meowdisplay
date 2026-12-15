@@ -33,6 +33,7 @@ struct TailnetPeer: Equatable, Sendable {
     /// The MagicDNS name, without the trailing dot, if the tailnet has MagicDNS.
     var dnsName: String?
     var online: Bool
+    var nodeID: String? = nil
 }
 
 /// A node's state and the peers it can see.
@@ -60,6 +61,25 @@ struct TailnetStatus: Equatable, Sendable {
     var peers: [TailnetPeer] = []
     /// While running: the signed-in account, when the node reports it.
     var account: TailnetAccount?
+
+    var ownNodeID: String? = nil
+
+    /// Resolve a hint learned over an admitted session against this node's current network map.
+    /// Older peers report only addresses. A known ID must never fall back to a reassigned IP.
+    func reportedNodeHost(id: String?, addresses: [String]) -> String? {
+        guard case .running = state else { return nil }
+        let peer: TailnetPeer?
+        if let id {
+            peer = peers.first { $0.nodeID == id }
+        } else {
+            peer = addresses.lazy.compactMap { self.peer(for: $0) }.first
+        }
+        // A signed-out or recreated node can linger in the map. It must not hide an
+        // online replacement from discovery or take precedence over a manual route.
+        guard let peer, peer.online else { return nil }
+        let allowed = TailnetEndpointFilter.filter(names: [], addresses: peer.addresses).addresses
+        return allowed.first { !$0.contains(":") } ?? allowed.first
+    }
 
     /// Whether `host` (an address or MagicDNS name) is a peer this node can reach.
     func peer(for host: String) -> TailnetPeer? {
@@ -116,12 +136,28 @@ extension TailnetNode {
 struct TailnetStateDirectory: Sendable {
     let url: URL
 
-    /// `<Application Support>/MeowDisplay/Tailnet/<name>` in the app's own container.
-    static func standard(name: String = "node") throws -> TailnetStateDirectory {
+    /// `<Application Support>/MeowDisplay/Tailnet/<name>`.
+    static func standard(name: String = defaultName()) throws -> TailnetStateDirectory {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
         return TailnetStateDirectory(url: base.appendingPathComponent("MeowDisplay/Tailnet", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true))
+    }
+
+    /// One node per app. On iOS, Application Support is already the app's own container. The Mac
+    /// apps aren't sandboxed, so MeowDisplay, MeowDisplay Receiver and their Dev builds all see the
+    /// same Application Support, and they may run at once (`ReceiverOwnershipLock`). Sharing one
+    /// directory, two of them ran one node key at once, each renamed the other's node (the Mac's
+    /// key tag left its name, so paired devices lost it), and one's sign-out erased the other's.
+    static func defaultName(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> String {
+        #if os(macOS)
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty, !bundleIdentifier.hasPrefix("."),
+              bundleIdentifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+        else { return "node" }
+        return bundleIdentifier
+        #else
+        return "node"
+        #endif
     }
 
     /// Creates the directory if needed and (re)applies its protection.
