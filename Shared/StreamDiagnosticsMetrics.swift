@@ -205,6 +205,7 @@ enum DiagnosticsCounter: Int, CaseIterable, Sendable {
     case submitHeldRetry
     case submitDropReplay
     case submitReconnectReplay
+    case submitIdleRefine
     case submitWorkspace
     // Sender submissions, by uniqueness
     case submitSourceUnique
@@ -280,6 +281,9 @@ enum DiagnosticsCounter: Int, CaseIterable, Sendable {
         case .submitReconnectReplay:
             return .init(id: "sender.submit.reconnect_replay", unit: "frames", side: s, source: "Watchdog keyframe replay on a static screen after reconnect", timebase: .none,
                          caveat: "")
+        case .submitIdleRefine:
+            return .init(id: "sender.submit.idle_refine", unit: "frames", side: s, source: "Re-encode of the last frame on a still screen (experimentIdleRefinement)", timebase: .none,
+                         caveat: "Research, off by default. Duplicates of the last capture.")
         case .submitWorkspace:
             return .init(id: "sender.submit.window_composite", unit: "frames", side: s, source: "Encoder submission of a Window view composite", timebase: .none,
                          caveat: "Uniqueness comes from the compose counters, not the PTS.")
