@@ -9,6 +9,33 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 ## 0. Final QA candidate (2026-12-15, feature freeze)
 
+**Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
+`integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
+Exact-head CI: draft PR #421 (do not merge). QA build **9000119** is this head (built, not installed).
+`integration/2.3-remote-candidate` stays at 0d6095c6 as the stabilized core without the three UX and
+tooling PRs. Onboarding and the redesign are in neither.
+
+| PR | Head | What | Verified |
+| --- | --- | --- | --- |
+| #418 | f0adc935 | Remote Access hides Tailscale addresses and the account until Show Network Details | local: 42 focused Mac tests, iOS and Mac Receiver builds; hosted CI green |
+| #419 | 50a19e74 | Restart MeowDisplay beside Quit (Mac) | local: AppRestartTests 9, real-process helper checks; hosted CI green (`tailnet-apps` finished 2026-12-15) |
+| #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted CI running |
+
+None of the three has had a rendered-UI check or a device run; the owner's manual checklist covers them
+(`MANUAL-QA-2.3.md`).
+
+**Merge plan into `dev`** (merge commits, one at a time, owner approval each; before each, confirm the
+head above and that the PR's own Tests are green after any retarget):
+1. Items 1–15 (section 1).
+2. #401, #399, #400, #402.
+3. Retarget #403–#412 to `dev` and merge in the order of layer 3 below.
+4. #415, then #417 (R-029), then #414. #414 still needs a check with two paired Macs (section 5, item 8).
+5. Retarget #418, #419 and #420 from `integration/2.3-remote-candidate` to `dev`, rerun their Tests, and
+   merge them in that order. They are independent of each other; the order only keeps `project.yml`'s
+   merges simple.
+6. After the last merge: `dev`'s Tests on the merge commit, then section 6's release gates.
+Do not merge #416 or #421 (verification only), or #413 (the redesign, a later milestone).
+
 **Candidate: `integration/2.3-remote-candidate` `9eea3826`** (80a6094c plus the confirmed-defect fixes below;
 18eeb46f + #415). Only confirmed defects are fixed from here on. QA build **9000117** is this head (section 5).
 It contains, in layers:
@@ -45,11 +72,7 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
   patch 0004's marker. The iPhone half first waited on the storage guard (internal disk under 8 GiB).
   It was finished after the owner authorized clearing regenerable caches, not by bypassing the guard.
   Nothing is installed: 9000117 stays on both devices until the owner approves a device run.
-- Not part of 2.3's gates, separate PRs on the candidate: #418 (Remote Access hides Tailscale addresses
-  and the account until Show Network Details) and #419 (Restart MeowDisplay beside Quit on the Mac).
-  Locally on Xcode 27.1, #418's focused Mac tests pass (42) and its iOS and Mac Receiver builds succeed;
-  #419's AppRestartTests pass (9). #418's hosted `mac-tests`, `apple-builds` and `mac` pass. Neither PR
-  has had a rendered-UI check or a device run.
+- #418, #419 and #420: see the final consolidated candidate above.
 
 Device run of 9000117, 2026-12-15 (stopped after about 12 minutes at the owner's request): install
 with rollback passed (`/Volumes/XcodeBuilds/QA/rollback-before-9000117`), and both apps are on 9000117.
@@ -234,11 +257,26 @@ Results in `/Volumes/XcodeBuilds/QA/results/9000118-r029`:
 | builtin-latency | PASS (p95 limit 300) | Remote, Built-In Tailscale (Mac: requested=builtin actual=Remote node=true), TCP | 35 | 0.65 | 12 / 111 / 224 | 1621 ms | 180 s, 0 reconnects |
 | builtin-balanced | PASS (p95 limit 350) | same | 14 | 0.17 | 12 / 108 / 200 | 1887 ms | 180 s, 0 reconnects |
 
-Balanced's 14 fps is not a streaming limit. In trials 1 and 2 the Mac's capture saw about 1 new frame
-a second (`capFps` 1) while the delivery window had nothing outstanding and nothing was dropped. The
-frame-counter fixture was drawing at 60 Hz, so another window most likely covered it during those
-trials (not confirmed). Trial 3 ran at 39.7 fps. The harness does not check that the fixture is
-visible: a harness gap, not an app defect. WARP was set back to disconnected afterwards, at the owner's
+**Balanced's frame rate (14 fps) is not a valid measurement.** Investigated from existing logs only
+(Mac app log, the run's journal and trial files, macOS unified log):
+- Trials measured 13:05:00–13:05:30, 13:05:50–13:06:20 and 13:06:44–13:07:14. The test pattern drew at
+  60 Hz in all three (1926, 1933 and 1995 frames).
+- The Mac captured 1–3 new frames a second from 13:05:00 until 13:06:31, then about 40 a second from
+  13:06:37. Nothing was outstanding in the delivery window and nothing was dropped.
+- macOS's own front-app record (launchservicesd): MeowDisplay Dev came to the front at 13:04:49 when the
+  harness opened the test pattern. Firefox came to the front at 13:04:52 and stayed there until
+  13:06:37, when another window was picked through Mission Control (Dock: 13:06:36.4–13:06:37.1). The
+  capture rate rose within half a second.
+- Latency also saw app switches and Mission Control (13:01–13:03), with Firefox in front only briefly,
+  and averaged 41 captured frames a second.
+- The owner reports moving windows and using Mission Control during the run.
+
+So the low capture rate matches Firefox being in front, most likely with its window over the test
+pattern. It is not proven: no window positions were recorded, and the iPhone did not read the pattern's
+frame IDs (it uses the system display layer, where they cannot be read), so even trial 3's 40 fps is not
+proven to be the pattern. Nothing in the logs points to an app defect, but Balanced's fps, bitrate and
+receipt latency (small static frames) say nothing about Balanced streaming. A rerun with the pattern
+visible needs the owner's approval. Harness fix: `test/perf-lab-fixture-visibility` (below). WARP was set back to disconnected afterwards, at the owner's
 request.
 
 Candidate **9000117** from `integration/2.3-remote-candidate` 9eea3826 (18eeb46f + #415). It replaces
