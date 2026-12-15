@@ -38,7 +38,8 @@ Do not merge #416 or #421 (verification only), or #413 (the redesign, a later mi
 
 **Idle-recovery measurements, local (2026-12-15, completed).** net-lab on the owner's Mac (T7 scratch,
 local DERP, real libtailscale from 9000118, the build lock held so nothing else compiled). Shape: 6 Mbit/s,
-96 KB queue, round trip 150 ms, raised at 6 s, then the sender idle for 12 s. Builds: base 841abbf2,
+96 KB queue; the round trip steps from 150 to 300 ms (or 200 to 400 ms) at 6 s, then the sender is
+idle for 12 s from 10 s. Builds: base 841abbf2,
 Codex 49d6f129, candidate 0d6095c6 (same streaming code as 380516cc). 34 runs, no errors. Results:
 `/Volumes/T7Tmp/ai-dev/scratch/23-mission/s13/idle/results-0d6095c6.txt`.
 
