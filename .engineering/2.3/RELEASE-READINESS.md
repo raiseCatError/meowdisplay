@@ -11,7 +11,10 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 **Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
 `integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
-Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is being built (not installed).
+Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is ready, not installed: `/Volumes/XcodeBuilds/QA/9000119` (SOURCE-SHA
+380516cc, PROVENANCE). MeowDisplay Dev.app and OpenSidecariOS.app are both 9000119, signed (team CZ8BW9J896);
+the framework matches pins.sh (4 patches) and `verify-app-bundle` passes for both. The binaries carry
+#418's, #419's and #420's code and patch 0004's marker.
 `integration/2.3-remote-candidate` stays at 0d6095c6 as the stabilized core without the three UX and
 tooling PRs. Onboarding and the redesign are in neither.
 
@@ -19,7 +22,7 @@ tooling PRs. Onboarding and the redesign are in neither.
 | --- | --- | --- | --- |
 | #418 | f0adc935 | Remote Access hides Tailscale addresses and the account until Show Network Details | local: 42 focused Mac tests, iOS and Mac Receiver builds; hosted CI green |
 | #419 | 50a19e74 | Restart MeowDisplay beside Quit (Mac) | local: AppRestartTests 9, real-process helper checks; hosted CI green (`tailnet-apps` finished 2026-12-15) |
-| #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted CI running |
+| #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted: mac, mac-tests, apple-builds, android, press-kit, release-tooling pass; `tailnet-apps` and Duo still running at the time of writing |
 
 None of the three has had a rendered-UI check or a device run; the owner's manual checklist covers them
 (`MANUAL-QA-2.3.md`).
