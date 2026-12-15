@@ -428,3 +428,13 @@ routes, #407's re-authorization path and #410's recovery all need a running node
 owns none, and tailscaled turns netns off in userspace networking. Fix: #417, patch 0004 (netns off
 in `TsnetNewServer`), with a regression test in the patch tests that fails without it. The node's state copy was not started
 (no second instance of the owner's identity); the QA harness and route selection were not at fault.
+
+**Status (2026-12-15 13:08 IST): resolved, physically verified for the tested WARP configuration.**
+QA build 9000118 (candidate 0d6095c6, which contains #417) on the owner's Mac and iPhone, with Cloudflare
+WARP connected in the same Exclude-only setup: WARP healthy, the default route through its tunnel, and
+the Tailscale control server refusing en0-pinned connections in 3 ms (the failing condition). Built-In
+Tailscale started and held its control and relay connections from WARP's tunnel address.
+builtin-latency and builtin-balanced both PASS over Remote / Built-In Tailscale (TCP), each held 180 s
+with 0 reconnects; results in `/Volumes/XcodeBuilds/QA/results/9000118-r029`. Scope: this WARP mode on
+this Mac. Other VPNs, and WARP modes that tunnel everything, were not tested. #417 still needs the
+owner's merge (section 1 of RELEASE-READINESS).

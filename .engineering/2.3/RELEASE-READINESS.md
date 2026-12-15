@@ -29,7 +29,8 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
 - #415 `98359c91` (test-only, `fix/libtailscale-fd-test-isolation`): a libtailscale patch test counted
   open descriptors before the previous test's connection had closed, so `tailnet-apps` failed at random
   (seen on #414). The test now waits for that cleanup. PR CI green.
-- #417 `fix/tailnet-follow-system-routes` 6350eed8 (R-029, open; merged into the candidate as **0d6095c6**): Built-In Tailscale never
+- #417 `fix/tailnet-follow-system-routes` 6350eed8 (R-029, **resolved and physically verified with WARP connected on
+  9000118, 2026-12-15**; PR open, merged into the candidate as **0d6095c6**): Built-In Tailscale never
   started while Cloudflare WARP was connected. tsnet's netns pinned the node's control and DERP sockets
   to en0, and WARP refuses traffic outside its tunnel, so the node never reached the control server
   ("Built-In Tailscale stopped (timed out)"). Patch 0004 turns netns off, as tailscaled does with
@@ -279,7 +280,8 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
 - [x] Section 5 physical QA passes on a QA build that includes #417: 9000118, builtin-latency and
   builtin-balanced with WARP connected (2026-12-15).
-- [ ] #417 (R-029) is merged, or the owner records Built-In Tailscale with WARP as a known limitation.
+- [ ] #417 (R-029) is merged. R-029 itself is resolved and physically verified on 9000118 with WARP
+  connected (Exclude-only mode, the configuration that failed); other VPNs were not tested.
 - [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release preflight run from `main` before the release.
