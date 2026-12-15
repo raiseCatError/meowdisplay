@@ -11,7 +11,7 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 **Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
 `integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
-Exact-head CI: draft PR #421 (do not merge). QA build **9000119** is this head (built, not installed).
+Exact-head CI: draft PR #421 (do not merge). QA build **9000119** of this head is being built (not installed).
 `integration/2.3-remote-candidate` stays at 0d6095c6 as the stabilized core without the three UX and
 tooling PRs. Onboarding and the redesign are in neither.
 
