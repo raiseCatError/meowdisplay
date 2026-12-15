@@ -41,10 +41,39 @@ final class RemoteEndpointsWireTests: XCTestCase {
 
     func testOwnReportsGoOncePerConnectionAndNeverInsideTheLimit() {
         var outbox = RemoteEndpointsOutbox()
-        XCTAssertTrue(outbox.shouldSend(connection: 1, now: 100))
-        XCTAssertFalse(outbox.shouldSend(connection: 1, now: 200), "once per connection")
-        XCTAssertFalse(outbox.shouldSend(connection: 2, now: 105), "the peer would drop it")
-        XCTAssertTrue(outbox.shouldSend(connection: 2, now: 110))
+        let report = RemoteEndpointsWire.Report(ips: ["100.64.0.1"])
+        XCTAssertTrue(outbox.shouldSend(connection: 1, report: report, now: 100))
+        XCTAssertFalse(outbox.shouldSend(connection: 1, report: report, now: 200), "once per connection")
+        XCTAssertFalse(outbox.shouldSend(connection: 2, report: report, now: 105), "the peer would drop it")
+        XCTAssertTrue(outbox.shouldSend(connection: 2, report: report, now: 110))
+    }
+
+    func testAChangedReportGoesAgainOnTheSameConnectionOutsideTheLimit() {
+        // The built-in node starts after the session began: its address must still reach the peer.
+        var outbox = RemoteEndpointsOutbox()
+        let app = RemoteEndpointsWire.Report(ips: ["100.64.0.1"])
+        let withNode = RemoteEndpointsWire.Report(ips: ["100.64.0.9", "100.64.0.1"], node: ["100.64.0.9"])
+        XCTAssertTrue(outbox.shouldSend(connection: 1, report: app, now: 100))
+        XCTAssertFalse(outbox.shouldSend(connection: 1, report: withNode, now: 104), "waits for the limit")
+        XCTAssertTrue(outbox.shouldSend(connection: 1, report: withNode, now: 112))
+        XCTAssertFalse(outbox.shouldSend(connection: 1, report: withNode, now: 200), "unchanged")
+    }
+
+    func testTheNodeListIsAdditiveAndOnlyNamesReportedAddresses() throws {
+        let report = RemoteEndpointsWire.Report(ips: ["100.64.0.9", "100.64.0.1"], node: ["100.64.0.9"])
+        let frame = try JSONSerialization.data(withJSONObject: RemoteEndpointsWire.message(report))
+        XCTAssertEqual(RemoteEndpointsWire.decode(frame: frame), report)
+        let plain = try JSONSerialization.data(withJSONObject: RemoteEndpointsWire.message(.init(ips: ["100.64.0.1"])))
+        XCTAssertFalse(String(decoding: plain, as: UTF8.self).contains("node"), "no key without a node")
+        let foreign = Data(#"{"type":"remoteEndpoints","ips":["100.64.0.1"],"node":["100.64.0.1","100.64.0.77"]}"#.utf8)
+        XCTAssertEqual(RemoteEndpointsWire.decode(frame: foreign)?.node, ["100.64.0.1"], "never an address not in ips")
+        let bad = Data(#"{"type":"remoteEndpoints","ips":["100.64.0.1"],"node":[5]}"#.utf8)
+        XCTAssertNil(RemoteEndpointsWire.decode(frame: bad), "the same list rules as ips")
+    }
+
+    func testOwnReportMarksTheBuiltInNodesAddresses() {
+        let addresses = RemoteEndpointsWire.ownAddresses(system: ["100.64.0.1"], integrated: ["100.64.0.9"])
+        XCTAssertEqual(RemoteEndpointsWire.nodeSubset(["100.64.0.9"], of: addresses), ["100.64.0.9"])
     }
 
     func testTheSwitchIsOnUntilTurnedOffAndOffForgetsWhatWasLearned() throws {

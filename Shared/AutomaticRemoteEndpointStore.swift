@@ -18,6 +18,8 @@ struct AutomaticRemoteEndpointStore {
         var pin: String
         var names: [String]
         var ips: [String]
+        /// Which `ips` are the peer's built-in Tailscale node's. Nil in entries stored before it.
+        var node: [String]?
         var updatedAt: Date
         /// The Mac's record of a receiver: what its hello said it is (`Android`, `iPhone`, ...),
         /// which decides the verified families (`TailnetFamilies.macDialing`). Nil on receivers.
@@ -36,6 +38,7 @@ struct AutomaticRemoteEndpointStore {
         return decoded.filter { _, entry in
             let checked = TailnetEndpointFilter.filter(names: entry.names, addresses: entry.ips)
             return entry.version == Self.schemaVersion && checked.names == entry.names && checked.addresses == entry.ips
+                && (entry.node ?? []).allSatisfy(entry.ips.contains)
         }
     }
 
@@ -63,7 +66,7 @@ struct AutomaticRemoteEndpointStore {
             guard entries.removeValue(forKey: peerID) != nil else { return }
         } else {
             entries[peerID] = Entry(pin: RemoteEndpointsWire.pinDigest(pin), names: report.names,
-                                    ips: report.ips, updatedAt: now, device: device.map { String($0.prefix(16)) })
+                                    ips: report.ips, node: report.node.isEmpty ? nil : report.node, updatedAt: now, device: device.map { String($0.prefix(16)) })
         }
         save(entries)
     }

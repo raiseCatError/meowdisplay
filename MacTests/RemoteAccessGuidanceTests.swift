@@ -125,6 +125,17 @@ final class RemoteAccessGuidanceTests: XCTestCase {
                        "a different shared address is offered; replacing the saved one is still the person's choice")
     }
 
+    func testEverySharedAddressIsListedWithItsSourceAndTheSavedOneMarked() {
+        let node = "100.64.0.9", app = "100.64.0.1", v6 = "fd7a:115c:a1e0::1", name = "mac.tailnet-name.ts.net"
+        let list = RemoteAddressSuggestion.candidates(sharedNames: [name], sharedIPs: [node, app, v6],
+                                                      nodeIPs: [node], saved: " 100.64.0.1 ")
+        XCTAssertEqual(list.map(\.host), [node, app, name, v6])
+        XCTAssertEqual(list.map(\.source), [.builtIn, .tailscaleApp, .magicDNS, .tailscaleApp])
+        XCTAssertEqual(list.filter(\.isSaved).map(\.host), [app], "the saved address stays; the node's is offered beside it")
+        let legacy = RemoteAddressSuggestion.candidates(sharedNames: [], sharedIPs: [app], nodeIPs: [], saved: nil)
+        XCTAssertEqual(legacy.map(\.source), [.tailscaleApp], "a report without node marks is the app's")
+    }
+
     func testSharedAddressesStayASuggestionWhileTheAppleReceiverGateIsClosed() {
         XCTAssertEqual(RemoteAddressSuggestion.connectsAutomatically, TailnetFamilies.appleReceiverKnocking != .none)
         XCTAssertFalse(RemoteAddressSuggestion.connectsAutomatically,

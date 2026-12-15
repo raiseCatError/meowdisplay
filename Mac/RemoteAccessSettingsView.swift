@@ -288,7 +288,7 @@ private struct TailscaleSuggestionsView: View {
         case .status(let status):
             let candidates = Array(status.candidates(forDeviceNamed: deviceName).prefix(6))
             if candidates.isEmpty {
-                Text("No phone, tablet or Mac on your tailnet. Install Tailscale on the device and sign in to the same tailnet.").font(.caption).foregroundStyle(.secondary)
+                Text("No phone, tablet or Mac on your tailnet. On the device, turn on Built-In Tailscale or install the Tailscale app, and sign in to the same tailnet.").font(.caption).foregroundStyle(.secondary)
             }
             ForEach(candidates) { node in
                 HStack {

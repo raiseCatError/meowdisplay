@@ -145,7 +145,51 @@ enum RemoteAccessSetup: Equatable {
 /// suggestion on the Remote Access page. It is never saved or used without the person choosing
 /// it: automatic use on iPhone and iPad stays off until it is verified on devices
 /// (`TailnetFamilies.appleReceiverKnocking`).
+/// One address a paired Mac shared about itself, for the Remote Access address list.
+struct RemoteAddressCandidate: Equatable, Identifiable {
+    enum Source: Equatable {
+        /// The Mac's built-in Tailscale node.
+        case builtIn
+        /// The Tailscale app on the Mac.
+        case tailscaleApp
+        /// A MagicDNS name the Mac shared.
+        case magicDNS
+
+        var label: String {
+            switch self {
+            case .builtIn: String(localized: "Mac's built-in Tailscale")
+            case .tailscaleApp: String(localized: "Mac's Tailscale app")
+            case .magicDNS: String(localized: "MagicDNS name")
+            }
+        }
+    }
+
+    var host: String
+    var source: Source
+    /// The address saved for this Mac (what Connect over Remote dials).
+    var isSaved: Bool
+    var id: String { host }
+}
+
 enum RemoteAddressSuggestion {
+    /// Every address the Mac shared, in the order `host` prefers them: IPv4 (the built-in node's
+    /// first, as the Mac reports them), then MagicDNS names, then IPv6. Marks the saved one.
+    static func candidates(sharedNames: [String], sharedIPs: [String], nodeIPs: [String],
+                           saved: String?) -> [RemoteAddressCandidate] {
+        let savedHost = saved?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let node = Set(nodeIPs.map { $0.lowercased() })
+        func candidate(_ host: String, _ source: RemoteAddressCandidate.Source) -> RemoteAddressCandidate {
+            RemoteAddressCandidate(host: host, source: source,
+                                   isSaved: savedHost.map { $0.caseInsensitiveCompare(host) == .orderedSame } ?? false)
+        }
+        func ip(_ host: String) -> RemoteAddressCandidate {
+            candidate(host, node.contains(host.lowercased()) ? .builtIn : .tailscaleApp)
+        }
+        return sharedIPs.filter { !$0.contains(":") }.map(ip)
+            + sharedNames.map { candidate($0, .magicDNS) }
+            + sharedIPs.filter { $0.contains(":") }.map(ip)
+    }
+
     /// IPv4 first (the family verified for automatic use on Android), then a MagicDNS name, then
     /// IPv6. Nil when nothing was shared or the saved address is already that one.
     static func host(sharedNames: [String], sharedIPs: [String], saved: String?) -> String? {
