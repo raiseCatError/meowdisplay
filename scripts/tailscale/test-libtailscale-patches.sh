@@ -56,13 +56,16 @@ export GOTOOLCHAIN=local GOENV=off GOPATH="$work/gopath" GOMODCACHE="$work/gopat
   GOCACHE="$work/gocache" GOPROXY=off GOFLAGS=-mod=readonly
 export PATH="$(ls -d "$work"/go*/go/bin | head -1):$PATH"
 overlay="$work/test-overlay.json"
-printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s"}}\n' \
+printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s"}}\n' \
   "$patched/meow_fdtest_hooks.go" "$here/patches/test/meow_fdtest_hooks.go" \
   "$patched/meow_fd_ownership_test.go" "$here/patches/test/meow_fd_ownership_test.go" \
   "$patched/meow_inflight_test.go" "$here/patches/test/meow_inflight_test.go" \
   "$patched/meow_netns_test.go" "$here/patches/test/meow_netns_test.go" \
   "$patched/meow_dialtest_hooks.go" "$here/patches/test/meow_dialtest_hooks.go" \
-  "$patched/meow_dial_test.go" "$here/patches/test/meow_dial_test.go" > "$overlay"
+  "$patched/meow_dial_test.go" "$here/patches/test/meow_dial_test.go" \
+  "$patched/meow_dialenv_test.go" "$here/patches/test/meow_dialenv_test.go" \
+  "$patched/meow_dial_lifecycle_test.go" "$here/patches/test/meow_dial_lifecycle_test.go" \
+  "$patched/meow_dial_concurrent_test.go" "$here/patches/test/meow_dial_concurrent_test.go" > "$overlay"
 # The regression tests must run, not skip: -v output is checked for each by name.
 log="$work/patch-tests.log"
 remote_test='^TestGetRemoteAddr$'
@@ -83,7 +86,9 @@ for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRe
   TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed \
   TestAClosedServerStartsNothing TestConcurrentFailedAcceptsOnOneServer \
   TestClosingAfterARejectedListenStartsNothing TestCloseWaitsForAStartUnderWay \
-  TestANewServerLeavesItsSocketsToTheSystemRoutes TestADialEndsAtItsDeadlineAndAConnectionOutlivesIt; do
+  TestANewServerLeavesItsSocketsToTheSystemRoutes TestADialEndsAtItsDeadlineAndAConnectionOutlivesIt \
+  TestClosingTheNodeEndsAPendingDial TestAPeerThatComesBackWhileADialWaitsIsReached \
+  TestConcurrentDialsToAGonePeerEachEndAtTheBoundAndReleaseEverything; do
   grep -q "^--- PASS: $t " "$log" || { echo "$t did not pass (skipped or missing; $log)" >&2; exit 1; }
 done
 passed=$(grep -c '^--- PASS' "$log")

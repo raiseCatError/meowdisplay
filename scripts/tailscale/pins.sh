@@ -23,7 +23,7 @@ LIBTAILSCALE_COMMIT=da5e102031f151a30e3534766ac23a903cc6f79d
 # userspace networking). Pinned to the physical interface, they bypassed another VPN, and one that
 # refuses traffic outside its tunnel (Cloudflare WARP) refused every control and DERP connection:
 # the node never started (QA build 9000117, 2026-12-15). Not filed upstream yet.
-# 0005 (research, not in 2.3): TsnetDial waits at most 15 s instead of with no deadline. A dial to a
+# 0005 (research, not in 2.3): TsnetDial waits at most 10 s instead of with no deadline. A dial to a
 # peer the netmap still lists but that no longer answers waited 127 s (gVisor's SYN schedule) and
 # held one of the apps' 8 dial slots (2.3 audit A-02). The context covers only the connecting.
 PATCHES=(
@@ -31,7 +31,7 @@ PATCHES=(
   0002-listener-cleanup.patch=dada75d620984fbb2913c532b4dea669471e04f693d829e1d334df77d820642f
   0003-accept-in-flight.patch=3fd48b379a6929e0944e968a8db44642ae738dd6687993c73685ebaedc8642a8
   0004-follow-system-routes.patch=a59c4a5f7cbe2dd3842b6639a2685d6c204cd0585bf7662285f9b544fab3a6df
-  0005-bounded-dial.patch=33d2f0a5cf0a64a0961ff755fdd54f295b977e123fce651c92c948d98c604d47
+  0005-bounded-dial.patch=b6f541fc01b69b06b59d4916f96c1939cf78a96c083a18c1821498151731d278
 )
 # A function each patch adds, by its Go symbol: verify-framework.sh finds every one in every slice,
 # so a build that recorded a patch it did not apply fails there. build-libtailscale.sh refuses a
