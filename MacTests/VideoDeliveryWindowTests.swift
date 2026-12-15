@@ -102,18 +102,30 @@ final class VideoDeliveryWindowTests: XCTestCase {
         window.noteSent(snd: 2, nowMs: 20)
         window.reset()
         XCTAssertEqual(window.outstandingCount, 0)
-        XCTAssertNil(window.baseRoundTripMs)
+        XCTAssertNil(window.baseRoundTripMs(at: 30))
         XCTAssertFalse(window.isActive(nowMs: 30))
+    }
+
+    func testResumingAfterIdleUsesTheNewestRoundTripNotAnExpiredMinimum() {
+        var window = VideoDeliveryWindow(policy: .init(slackMs: 80, maxOutstanding: 8))
+        window.noteSent(snd: 0, nowMs: 0); window.noteReceipt(snd: 0, nowMs: 40)        // 40 ms, then
+        window.noteSent(snd: 1, nowMs: 2_000); window.noteReceipt(snd: 1, nowMs: 2_400) // 400 ms
+        XCTAssertEqual(window.baseRoundTripMs(at: 2_400), 40)
+        window.noteSent(snd: 2, nowMs: 12_100)
+        // Both samples are past the span: the newest (400 ms) is the budget, not 40 ms or nothing.
+        XCTAssertEqual(window.baseRoundTripMs(at: 12_100), 400)
+        XCTAssertFalse(window.shouldHold(nowMs: 12_580))
+        XCTAssertTrue(window.shouldHold(nowMs: 12_581))
     }
 
     func testBaseRoundTripIsTheRecentMinimum() {
         var window = VideoDeliveryWindow(policy: balanced)
         window.noteSent(snd: 1, nowMs: 0); window.noteReceipt(snd: 1, nowMs: 80)
         window.noteSent(snd: 2, nowMs: 100); window.noteReceipt(snd: 2, nowMs: 140)
-        XCTAssertEqual(window.baseRoundTripMs, 40)
+        XCTAssertEqual(window.baseRoundTripMs(at: 140), 40)
         // Twelve seconds later the 40 ms sample has aged out.
         window.noteSent(snd: 3, nowMs: 12_000); window.noteReceipt(snd: 3, nowMs: 12_070)
-        XCTAssertEqual(window.baseRoundTripMs, 70)
+        XCTAssertEqual(window.baseRoundTripMs(at: 12_070), 70)
     }
 
     /// A Wi-Fi radio sleep delays a frame's receipt by tens of milliseconds without any queue behind

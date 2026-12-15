@@ -22,6 +22,10 @@ struct GlassSurface<S: InsettableShape>: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        GlassBackground(shape: shape, tint: .black.opacity(scrimOpacity)) { classicSurface }
+    }
+
+    private var classicSurface: some View {
         ZStack {
             // Increase Contrast takes the same dense surface as Reduce Transparency: the
             // label contrast then no longer depends on what the Mac shows behind it.

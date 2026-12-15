@@ -653,6 +653,8 @@ jobs:
           for a in "$sender" "$receiver" "$ios"; do
             scripts/tailscale/verify-app-bundle.sh present "$a" "$MEOW_TAILNET_REFERENCE"
           done
+          # The Release apps carry none of the Debug-only QA hooks (RELEASE-READINESS section 4).
+          scripts/ci/check-release-hooks.sh "$sender" "$receiver" "$ios"
           {
             echo "sender=$sender"
             echo "receiver=$receiver"

@@ -149,6 +149,45 @@ final class IntegratedTailnetTests: XCTestCase {
 
     // MARK: - Inbound
 
+    func testLoginAndApprovalCloseExistingRelaysAndReopenOnlyAfterAuthorization() async throws {
+        let running = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver])
+        let login = try XCTUnwrap(URL(string: "https://login.tailscale.com/a/example"))
+        let server = try LoopbackListener()
+        let node = FakeNode(status: running)
+        let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port)])
+        await tailnet.setEnabled(true)
+
+        for state in [TailnetNodeState.needsLogin(login), .needsApproval] {
+            let ready = await eventually { tailnet.runningStatus != nil }
+            XCTAssertTrue(ready)
+            let listener = try XCTUnwrap(node.listeners.last)
+            let peer = try listener.deliver(from: "100.64.0.2")
+            defer { close(peer) }
+            guard server.hasPendingConnection() else { XCTFail("No inbound relay"); break }
+            let (local, source) = try server.accept()
+            defer { close(local) }
+            let relayed = await eventually {
+                tailnet.tailnetPeer(forLoopbackSourcePort: source, appPort: server.port) != nil
+            }
+            XCTAssertTrue(relayed)
+            node.set(TailnetStatus(state: state))
+            let suspended = await eventually { tailnet.runningStatus == nil }
+            XCTAssertTrue(suspended)
+            XCTAssertTrue(listener.isClosed)
+            XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: source, appPort: server.port))
+            let hungUp = await eventually {
+                var byte: UInt8 = 0
+                return recv(local, &byte, 1, MSG_DONTWAIT) == 0
+            }
+            XCTAssertTrue(hungUp, "the existing relay hung up")
+            node.set(running)
+        }
+        let restored = await eventually { tailnet.runningStatus != nil }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(node.listenedPorts, [9003, 9003, 9003])
+        await tailnet.setEnabled(false)
+    }
+
     func testInboundConnectionsReachTheLoopbackServiceAndNameTheirTailnetPeer() async throws {
         let server = try LoopbackListener()
         let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))

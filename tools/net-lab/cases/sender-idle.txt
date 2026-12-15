@@ -1,0 +1,4 @@
+# The Mac goes still (no frames) for longer than the window's 10 s span, after the path slowed.
+# Run with MEOW_STEPS=6:delay150,10:idle12000 and a 75 ms starting delay (see net-lab.yml).
+tailnet window latency 30 1 3000
+tailnet window balanced 30 1 3000

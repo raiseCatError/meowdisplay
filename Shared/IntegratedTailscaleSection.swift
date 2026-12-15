@@ -27,6 +27,7 @@ struct IntegratedTailscaleSection: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         status
+            .onChange(of: tailnet.account) { _ in revealsAccount = false }
     }
 
     @ViewBuilder private var status: some View {
