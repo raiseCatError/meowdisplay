@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -44,11 +45,21 @@ def find(jobs: list[dict], name: str) -> Optional[dict]:
     return max(matches, key=lambda j: j.get("run_attempt", 0)) if matches else None
 
 
-def step_state(job: dict, step: str) -> Optional[str]:
-    """The conclusion of `step` in `job` once it has completed (None while it hasn't)."""
+def completed_upload(job: dict, step: str) -> Optional[tuple[str, int]]:
+    """Read the producing attempt from the step label recorded at upload time.
+
+    GitHub copies successful jobs into a partial rerun with the new run_attempt,
+    retaining the executed step labels and the original artifact.
+    """
+    pattern = rf"{re.escape(step)} \(attempt ([1-9][0-9]*)\)"
     for entry in job.get("steps") or []:
-        if entry.get("name") == step and entry.get("status") == "completed":
-            return entry.get("conclusion") or "unknown"
+        match = re.fullmatch(pattern, entry.get("name", ""))
+        if match and entry.get("status") == "completed":
+            attempt = int(match[1])
+            latest = job.get("run_attempt")
+            if not isinstance(latest, int) or attempt > latest:
+                return "inconsistent upload and job attempts", attempt
+            return entry.get("conclusion") or "unknown", attempt
     return None
 
 
@@ -74,14 +85,12 @@ def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float,
             if job is None:
                 if elapsed >= MISSING_GRACE_SECONDS:
                     return False, f"{name} is not part of this run", None
-            elif (done := step_state(job, step)) is not None or job.get("status") == "completed":
+            elif (upload := completed_upload(job, step)) is not None or job.get("status") == "completed":
+                done, attempt = upload if upload is not None else (None, None)
                 if done != "success":
                     why = (f"{name}'s step \"{step}\" is {done}" if done is not None
                            else f"{name} is {job.get('conclusion')} without its step \"{step}\" passing")
                     return False, why, None
-                attempt = job.get("run_attempt")
-                if not isinstance(attempt, int) or attempt < 1:
-                    return False, f"{name} has no attempt number", None
                 return True, f"{name}'s step \"{step}\" passed (attempt {attempt}) after {int(elapsed)} s", attempt
             else:
                 state = job.get("status")
