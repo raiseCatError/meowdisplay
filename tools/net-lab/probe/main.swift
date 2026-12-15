@@ -56,8 +56,13 @@ final class Receiver: @unchecked Sendable {
     let q = DispatchQueue(label: "rx")
     let stats: Stats
     let receipts: Bool
-    init(stats: Stats, receipts: Bool) throws {
+    /// A receiver that cannot keep up (MEOW_SLOW_RX="INDEX:KBPS"): it reads no faster than KBPS, as an
+    /// overloaded decoder would, so its connection backs up all the way to the Mac.
+    var readKbps: Double?
+    init(stats: Stats, receipts: Bool, index: Int = 0) throws {
         self.stats = stats; self.receipts = receipts
+        if let spec = ProcessInfo.processInfo.environment["MEOW_SLOW_RX"]?.split(separator: ":"), spec.count == 2,
+           Int(spec[0]) == index { readKbps = Double(spec[1]) }
         let p = NWParameters.tcp
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 0)
         listener = try NWListener(using: p)
@@ -85,7 +90,11 @@ final class Receiver: @unchecked Sendable {
                     var be = snd.bigEndian
                     c.send(content: Data(bytes: &be, count: 8), completion: .contentProcessed { _ in })
                 }
-                readFrame(c)
+                if let k = readKbps {
+                    q.asyncAfter(deadline: .now() + Double(len + 20) * 8 / (k * 1000)) { [self] in readFrame(c) }
+                } else {
+                    readFrame(c)
+                }
             }
         }
     }
@@ -148,7 +157,8 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
         guard a.count == 10, let control = URL(string: a[1]) else { fail("usage") }
         let route = a[4], gate = a[5]
         let priority: StreamingPriority = ["latency": .preferLatency, "balanced": .auto, "smooth": .preferFPS][a[6]] ?? .auto
-        let seconds = Double(a[7])!, streams = Int(a[8])!, offeredKbps = Double(a[9])!
+        let seconds = Double(a[7])!, streams = Int(a[8])!
+        var offeredKbps = Double(a[9])!
         let fps = 60.0
         let stats = (0..<streams).map { _ in Stats() }
         var senders: [Sender] = []
@@ -168,7 +178,7 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             _ = try await waitRunning(mac, control: control)
             let rxIP = try await waitRunning(rx, control: control)
             for i in 0..<streams {
-                let r = try Receiver(stats: stats[i], receipts: gate == "window")
+                let r = try Receiver(stats: stats[i], receipts: gate == "window", index: i)
                 let appPort = await r.start()
                 let rb = TailnetLoopbackBridge()
                 let tl = try await rx.listen(port: UInt16(9001 + i))
@@ -182,7 +192,7 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             keep += [mac, rx]
         } else {
             for i in 0..<streams {
-                let r = try Receiver(stats: stats[i], receipts: gate == "window")
+                let r = try Receiver(stats: stats[i], receipts: gate == "window", index: i)
                 let appPort = await r.start()
                 var comps = URLComponents(url: control.appendingPathComponent("meow/shape"), resolvingAgainstBaseURL: false)!
                 comps.queryItems = [URLQueryItem(name: "port", value: "\(appPort)")]
@@ -193,11 +203,12 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
             }
         }
         // Offered load per stream: a keyframe (8x) every 2 s, P-frames otherwise.
-        let perFrame = offeredKbps * 1000 / 8 / fps
-        let pBytes = Int(perFrame * 120 / 127), kBytes = pBytes * 8
+        var perFrame = offeredKbps * 1000 / 8 / fps
+        var pBytes = Int(perFrame * 120 / 127), kBytes = pBytes * 8
         let start = now()
         var frame = 0
         var outageEnd: Double? = nil
+        var outageEnds: [Double] = []
         // "10:idle12000": from 10 s the Mac offers no frames for 12 s (a still screen), then resumes;
         // "6:delay150": from 6 s each link's one-way delay is 150 ms. Resume is measured after idle.
         var idleUntil: Double? = nil, resumeAt: Double? = nil
@@ -205,7 +216,16 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
         // "15:pause8000": at 15 s nothing moves for 8 s (an outage); recovery is measured after it.
         var steps: [(Double, String)] = (ProcessInfo.processInfo.environment["MEOW_STEPS"] ?? "").split(separator: ",").compactMap {
             let p = $0.split(separator: ":"); return p.count == 2 ? (Double(p[0])! * 1000, String(p[1])) : nil }
+        // With the lab framework (tools/net-lab/lab-framework), the direct UDP path's links follow the
+        // same steps through MEOW_LAB_UDP_CTL, a file each link polls.
+        var labControl: [String: String] = [:]
+        func labStep(_ key: String, _ value: String) {
+            guard let path = ProcessInfo.processInfo.environment["MEOW_LAB_UDP_CTL"] else { return }
+            labControl[key] = value
+            try? labControl.map { "\($0.key) \($0.value)\n" }.joined().write(toFile: path, atomically: true, encoding: .utf8)
+        }
         func setRate(_ k: String) async {
+            labStep("rate", k)
             var c = URLComponents(url: control.appendingPathComponent("meow/rate"), resolvingAgainstBaseURL: false)!
             c.queryItems = [URLQueryItem(name: "kbps", value: k)]
             _ = try? await URLSession.shared.data(from: c.url!)
@@ -241,8 +261,16 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
                     var c = URLComponents(url: control.appendingPathComponent("meow/delay"), resolvingAgainstBaseURL: false)!
                     c.queryItems = [URLQueryItem(name: "ms", value: String(Int(ms)))]
                     _ = try? await URLSession.shared.data(from: c.url!)
+                    labStep("delay", String(Int(ms)))
+                } else if s.1.hasPrefix("offer"), let k = Double(s.1.dropFirst(5)) {
+                    // "20:offer9000": from 20 s the Mac offers 9 Mbit/s (high motion after a still screen).
+                    offeredKbps = k
+                    perFrame = offeredKbps * 1000 / 8 / fps
+                    pBytes = Int(perFrame * 120 / 127); kBytes = pBytes * 8
                 } else if s.1.hasPrefix("pause"), let ms = Double(s.1.dropFirst(5)) {
+                    labStep("pause", String(Int64((Date().timeIntervalSince1970 + ms / 1000) * 1e9)))
                     outageEnd = now() - start + ms
+                    outageEnds.append(outageEnd!)
                     var c = URLComponents(url: control.appendingPathComponent("meow/pause"), resolvingAgainstBaseURL: false)!
                     c.queryItems = [URLQueryItem(name: "ms", value: String(Int(ms)))]
                     _ = try? await URLSession.shared.data(from: c.url!)
@@ -281,7 +309,17 @@ func pct(_ xs: [Double], _ p: Double) -> Double {
                 recovery += String(format: " resume2s held=%d delivered=%d p50=%.0f p95=%.0f max=%.0f", heldN, after.count,
                                    pct(after, 0.5), pct(after, 0.95), after.max() ?? .nan)
             }
-            if let end = outageEnd {
+            // Repeated outages: for each, how long until the first frame arrived after it ended, and the
+            // p95 age in the 2 s after it.
+            if outageEnds.count > 1 {
+                let each = outageEnds.map { end -> String in
+                    let after = st.ages.filter { $0.t - start >= end && $0.t - start < end + 2000 }
+                    let first = after.map { $0.t - start - end }.min()
+                    return String(format: "%.0f/%.0f", first ?? .nan, pct(after.map(\.age), 0.95))
+                }
+                recovery += " outages(first ms/p95 2s)=[" + each.joined(separator: " ") + "]"
+            }
+            if let end = outageEnd, outageEnds.count <= 1 {
                 let after = st.ages.filter { $0.t - start >= end && $0.t - start < end + 10_000 }.map(\.age)
                 recovery = String(format: " recovery10s p50=%.0f p95=%.0f max=%.0f n=%d", pct(after, 0.5), pct(after, 0.95), after.max() ?? .nan, after.count)
             }

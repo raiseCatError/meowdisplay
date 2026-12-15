@@ -12,6 +12,11 @@
 # .work/gopath), NETLAB_WORK (scratch; T7 on the owner's Mac). Optional: MEOW_STEPS ("10:4000,15:pause8000"),
 # MEOW_SHAPE_JITTER ("every:min:max" ms radio sleeps), MEOW_SHAPE_SEED, MEOW_TRACE=1 (window state every
 # 250 ms on probe.stderr), NETLAB_ARMED=1 (window armed from the first frame). Offline: GOPROXY=off.
+# NETLAB_DIRECT=1: the nodes may use their direct UDP path instead of only DERP. With a framework from
+# tools/net-lab/lab-framework, MEOW_LAB_UDP_0 (the Mac's egress) and MEOW_LAB_UDP_1 (the receiver's)
+# shape that path ("kbps:delayMs:jitterMs:lossPct:burstLen:queueKB"), and MEOW_STEPS reach it too;
+# each case then prints the links' packet counts. MEOW_SLOW_RX="INDEX:KBPS": that stream's receiver reads
+# no faster than KBPS (a receiver that cannot keep up), to see whether it slows the other streams.
 set -euo pipefail
 ref=$1 label=$2
 export MEOW_SHAPE_KBPS=$3 MEOW_SHAPE_DELAY_MS=$4 MEOW_SHAPE_QUEUE_KB=$5
@@ -52,11 +57,15 @@ trap 'touch "$work/control/stop"; wait $cpid 2>/dev/null || true' EXIT
 for _ in $(seq 1 1800); do [[ -s "$work/control/control-url" ]] && break; sleep 0.1; done
 url=$(cat "$work/control/control-url")
 echo "# window $(git -C "$repo" rev-parse --short "$ref") tailnet $(git -C "$repo" rev-parse --short "$tailnet_ref") shape ${3}kbps ${4}ms ${5}KB steps=${MEOW_STEPS:-} jitter=${MEOW_SHAPE_JITTER:-}"
+derp=(TS_DEBUG_ALWAYS_USE_DERP=1)
+if [[ "${NETLAB_DIRECT:-}" == 1 ]]; then derp=(); export MEOW_LAB_UDP_CTL="$work/lab-udp-ctl"; fi
 while read -r route gate prio secs streams offered; do
   [[ -z "$route" || "$route" == \#* ]] && continue
-  rm -rf "$work/state"; mkdir -p "$work/state"
+  rm -rf "$work/state"; mkdir -p "$work/state"; rm -f "$work/lab-udp-ctl"
   # perl's alarm, not GNU timeout: stock macOS (the hosted runners) has no `timeout`.
-  TS_DEBUG_ALWAYS_USE_DERP=1 perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
-    "$route" "$gate" "$prio" "$secs" "$streams" "$offered" 2>>"$work/probe.stderr" | grep -v '/auth/' ||
+  env ${derp[@]+"${derp[@]}"} perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
+    "$route" "$gate" "$prio" "$secs" "$streams" "$offered" 2>"$work/case.stderr" | grep -v '/auth/' ||
     echo "probe failed: $route $gate $prio"
+  cat "$work/case.stderr" >>"$work/probe.stderr"
+  grep -E '^meowlab link [0-9]+: sent' "$work/case.stderr" | tail -2 | sed 's/^/#   /' || true
 done

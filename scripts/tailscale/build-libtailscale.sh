@@ -45,6 +45,9 @@ out=$(mkdir -p "$1" && cd "$1" && pwd)
 shift
 [[ "$(uname -s)/$(uname -m)" == "Darwin/arm64" ]] || { echo "needs an Apple silicon Mac" >&2; exit 1; }
 [[ " $* " != *" xcframework "* || "${@: -1}" == xcframework ]] || { echo "xcframework must come last" >&2; exit 2; }
+# tools/net-lab/lab-framework adds lab-only files through the overlay; such a build is never packaged.
+[[ -z "${MEOW_LAB_OVERLAY_ENTRIES:-}" || " $* " != *" xcframework "* ]] ||
+  { echo "a net-lab build (MEOW_LAB_OVERLAY_ENTRIES) cannot make the xcframework" >&2; exit 2; }
 
 work="$out/.work"
 mkdir -p "$work"
@@ -112,7 +115,8 @@ done
 
 # The overlay adds our files to libtailscale's package main.
 overlay="$work/overlay.json"
-printf '{"Replace":{"%s":"%s"}}\n' "$patched/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" > "$overlay"
+printf '{"Replace":{"%s":"%s"%s}}\n' "$patched/meow_quiet_logs.go" "$here/overlay/meow_quiet_logs.go" \
+  "${MEOW_LAB_OVERLAY_ENTRIES:+,$MEOW_LAB_OVERLAY_ENTRIES}" > "$overlay"
 
 build() {   # NAME GOOS GOARCH SDK CLANG_TARGET -> $work/arch/NAME/libtailscale.a
   local name=$1 goos=$2 arch=$3 sdk=$4 target=$5 sdk_path clang
