@@ -1287,7 +1287,7 @@
     "When a paired Mac starts sharing with this device, connect without asking. Blocked Macs are never connected." : {
 
     },
-    "When the screen stops changing, sends the same picture again so text and fine detail get sharper. Uses a little more data after each change, and a change that starts during a resend can arrive a few milliseconds later. Waits while the connection is busy or saving data." : {
+    "When the screen stops changing, sends the same picture again so text and fine detail get sharper. Uses a little more data after each pause, and a change that starts during a resend can arrive a few milliseconds later. Not used on slow connections or while saving data." : {
 
     },
     "Your Mac" : {

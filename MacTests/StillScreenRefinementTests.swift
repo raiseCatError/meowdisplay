@@ -18,11 +18,12 @@ final class StillScreenRefinementTests: XCTestCase {
         }
     }
 
-    func testTheShippedScheduleWaits300MillisecondsAndRefinesTwice() {
-        // The research recommendation (streamlab round 2): quiet300, 2 repeats.
+    func testTheShippedScheduleWaits600MillisecondsAndRefinesTwice() {
+        // The research recommendation (streamlab round 3): quiet 600 ms, 2 repeats.
         let r = StillScreenRefinement()
-        XCTAssertEqual(r.quietPeriod, 0.3)
+        XCTAssertEqual(r.quietPeriod, 0.6)
         XCTAssertEqual(r.maximumRepeats, 2)
+        XCTAssertEqual(StillScreenRefinement.minimumBitrate, 8_000_000)
     }
 
     func testNothingHappensWithoutACapturedFrame() {
@@ -33,8 +34,8 @@ final class StillScreenRefinementTests: XCTestCase {
 
     func testTheFirstReEncodeWaitsUntilTheScreenIsQuiet() {
         var r = StillScreenRefinement()
-        XCTAssertEqual(r.frameCaptured(at: 10), 10.3, accuracy: 1e-9)
-        assertWait(r.fire(at: 10.2), until: 10.3)
+        XCTAssertEqual(r.frameCaptured(at: 10), 10.6, accuracy: 1e-9)
+        assertWait(r.fire(at: 10.5), until: 10.6)
         XCTAssertEqual(r.remaining, 2, "waiting spends no repeat")
     }
 
@@ -42,8 +43,8 @@ final class StillScreenRefinementTests: XCTestCase {
         var r = StillScreenRefinement()
         r.interval = 1.0 / 60
         r.frameCaptured(at: 0)
-        assertEncode(r.fire(at: 0.3), next: 0.3 + 1.0 / 60)
-        assertEncode(r.fire(at: 0.3 + 1.0 / 60), next: nil)
+        assertEncode(r.fire(at: 0.6), next: 0.6 + 1.0 / 60)
+        assertEncode(r.fire(at: 0.6 + 1.0 / 60), next: nil)
         XCTAssertEqual(r.fire(at: 5), .idle)
         XCTAssertNil(r.dueAt)
     }
@@ -51,20 +52,20 @@ final class StillScreenRefinementTests: XCTestCase {
     func testANewFrameEndsTheRefinementAndStartsANewQuietPeriod() {
         var r = StillScreenRefinement()
         r.frameCaptured(at: 0)
-        _ = r.fire(at: 0.3)
+        _ = r.fire(at: 0.6)
         XCTAssertEqual(r.remaining, 1)
-        r.frameCaptured(at: 0.31)
+        r.frameCaptured(at: 0.61)
         XCTAssertEqual(r.remaining, 2)
-        assertWait(r.fire(at: 0.32), until: 0.61)
+        assertWait(r.fire(at: 0.62), until: 1.21)
     }
 
     func testTypingFasterThanTheQuietPeriodNeverRefines() {
-        // Keystrokes every 250 ms: each new frame moves the deadline on.
+        // Keystrokes every 500 ms: each new frame moves the deadline on.
         var r = StillScreenRefinement()
         var now = 0.0
         for _ in 0..<20 {
             let due = r.frameCaptured(at: now)
-            now += 0.25
+            now += 0.5
             assertWait(r.fire(at: now), until: due)
         }
     }
@@ -73,9 +74,9 @@ final class StillScreenRefinementTests: XCTestCase {
         var r = StillScreenRefinement()
         r.interval = 1.0 / 60
         r.frameCaptured(at: 0)
-        XCTAssertEqual(r.deferred(at: 0.3) ?? -1, 0.3 + 1.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(r.deferred(at: 0.6) ?? -1, 0.6 + 1.0 / 60, accuracy: 1e-9)
         XCTAssertEqual(r.remaining, 2)
-        assertEncode(r.fire(at: 0.3 + 1.0 / 60), next: 0.3 + 2.0 / 60)
+        assertEncode(r.fire(at: 0.6 + 1.0 / 60), next: 0.6 + 2.0 / 60)
     }
 
     func testResetStopsUntilTheNextFrame() {
@@ -85,20 +86,23 @@ final class StillScreenRefinementTests: XCTestCase {
         XCTAssertEqual(r.fire(at: 1), .idle)
         r.frameCaptured(at: 2)
         let interval = r.interval
-        assertEncode(r.fire(at: 2.3), next: 2.3 + interval)
+        assertEncode(r.fire(at: 2.6), next: 2.6 + interval)
     }
 
-    func testItRunsOnlyWhenOnForDisplayCaptureOnAHardwareEncoderAndNotWhileSavingData() {
-        XCTAssertTrue(StillScreenRefinement.isAvailable(enabled: true, windowMode: false, hardwareEncoder: true,
-                                                        savingData: false))
-        XCTAssertFalse(StillScreenRefinement.isAvailable(enabled: false, windowMode: false, hardwareEncoder: true,
-                                                         savingData: false), "off")
-        XCTAssertFalse(StillScreenRefinement.isAvailable(enabled: true, windowMode: true, hardwareEncoder: true,
-                                                         savingData: false), "Window view")
-        XCTAssertFalse(StillScreenRefinement.isAvailable(enabled: true, windowMode: false, hardwareEncoder: false,
-                                                         savingData: false), "software encoder")
-        XCTAssertFalse(StillScreenRefinement.isAvailable(enabled: true, windowMode: false, hardwareEncoder: true,
-                                                         savingData: true), "saving data")
+    func testItRunsOnlyWhenOnForDisplayCaptureOnAHardwareEncoderAt8MbitsAndNotWhileSavingData() {
+        func available(enabled: Bool = true, windowMode: Bool = false, hardwareEncoder: Bool = true,
+                       savingData: Bool = false, targetBitrate: Int = 18_000_000) -> Bool {
+            StillScreenRefinement.isAvailable(enabled: enabled, windowMode: windowMode, hardwareEncoder: hardwareEncoder,
+                                              savingData: savingData, targetBitrate: targetBitrate)
+        }
+        XCTAssertTrue(available())
+        XCTAssertTrue(available(targetBitrate: 8_000_000), "exactly 8 Mbit/s")
+        XCTAssertFalse(available(enabled: false), "off")
+        XCTAssertFalse(available(windowMode: true), "Window view")
+        XCTAssertFalse(available(hardwareEncoder: false), "software encoder")
+        XCTAssertFalse(available(savingData: true), "saving data")
+        XCTAssertFalse(available(targetBitrate: 7_999_999), "below 8 Mbit/s")
+        XCTAssertFalse(available(targetBitrate: 4_000_000), "a 4 Mbit/s link")
     }
 
     func testDiagnosticsCountItAsARepeatOfTheLastCapture() {

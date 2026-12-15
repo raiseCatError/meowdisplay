@@ -28,25 +28,35 @@ frame while nothing changes, so without this the receiver keeps the last frame
 it decoded, which is often the softest one (the keyframe after a connect, the
 end of a scroll).
 
-- Schedule (`StillScreenRefinement`): 300 ms after the last captured frame,
+- Schedule (`StillScreenRefinement`): 600 ms after the last captured frame,
   2 re-encodes one frame interval apart. A new frame ends the refinement and
-  starts a new wait.
+  starts a new wait. Turning it on while the screen is still refines the frame
+  already shown. A pause or capture restart drops a pending refinement.
 - Runs only for Mirror and Extend (not Window view), on a hardware encoder,
   while the session could send a live frame (connected, admitted, video on),
-  and not while the stream saves data. A backed-up pipeline (pending encodes,
-  pending sends or a late delivery window) defers a re-encode without spending
-  it.
+  at an encoder target of 8 Mbit/s or more, and not while the stream saves
+  data. A backed-up pipeline (pending encodes, pending sends or a late
+  delivery window) defers a re-encode without spending it.
 - Stream Diagnostics counts the re-encodes as `sender.submit.still_refinement`.
 
-Evidence (`tools/research/encoder-quality` streamlab, HEVC, 2560x1600,
-18 Mbit/s, M2):
+Evidence (`tools/research/encoder-quality` streamlab rounds 2 and 3, HEVC,
+2560x1600 and 1920x1200, M2):
 
-- Still text after fast typing: 33.4 dB edge PSNR without, 41.2 dB with, for
-  about 120 KB per still period. Once the picture has converged a re-encode
-  costs 3-7 KB.
-- Trade-off: a re-encode holds the sender queue for one encode (about 12 ms at
-  2560x1600). A new frame that arrives during one waits that long. With the
-  300 ms wait and 2 repeats the first frame after stillness stayed at its p95
-  baseline in every pattern tried, except keystrokes about 400 ms apart at
-  Balanced priority (+4.7 ms p95). The research default (150 ms, 8 repeats)
-  added 8-20 ms p95 and is not used.
+- Quality: about +3 dB text-edge PSNR on still text after typing, within
+  0.2 dB of refining 8 times after 150 ms, with 4-8 times fewer re-encodes.
+  At most 2 re-encodes per still period: up to about 60 KB at 2560x1600.
+- Delay to new content: a re-encode holds the sender queue for one encode
+  (about 12 ms at 2560x1600) and cannot be preempted, so a new frame that
+  arrives during one waits that long. The bound is "rarely, and by at most
+  one encode", not "never". Across 32 cases (typing every 180, 400 and 700 ms,
+  bursts; Latency and Balanced priority) the first frame after stillness
+  stayed within 2 ms of its p95 without refinement, one case +4 ms. Refining
+  8 times after 150 ms added 7-8 ms p95; submitting re-encodes from their own
+  thread added 18 ms p95 and is not used.
+- Slow links: at 4 Mbit/s the re-encode bytes delayed the next burst (p95
+  24.6 ms to 42-46 ms), and pausing while sends were pending did not fix it
+  reliably. Hence the 8 Mbit/s floor.
+- Refinements do not pass through the frame-rate limiter, so the next live
+  frame is never held for them. Re-encodes use the host clock as their
+  presentation time, as the drop and reconnect replays do: the gap since the
+  last frame is what gives a re-encode its bit budget.

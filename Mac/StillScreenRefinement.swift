@@ -10,21 +10,23 @@ import Foundation
 /// frame that ended a video or a pan. Encoding the same pixels again lets the
 /// encoder spend bits on what is still wrong.
 ///
-/// Measured with `tools/research/encoder-quality` (streamlab: HEVC,
-/// 2560x1600, 18 Mbit/s, M2) at the settings below: still text after fast
-/// typing goes from 33.4 to 41.2 dB edge PSNR for about 120 KB per still
-/// period; once the picture has converged a re-encode costs 3-7 KB. A
-/// re-encode holds the sender queue for one encode (about 12 ms at 2560x1600),
-/// so a new frame that arrives during one waits that long. The 300 ms wait
-/// and 2 repeats keep that rare: the first frame after stillness stayed at its
-/// p95 baseline in every pattern tried, except keystrokes about 400 ms apart
-/// at Balanced priority (+4.7 ms p95). A backed-up pipeline defers re-encodes.
+/// Measured with `tools/research/encoder-quality` (streamlab rounds 2 and 3:
+/// HEVC, 2560x1600 and 1920x1200, M2) at the settings below: about +3 dB
+/// text-edge PSNR on still text after typing (within 0.2 dB of refining 8
+/// times after 150 ms), for at most 2 re-encodes per still period (up to about
+/// 60 KB at 2560x1600). A re-encode holds the sender queue for one encode
+/// (about 12 ms at 2560x1600) and cannot be preempted, so a new frame that
+/// arrives during one waits that long. The 600 ms wait keeps that rare: across
+/// 32 cases the first frame after stillness stayed within 2 ms of its p95
+/// without refinement (one case +4 ms); 150 ms with 8 repeats added 7-8 ms.
+/// Below 8 Mbit/s the extra bytes delayed the next burst on a 4 Mbit/s link
+/// (p95 24.6 to 42-46 ms), so refinement does not run there.
 ///
 /// Pure scheduling: the sender owns the timer and decides whether a
 /// re-encode can go out (`isAvailable`, plus its own transport gates).
 struct StillScreenRefinement: Equatable, Sendable {
     /// How long the screen must stay unchanged before the first re-encode.
-    var quietPeriod: TimeInterval = 0.3
+    var quietPeriod: TimeInterval = 0.6
     /// Re-encodes per still period.
     var maximumRepeats = 2
     /// Time between re-encodes: the encoder's frame interval, so they never
@@ -45,13 +47,18 @@ struct StillScreenRefinement: Equatable, Sendable {
         case idle
     }
 
-    /// Whether refinement may run on this stream at all. Display capture
-    /// only (Window view composes its own frames), on a hardware encoder
-    /// (a software encoder would spend far more CPU per re-encode), and
-    /// never while the stream saves data: re-encodes add bytes.
+    /// The lowest encoder target bitrate refinement runs at: below it the
+    /// extra bytes delay the next change on the slow links that set it.
+    static let minimumBitrate = 8_000_000
+
+    /// Whether refinement may run on this stream now. Display capture only
+    /// (Window view composes its own frames), on a hardware encoder (a
+    /// software encoder would spend far more CPU per re-encode), and never
+    /// while the stream saves data or targets less than `minimumBitrate`:
+    /// re-encodes add bytes.
     static func isAvailable(enabled: Bool, windowMode: Bool, hardwareEncoder: Bool,
-                            savingData: Bool) -> Bool {
-        enabled && !windowMode && hardwareEncoder && !savingData
+                            savingData: Bool, targetBitrate: Int) -> Bool {
+        enabled && !windowMode && hardwareEncoder && !savingData && targetBitrate >= minimumBitrate
     }
 
     /// A new frame was captured at `now`: any refinement under way ends, and

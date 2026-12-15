@@ -1228,6 +1228,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Sharpen Still Screens (`StillScreenRefinement`). `queue` only.
     private var stillRefinement = StillScreenRefinement()
     private var stillRefinementTimer: DispatchSourceTimer?
+    /// The capture generation the pending refinement belongs to: a pause or
+    /// capture restart bumps it, and that refinement is dropped.
+    private var stillRefinementGeneration: UInt64 = 0
     /// The encoder's frame rate, which paces the re-encodes. Set wherever the
     /// encoder is created, read on `queue`.
     private let stillRefinementFPS = OSAllocatedUnfairLock(initialState: 60)
@@ -7840,8 +7843,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let selfBox = self.selfBox
         queue.async {
             guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
+            let refinementTurnedOn = settings.stillScreenRefinement && !self.experimental.stillScreenRefinement
             self.experimental = settings
-            if !settings.stillScreenRefinement { self.cancelStillScreenRefinement() }
+            if !settings.stillScreenRefinement {
+                self.cancelStillScreenRefinement()
+            } else if refinementTurnedOn, self.lastPixelBuffer != nil {
+                // A still screen sends no new frame: start from the one shown now.
+                self.armStillScreenRefinement()
+            }
         }
     }
 
@@ -7849,13 +7858,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stillScreenRefinementAvailable: Bool {
         StillScreenRefinement.isAvailable(
             enabled: experimental.stillScreenRefinement, windowMode: mode == .window,
-            hardwareEncoder: videoEncoder.usesHardwareEncoder, savingData: adaptive.appliedDataPolicy == .saver)
+            hardwareEncoder: videoEncoder.usesHardwareEncoder, savingData: adaptive.appliedDataPolicy == .saver,
+            targetBitrate: adaptive.encoderBitrate(today: quality.bitrate))
     }
 
     /// `queue` only. A frame was captured (or replayed after a reconnect):
     /// refinement restarts once the screen is still.
     private func armStillScreenRefinement() {
         guard experimental.stillScreenRefinement else { return }
+        stillRefinementGeneration = captureGenerationNow
         stillRefinement.interval = 1.0 / Double(stillRefinementFPS.withLock { $0 })
         scheduleStillScreenRefinement(at: stillRefinement.frameCaptured(at: ProcessInfo.processInfo.systemUptime))
     }
@@ -7883,11 +7894,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// `queue` only. Re-encodes the last frame through the same path as the
-    /// drop replay, and only where a live frame could go out now.
+    /// drop replay, and only where a live frame could go out now, from the
+    /// capture it was armed in (not after a pause or a capture restart).
     private func stillScreenRefinementFired() {
-        guard !stopped, stillScreenRefinementAvailable, transportController.isReady, videoEnabled,
-              sessionAuthorization.isAdmitted, !PrivacyShieldWindows.isUnlocking,
-              let pixelBuffer = lastPixelBuffer else {
+        guard !stopped, stillScreenRefinementAvailable, stillRefinementGeneration == captureGenerationNow,
+              transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted,
+              !PrivacyShieldWindows.isUnlocking, let pixelBuffer = lastPixelBuffer else {
             stillRefinement.reset()
             return
         }
@@ -7902,7 +7914,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case .wait(let until):
             scheduleStillScreenRefinement(at: until)
         case .encode(let next):
-            encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()), generation: captureGenerationNow,
+            // Host-clock PTS, as the drop and reconnect replays use: the gap since the last frame
+            // is what gives the re-encode its bit budget.
+            encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()), generation: stillRefinementGeneration,
                    connectionGeneration: activeConnectionGeneration, origin: .stillRefinement)
             if let next { scheduleStillScreenRefinement(at: next) }
         }
@@ -10243,9 +10257,20 @@ extension MacSender {
         }
     }
 
-    /// What the capture callback does for refinement when a frame arrives.
+    /// What the capture callback does for refinement when a frame arrives:
+    /// keeps a (blank) frame as the last one and arms refinement.
     func noteCapturedFrameForTesting() async throws {
-        try await onQueue { sender in sender.armStillScreenRefinement() }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = SendablePixelBufferForTesting(buffer: buffer)
+        try await onQueue { sender in
+            sender.lastPixelBuffer = frame.buffer
+            sender.armStillScreenRefinement()
+        }
+    }
+
+    private struct SendablePixelBufferForTesting: @unchecked Sendable {
+        let buffer: CVPixelBuffer?
     }
 }
 #endif

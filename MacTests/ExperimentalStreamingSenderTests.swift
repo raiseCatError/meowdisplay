@@ -68,6 +68,30 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
         XCTAssertFalse(state.refinementTimerArmed)
     }
 
+    func testTurningRefinementOnOverAStillScreenStartsFromTheFrameShown() async throws {
+        // ScreenCaptureKit sends nothing while the screen is still: the
+        // frame already shown is the one to refine.
+        let sender = try sender()
+        try await sender.noteCapturedFrameForTesting()
+        var state = try await sender.experimentalStateForTesting()
+        XCTAssertFalse(state.refinementTimerArmed, "off: the frame arms nothing")
+
+        sender.applyExperimentalStreaming(refinementOn)
+        state = try await sender.experimentalStateForTesting()
+        XCTAssertNotNil(state.refinement.dueAt)
+        XCTAssertEqual(state.refinement.remaining, StillScreenRefinement().maximumRepeats)
+        XCTAssertTrue(state.refinementTimerArmed)
+    }
+
+    func testTurningRefinementOnBeforeAnyFrameArmsNothing() async throws {
+        let sender = try sender()
+        sender.applyExperimentalStreaming(refinementOn)
+        let state = try await sender.experimentalStateForTesting()
+        XCTAssertEqual(state.settings, refinementOn)
+        XCTAssertNil(state.refinement.dueAt)
+        XCTAssertFalse(state.refinementTimerArmed)
+    }
+
     func testARefinementThatCannotGoOutStopsUntilTheNextFrame() async throws {
         // No connection and no encoder session (so no hardware encoder): the
         // timer fires once the screen is quiet, re-encodes nothing and stops.
