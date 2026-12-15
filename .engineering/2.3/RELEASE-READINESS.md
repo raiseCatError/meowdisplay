@@ -36,6 +36,36 @@ head above and that the PR's own Tests are green after any retarget):
 6. After the last merge: `dev`'s Tests on the merge commit, then section 6's release gates.
 Do not merge #416 or #421 (verification only), or #413 (the redesign, a later milestone).
 
+**Idle-recovery measurements, local (2026-12-15, completed).** net-lab on the owner's Mac (T7 scratch,
+local DERP, real libtailscale from 9000118, the build lock held so nothing else compiled). Shape: 6 Mbit/s,
+96 KB queue, round trip 150 ms, raised at 6 s, then the sender idle for 12 s. Builds: base 841abbf2,
+Codex 49d6f129, candidate 0d6095c6 (same streaming code as 380516cc). 34 runs, no errors. Results:
+`/Volumes/T7Tmp/ai-dev/scratch/23-mission/s13/idle/results-0d6095c6.txt`.
+
+| Case | Build | Runs | First 2 s after resume: frame age p50 (median of runs) | Frames in those 2 s | Age p95 after 5 s (median) | fps |
+| --- | --- | ---: | --- | --- | --- | ---: |
+| Latency, 300 ms | base | 5 | 1565 ms | 6, 1, 11, 1, 6 | 1561 ms | 8.6 |
+| Latency, 300 ms | Codex | 5 | 1548 ms | 1, 14, 14, 6, 6 | 389 ms | 8.6 |
+| Latency, 300 ms | candidate | 5 | 1562 ms | 1, 6, 11, 1, 6 | 1562 ms | 8.6 |
+| Latency, 400 ms | Codex | 5 | none delivered | 0 in all 5 | 1583 ms | 6.3 |
+| Latency, 400 ms | candidate | 5 | 1188 ms (1 run) | 0, 0, 6, 0, 0 | 2091 ms | 6.2 |
+| Balanced, 300 ms | base | 3 | 1554 ms | 6, 14, 1 | 1541 ms | 16.0 |
+| Balanced, 300 ms | Codex | 3 | 1566 ms | 1, 1, 6 | 398 ms | 15.8 |
+| Balanced, 300 ms | candidate | 3 | 1569 ms | 6, 6, 6 | 1566 ms | 15.9 |
+
+- **No regression against the base:** the candidate matches 841abbf2 at 300 ms in both priorities.
+- Every build shows first frames about 1.55 s old after the idle: R-026 (the embedded node's TCP restarts
+  slow-start after idle), as recorded. The delivery-window variants differ only in what they do while
+  TCP catches up.
+- Codex's 49d6f129 has a lower p95 after 5 s because it delivers fewer of the stale frames (often 1
+  instead of 6), not because fresh frames arrive sooner.
+- b3ac6157 (in the candidate) says that at 400 ms the first resumed frames no longer stall until the
+  probe. These runs do not show that: frames arrived within 2 s in 1 of 5 runs, against 0 of 5 for
+  49d6f129, and the p95 after 5 s was higher (2091 against 1583 ms). At this round trip, TCP's restart
+  alone takes longer than 2 s.
+- Not changed in the freeze: no confirmed defect against the base, and these are Mac measurements over
+  a shaped local relay, not iPhone measurements. R-026 stays deferred (section 7).
+
 **Candidate: `integration/2.3-remote-candidate` `9eea3826`** (80a6094c plus the confirmed-defect fixes below;
 18eeb46f + #415). Only confirmed defects are fixed from here on. QA build **9000117** is this head (section 5).
 It contains, in layers:
