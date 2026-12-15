@@ -225,7 +225,7 @@ its tunnel (utun5), and the control server refused en0-pinned connections in 3 m
 Preflight passed (iPhone unlocked). Install with rollback took 16 s
 (`/Volumes/XcodeBuilds/QA/rollback-before-9000118`, mode 700: it holds the phone node's key).
 Built-In Tailscale started on the Mac. The app held connections to the control server
-(2606:b740:49::112, port 80) and a DERP relay (443) from WARP's tunnel address; 9000117 had none.
+(2606:b740:49::112, port 80) and to what is likely a DERP relay (443), from WARP's tunnel address.
 Results in `/Volumes/XcodeBuilds/QA/results/9000118-r029`:
 
 | Case | Status | Route | fps | Mbit/s | receipt p50 / p95 / max (ms) | oldest unreceipted | held |
@@ -235,8 +235,8 @@ Results in `/Volumes/XcodeBuilds/QA/results/9000118-r029`:
 
 Balanced's 14 fps is not a streaming limit. In trials 1 and 2 the Mac's capture saw about 1 new frame
 a second (`capFps` 1) while the delivery window had nothing outstanding and nothing was dropped. The
-frame-counter fixture was drawing at 60 Hz, so it was most likely covered on the streamed display; a
-full-display window sat on it. Trial 3 ran at 39.7 fps. The harness does not check that the fixture is
+frame-counter fixture was drawing at 60 Hz, so another window most likely covered it during those
+trials (not confirmed). Trial 3 ran at 39.7 fps. The harness does not check that the fixture is
 visible: a harness gap, not an app defect. WARP was set back to disconnected afterwards, at the owner's
 request.
 
