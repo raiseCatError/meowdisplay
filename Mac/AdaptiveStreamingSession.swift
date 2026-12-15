@@ -679,7 +679,10 @@ final class AdaptiveStreamingCoordinator: @unchecked Sendable {
             lastTelemetryAt = nil
             telemetryLost = false
             if var controller {
-                let decision = controller.reset(generation: newGeneration, routeEpoch: routeEpoch, now: now)
+                let window = makeWindow()
+                let decision = controller.reset(generation: newGeneration, routeEpoch: routeEpoch,
+                                                thermal: window.thermal, power: window.lowPower ? .lowPower : .normal,
+                                                now: now)
                 self.controller = controller
                 note(decision, now: now)
             }

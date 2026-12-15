@@ -109,6 +109,47 @@ final class AdaptiveStreamingControllerTests: XCTestCase {
 
     // MARK: - Cause-specific responses
 
+    func testPendingSendDropsLowerBitrateBeforeChangingRaster() {
+        var controller = makeController()
+        func sendWindow(start: Double, sentFrames: Int = 106, networkDrops: Int = 14, encodeLatency: Double = 4) -> Sample {
+            let window = AdaptiveStreamingCoordinator.SenderWindow(
+                start: start, end: start + 2, capturedFrames: 120, encoderDrops: 0, networkDrops: networkDrops,
+                thermal: .nominal, lowPower: false, encodeLatencyMs: encodeLatency)
+            return AdaptiveStreamingCoordinator.makeSample(
+                generation: 1, routeEpoch: 1, mode: .extend, window: window,
+                sentFrames: sentFrames, sentBytes: 3_000_000,
+                telemetry: AdaptiveReceiverTelemetry(windowSeconds: 2, deliveredFPS: Double(sentFrames) / 2),
+                dataPolicy: .normal, now: start + 2)
+        }
+        XCTAssertEqual(controller.ingest(sendWindow(start: 0)).reason, .confirmingDownshift)
+        let decision = controller.ingest(sendWindow(start: 2))
+        XCTAssertEqual(decision.reason, .networkBitrateDown)
+        XCTAssertEqual(decision.changed, [.bitrate])
+        XCTAssertEqual(decision.cost, .encoderReconfigure)
+
+        var slowEncoder = makeController()
+        XCTAssertEqual(slowEncoder.ingest(sendWindow(start: 0, encodeLatency: 80)).cause, .encoder)
+
+        var unexplainedLoss = makeController()
+        XCTAssertEqual(unexplainedLoss.ingest(sendWindow(start: 0, sentFrames: 90, networkDrops: 6)).cause, .encoder)
+    }
+
+    func testResetDropsPreviousThermalEvidenceAndKeepsCurrentDataPolicy() {
+        for policy in [NetworkCost.DataPolicy.normal, .saver] {
+            var controller = makeController(dataPolicy: policy)
+            let initial = controller.initialDecision().point
+            let hot = controller.ingest(sample(0) {
+                $0.receiverThermal = .critical
+                $0.power = .lowPower
+                $0.dataPolicy = policy
+            })
+            XCTAssertNotEqual(hot.point, initial)
+            let reset = controller.reset(generation: 2, routeEpoch: 1, now: 4)
+            XCTAssertEqual(reset.point, initial)
+            XCTAssertEqual(reset.evidence.thermal, .nominal)
+        }
+    }
+
     func testNetworkBackpressureLowersBitrateThenRasterKeepingSixty() {
         var controller = makeController()
         XCTAssertEqual(controller.ingest(sample(0, congested)).reason, .confirmingDownshift)

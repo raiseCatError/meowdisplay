@@ -217,7 +217,8 @@ struct AdaptiveStreamingController: Sendable {
         if sample.generation < generation { return hold(.staleGeneration, cause: .stale) }
         if sample.generation > generation {
             return reset(generation: sample.generation, routeEpoch: max(routeEpoch, sample.routeEpoch),
-                         now: sample.windowEnd)
+                         thermal: max(sample.senderThermal ?? .nominal, sample.receiverThermal ?? .nominal),
+                         power: sample.power, now: sample.windowEnd)
         }
         if sample.routeEpoch < routeEpoch { return hold(.staleRouteEpoch, cause: .stale) }
         if sample.routeEpoch > routeEpoch {
@@ -306,7 +307,9 @@ struct AdaptiveStreamingController: Sendable {
     /// Reconnect or a new stream generation: back to the initial point with
     /// no history. The returned decision rides on the restart that caused
     /// it, so its cost is `.none`.
-    mutating func reset(generation: UInt64, routeEpoch: UInt64? = nil, now: TimeInterval) -> Decision {
+    mutating func reset(generation: UInt64, routeEpoch: UInt64? = nil,
+                        thermal: AdaptiveThermalLevel = .nominal, power: AdaptivePowerState = .normal,
+                        now: TimeInterval) -> Decision {
         self.generation = generation
         if let routeEpoch { self.routeEpoch = routeEpoch }
         lastChangeAt = nil
@@ -323,6 +326,9 @@ struct AdaptiveStreamingController: Sendable {
         flipTimes = []
         oscillationBackoffUntil = nil
         oscillationBackoffSeconds = configuration.thresholds.oscillationBackoffBaseSeconds
+        self.thermal = thermal
+        self.power = power
+        visiblePanes = 1
         if let decision = unmanagedDecision() { return decision }
         let previous = point
         point = initialPoint()
@@ -502,10 +508,12 @@ struct AdaptiveStreamingController: Sendable {
             || (s.stallCount ?? 0) >= t.severeStallsPerWindow
             || (ratiosValid && deliveredRatio < t.severeDeliveryRatio)
 
+        // The sender estimates encoded FPS from completed sends. Frames held back
+        // by the network gate before encode explain that part of the shortfall.
+        let outputShort = s.encodedFPS.map { $0 / max(expected, 1) + networkDrops < t.encodedRatio } ?? false
         let encoderOverloaded = (s.encodeQueueAgeMs.map { $0 > t.encodeQueueAgeFrameIntervals * intervalMs } ?? false)
             || encoderDrops >= t.encoderDropFraction
-            || (ratiosValid && backpressure < t.backpressureDownshift
-                && (s.encodedFPS.map { $0 / expected < t.encodedRatio } ?? false))
+            || (ratiosValid && backpressure < t.backpressureDownshift && outputShort)
         if encoderOverloaded { return Assessment(cause: .encoder, severe: severe, evidence: evidence) }
 
         let decodedShort: Bool

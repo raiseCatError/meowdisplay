@@ -321,6 +321,16 @@ final class AdaptiveStreamingRecoveryTests: XCTestCase {
         XCTAssertLessThanOrEqual(restarts.count, 2 * intervals)
     }
 
+    func testReconnectUsesCurrentSenderThermalStateBeforeReceiverStatsReturn() {
+        let (coordinator, _) = managed()
+        var hotWindow = window(2, 4)
+        hotWindow.thermal = .critical
+        coordinator.tick(generation: 2, inputs: inputs(), window: hotWindow, now: 4)
+
+        XCTAssertEqual(coordinator.desiredPlan?.fpsCap, 30)
+        XCTAssertEqual(coordinator.desiredPlan?.rasterScale, 0.75)
+    }
+
     func testAResetOnReconnectWaitsForTheRestartInterval() throws {
         let (c, fake) = managed()
         var now = 2.0
