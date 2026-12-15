@@ -46,6 +46,9 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
   Nothing is installed: 9000117 stays on both devices until the owner approves a device run.
 - Not part of 2.3's gates, separate PRs on the candidate: #418 (Remote Access hides Tailscale addresses
   and the account until Show Network Details) and #419 (Restart MeowDisplay beside Quit on the Mac).
+  Locally on Xcode 27.1, #418's focused Mac tests pass (42) and its iOS and Mac Receiver builds succeed;
+  #419's AppRestartTests pass (9). #418's hosted `mac-tests`, `apple-builds` and `mac` pass. Neither PR
+  has had a rendered-UI check or a device run.
 
 Device run of 9000117, 2026-12-15 (stopped after about 12 minutes at the owner's request): install
 with rollback passed (`/Volumes/XcodeBuilds/QA/rollback-before-9000117`), and both apps are on 9000117.
