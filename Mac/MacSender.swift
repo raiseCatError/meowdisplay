@@ -1223,6 +1223,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Debounced replay after encoder/send backpressure drops a frame.
     /// At most one timer is active; each new drop resets the 30ms deadline.
     private var dropReplayTimer: DispatchSourceTimer?
+    /// Settings ▸ Streaming ▸ Experimental, as last applied. `queue` only.
+    private var experimental: ExperimentalStreamingSettings
+    /// Sharpen Still Screens (`StillScreenRefinement`). `queue` only.
+    private var stillRefinement = StillScreenRefinement()
+    private var stillRefinementTimer: DispatchSourceTimer?
+    /// The encoder's frame rate, which paces the re-encodes. Set wherever the
+    /// encoder is created, read on `queue`.
+    private let stillRefinementFPS = OSAllocatedUnfairLock(initialState: 60)
 
     /// Extend virtual-display shape (PROTOCOL.md 6.7). Seeded from the Mac's
     /// global default at construction; once a peer's own stored preference
@@ -1254,7 +1262,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
          codecPreference: CodecPreference = .auto,
          streamingMode: StreamingMode? = nil,
          customFrameRateSelection: CustomFrameRateSelection? = nil,
-         adaptiveAutomatic: Bool = false) {
+         adaptiveAutomatic: Bool = false,
+         experimental: ExperimentalStreamingSettings = .standard) {
         self.transport = transport
         self.endpointName = name
         self.mode = mode
@@ -1272,6 +1281,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             enabled: adaptiveAutomatic, streamingMode: streamingMode, displayMode: MacSender.adaptiveMode(mode),
             log: { Log.info($0) })
         self.adaptiveMeasuresEncodeLatency = adaptive.announcesAdaptive
+        self.experimental = experimental
         self.extendShapePreference = extendShapePreference
         self.receiverMaxFPSPreference = receiverMaxFPSPreference
         self.streamingPriority = streamingPriority
@@ -3824,6 +3834,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         activeUSBBridgeTLS = nil
         videoEncoder.invalidate()
         cancelDropReplayTimer()
+        cancelStillScreenRefinement()
         cancelHeldFrame()
         // Unblock a start() that is still waiting for the hello or admission.
         helloContinuation?.resume(throwing: CancellationError())
@@ -5854,6 +5865,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()),
                             generation: self.captureGenerationNow, connectionGeneration: self.activeConnectionGeneration,
                             origin: .reconnectReplay)
+                self.armStillScreenRefinement()
             }
             self.scheduleWatchdog()
         }
@@ -7402,7 +7414,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// session reference without ever invalidating the session it retired.
     private func createCompressionSession(width: Int, height: Int, fps: Int,
                                           lowLatency: Bool, codec: StreamCodec) -> OSStatus {
-        videoEncoder.create(MacSenderVideoEncoder.Configuration(
+        stillRefinementFPS.withLock { $0 = max(fps, 1) }
+        return videoEncoder.create(MacSenderVideoEncoder.Configuration(
             width: width, height: height, fps: fps,
             bitrate: adaptive.encoderBitrate(today: quality.bitrate), codec: codec, lowLatency: lowLatency))
     }
@@ -7564,6 +7577,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             lastPixelBuffer = pixelBuffer
             lastCaptureAt = Date()
             capFrames += 1
+            armStillScreenRefinement()
             // Always paired with `lastPixelBuffer`: a frame taken while
             // diagnostics were off has no known PTS (never an older one).
             diagnosticsLastCapturePTS = diagnostics.isEnabled
@@ -7751,7 +7765,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !windowMode else { return nil }
         switch origin {
         case .workspace: return nil   // stamped at composition; see the compose counters
-        case .dropReplay, .reconnectReplay: return lastCapturePTS
+        case .dropReplay, .reconnectReplay, .stillRefinement: return lastCapturePTS
         case .live, .heldRetry: return livePTS
         }
     }
@@ -7818,6 +7832,80 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func cancelDropReplayTimer() {
         dropReplayTimer?.cancel()
         dropReplayTimer = nil
+    }
+
+    /// Settings ▸ Streaming ▸ Experimental changed: applies to this stream
+    /// at once, with no restart. Turning an experiment off stops it here.
+    func applyExperimentalStreaming(_ settings: ExperimentalStreamingSettings) {
+        let selfBox = self.selfBox
+        queue.async {
+            guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
+            self.experimental = settings
+            if !settings.stillScreenRefinement { self.cancelStillScreenRefinement() }
+        }
+    }
+
+    /// `queue` only. Whether Sharpen Still Screens may run on this stream now.
+    private var stillScreenRefinementAvailable: Bool {
+        StillScreenRefinement.isAvailable(
+            enabled: experimental.stillScreenRefinement, windowMode: mode == .window,
+            hardwareEncoder: videoEncoder.usesHardwareEncoder, savingData: adaptive.appliedDataPolicy == .saver)
+    }
+
+    /// `queue` only. A frame was captured (or replayed after a reconnect):
+    /// refinement restarts once the screen is still.
+    private func armStillScreenRefinement() {
+        guard experimental.stillScreenRefinement else { return }
+        stillRefinement.interval = 1.0 / Double(stillRefinementFPS.withLock { $0 })
+        scheduleStillScreenRefinement(at: stillRefinement.frameCaptured(at: ProcessInfo.processInfo.systemUptime))
+    }
+
+    /// `queue` only. One timer, rescheduled rather than recreated: frames
+    /// arrive at up to 120 Hz.
+    private func scheduleStillScreenRefinement(at uptime: TimeInterval) {
+        let timer: DispatchSourceTimer
+        if let existing = stillRefinementTimer {
+            timer = existing
+        } else {
+            timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in self?.stillScreenRefinementFired() }
+            timer.resume()
+            stillRefinementTimer = timer
+        }
+        let delay = max(0, uptime - ProcessInfo.processInfo.systemUptime)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(2))
+    }
+
+    private func cancelStillScreenRefinement() {
+        stillRefinement.reset()
+        stillRefinementTimer?.cancel()
+        stillRefinementTimer = nil
+    }
+
+    /// `queue` only. Re-encodes the last frame through the same path as the
+    /// drop replay, and only where a live frame could go out now.
+    private func stillScreenRefinementFired() {
+        guard !stopped, stillScreenRefinementAvailable, transportController.isReady, videoEnabled,
+              sessionAuthorization.isAdmitted, !PrivacyShieldWindows.isUnlocking,
+              let pixelBuffer = lastPixelBuffer else {
+            stillRefinement.reset()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if isPipelineBackedUp() {
+            if let due = stillRefinement.deferred(at: now) { scheduleStillScreenRefinement(at: due) }
+            return
+        }
+        switch stillRefinement.fire(at: now) {
+        case .idle:
+            return
+        case .wait(let until):
+            scheduleStillScreenRefinement(at: until)
+        case .encode(let next):
+            encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()), generation: captureGenerationNow,
+                   connectionGeneration: activeConnectionGeneration, origin: .stillRefinement)
+            if let next { scheduleStillScreenRefinement(at: next) }
+        }
     }
 
     /// Re-encode the most recent pixel buffer once backpressure clears.
@@ -8774,6 +8862,7 @@ extension MacSender: MacSenderTransportDelegate {
         // Keep cached pixels: ScreenCaptureKit stays quiet on a static
         // display, and the watchdog needs them to force the reconnect IDR.
         cancelDropReplayTimer()
+        cancelStillScreenRefinement()
         // A reconnect can recreate the phone's video view with no cursor
         // sprite; the sprite is otherwise only sent on shape change, so the
         // cursor would stay invisible until the user hovers something that
@@ -10130,6 +10219,33 @@ extension MacSender {
                     deferred: sender.adaptiveLockScreenDeferral.pending, monitorWrites: a.monitor.writeCount)
             }
         }
+    }
+}
+#endif
+
+#if DEBUG
+// MARK: - Experimental settings harness
+//
+// Lets `ExperimentalStreamingSenderTests` drive Settings ▸ Streaming ▸
+// Experimental on a real sender (no network, no ScreenCaptureKit) and read
+// what each experiment did at its call sites.
+extension MacSender {
+    struct ExperimentalStateForTesting: Equatable, Sendable {
+        let settings: ExperimentalStreamingSettings
+        let refinement: StillScreenRefinement
+        let refinementTimerArmed: Bool
+    }
+
+    func experimentalStateForTesting() async throws -> ExperimentalStateForTesting {
+        try await onQueue { sender in
+            ExperimentalStateForTesting(settings: sender.experimental, refinement: sender.stillRefinement,
+                                        refinementTimerArmed: sender.stillRefinementTimer != nil)
+        }
+    }
+
+    /// What the capture callback does for refinement when a frame arrives.
+    func noteCapturedFrameForTesting() async throws {
+        try await onQueue { sender in sender.armStillScreenRefinement() }
     }
 }
 #endif

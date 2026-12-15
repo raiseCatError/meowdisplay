@@ -404,7 +404,7 @@ extension StreamDiagnosticsSnapshot {
 
 /// Where an encoder submission came from.
 enum DiagnosticsSubmitOrigin: Sendable {
-    case live, heldRetry, dropReplay, reconnectReplay, workspace
+    case live, heldRetry, dropReplay, reconnectReplay, stillRefinement, workspace
 
     var counter: DiagnosticsCounter {
         switch self {
@@ -412,6 +412,7 @@ enum DiagnosticsSubmitOrigin: Sendable {
         case .heldRetry: return .submitHeldRetry
         case .dropReplay: return .submitDropReplay
         case .reconnectReplay: return .submitReconnectReplay
+        case .stillRefinement: return .submitStillRefinement
         case .workspace: return .submitWorkspace
         }
     }

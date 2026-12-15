@@ -553,7 +553,8 @@ DISPLAY_CAPTURE = ("mirror", "extend")   # display capture: complete frames and 
 WINDOW_VIEW = ("window",)
 
 SUBMIT_COUNTERS = ("sender.submit.live", "sender.submit.held_retry", "sender.submit.drop_replay",
-                   "sender.submit.reconnect_replay", "sender.submit.window_composite")
+                   "sender.submit.reconnect_replay", "sender.submit.still_refinement",
+                   "sender.submit.window_composite")
 
 # key -> (honest label, unit, function). Keys match the app's
 # PerformanceLabAnalysisMetric (checked against scenarios.json by the tests).
