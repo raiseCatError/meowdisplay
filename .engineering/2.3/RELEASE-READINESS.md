@@ -9,8 +9,33 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 ## 0. Final QA candidate (2026-12-15, feature freeze)
 
-**Final consolidated candidate (2026-12-15 afternoon): `integration/2.3-final-candidate` `380516cc`** =
-`integration/2.3-remote-candidate` 0d6095c6 plus #418, #419 and #420 as merge commits, with no conflicts.
+**Final candidate (2026-12-15 evening): `integration/2.3-final-candidate` `5f12e9e4`** = 380516cc plus
+#422 785ab22d as one merge commit, with no conflicts. The owner decided to take #422 into 2.3 (audit A-01).
+- Each Mac app now keeps its own Built-In Tailscale node state, `Tailnet/<bundle identifier>`. Before,
+  every Mac app shared `Tailnet/node`. iOS is unchanged.
+- Diff against 380516cc: `Shared/TailnetNode.swift` and `MacTests/TailnetRelayTests.swift` only.
+- Exact-head Tests: run 49529696643 on #421 (head 5f12e9e4). The classifier selected the full suite,
+  `tailnet-apps` included.
+- **Exact-head result: passed, every job** (attempt 2).
+  - `tailnet-apps` passed (32 min), and so did `mac-tests`, `apple-builds`, `android`, both Duo shards
+    (36 and 38 min), `ios-duo`, `mac`, `conventional`, `release-tooling`, `press-kit` and
+    `promotion-gate`.
+  - In attempt 1, GitHub cancelled Duo shard 2 after 15 minutes with no steps run, so `ios-duo` failed.
+    Only those two jobs were rerun (`gh run rerun --failed`), on the same head and base.
+- QA build **9000120** of this head is built but **not installed**. 9000119 stays installed on both
+  devices.
+  - Location: `/Volumes/XcodeBuilds/QA/9000120` (SOURCE-SHA 5f12e9e4, PROVENANCE).
+  - MeowDisplay Dev.app (`.mac.debug`) and OpenSidecariOS.app are both 9000120 and signed (team
+    CZ8BW9J896).
+  - The framework matches pins.sh (4 patches), and `verify-app-bundle` passes for both apps.
+  - Build script: T7 `scratch/23-mission/audit-2026-12-15/qa-9000120-build.sh`.
+- Installing 9000120's Mac app changes where the Mac's node lives. MeowDisplay Dev then starts signed out
+  in `Tailnet/com.raisecaterror.meowdisplay.mac.debug`.
+- The old `Tailnet/node` folder and its machine in the Tailscale admin console are left alone. Delete or
+  remove them only if the owner decides to.
+
+**Previous consolidated candidate: `380516cc`** = `integration/2.3-remote-candidate` 0d6095c6 plus #418,
+#419 and #420 as merge commits, with no conflicts.
 Exact-head CI: draft PR #421 (do not merge), Tests run 49494379825 on 380516cc: **every job passed**
 (changes, conventional, mac, mac-tests, apple-builds, tailnet-apps, ios-duo, duo-tests 1 and 2, android,
 release-tooling, press-kit, promotion-gate). QA build **9000119** of this head is **installed on the owner's Mac and iPhone** (2026-12-15 14:13, for the
@@ -27,21 +52,107 @@ tooling PRs. Onboarding and the redesign are in neither.
 | #418 | f0adc935 | Remote Access hides Tailscale addresses and the account until Show Network Details | local: 42 focused Mac tests, iOS and Mac Receiver builds; hosted CI green |
 | #419 | 50a19e74 | Restart MeowDisplay beside Quit (Mac) | local: AppRestartTests 9, real-process helper checks; hosted CI green (`tailnet-apps` finished 2026-12-15) |
 | #420 | 081d3da8 | test tooling: the Performance Lab records whether its fixture was visible; hidden runs are BLOCKED | local: 36 focused Mac tests (7 new), 46 perf-lab Python tests, iOS build; hosted: Tests run 49494277085 on 081d3da8, every job passed |
+| #422 | 785ab22d | each Mac app keeps its own Built-In Tailscale node (audit A-01) | local: 48 focused Mac tests (1 new), Mac Receiver build; hosted: Tests run 49522887829, required checks green (`tailnet-apps` skipped there; it runs in the exact-head run) |
 
-None of the three has had a rendered-UI check or a device run; the owner's manual checklist covers them
+None of the four has had a rendered-UI check or a device run; the owner's manual checklist covers them
 (`MANUAL-QA-2.3.md`).
 
-**Merge plan into `dev`** (merge commits, one at a time, owner approval each; before each, confirm the
-head above and that the PR's own Tests are green after any retarget):
-1. Items 1–15 (section 1).
-2. #401, #399, #400, #402.
-3. Retarget #403–#412 to `dev` and merge in the order of layer 3 below.
-4. #415, then #417 (R-029), then #414. #414 still needs a check with two paired Macs (section 5, item 8).
-5. Retarget #418, #419 and #420 from `integration/2.3-remote-candidate` to `dev`, rerun their Tests, and
-   merge them in that order. They are independent of each other; the order only keeps `project.yml`'s
-   merges simple.
-6. After the last merge: `dev`'s Tests on the merge commit, then section 6's release gates.
-Do not merge #416 or #421 (verification only), or #413 (the redesign, a later milestone).
+### Merge and release runbook (prepared and checked, not executed)
+
+The owner runs this, one PR at a time, approving each merge. Use merge commits only: no squash, no
+auto-merge, no force push. A trial merge of every head below onto `dev` 710451ec, in this order, gives
+exactly the candidate's tree. The one conflict is in step 3 (audit A-03, `AUDIT-2026-12-15.md`).
+
+**Safeguards for every PR:**
+
+- **Exact head.** Merge with
+
+  ```bash
+  gh pr merge N --repo raiseCatError/meowdisplay --merge --match-head-commit SHA
+  ```
+
+  using the SHA in the tables below. If GitHub refuses because the head moved, stop and re-read the PR.
+  Never merge a head that was not reviewed and tested.
+- **Drafts.** Every PR here is a draft except #415, #417, #418, #419, #420 and #422. Run
+  `gh pr ready N` just before merging.
+- **Fresh base after a retarget.**
+  - Retargeting (`gh pr edit N --base dev`) starts no Tests run. The workflow runs only on `opened`,
+    `synchronize` and `reopened`.
+  - `gh run rerun` repeats the **old** run: the same merge commit with the **old** base. Use it only to
+    clear a job that was cancelled or never got a runner. It does not test the PR against `dev`.
+  - To test against `dev`, close and reopen the PR:
+
+    ```bash
+    gh pr close N --repo raiseCatError/meowdisplay
+    gh pr reopen N --repo raiseCatError/meowdisplay
+    ```
+
+    Reopening starts Tests on a fresh merge with the current `dev`, and the PR stays a draft until
+    `gh pr ready`. Pushing a commit has the same effect.
+  - Before merging a retargeted PR, its reopened run must show `mac`, `conventional`,
+    `release-tooling` and `android` green.
+  - Required checks are not strict (`strict_required_status_checks_policy: false`). GitHub would accept
+    old green checks, so this rule is a discipline the ruleset does not enforce.
+- **`dev` runs.** Pushes to `dev` do not cancel each other, but GitHub keeps only one *pending* run. When
+  several merges land close together, the commits in between may get no complete run. The final merge
+  commit's run (step 7) is the one that counts.
+- **Stop rule.** If a required check is red, or a merge conflicts anywhere except step 3, stop. Leave
+  `dev` as it is and re-read this section.
+
+**Steps:**
+
+1. Items 1–15 of section 1, in order, with the heads there: #385 aefe7116, #387 78b45022, #389 311476ff,
+   #388 c0fd4f9b, #395 1b31f33b, #396 4428a09e, #397 9a30ac32, #375 26ed0150, #398 3b8e29b9,
+   #382 6f6f8c64, #392 a4501d06, #390 a7fa95d5, #391 16612665, #393 78904c2e, #394 295b360c.
+   - Retarget as section 1 says, with a fresh-base run after each retarget.
+   - #391 stays red until #398 is in its base. After that, its fresh-base run must be green.
+2. #401 3f0899c9, then #399 46b27203 (retarget each from `codex/23-reviewed-integration`).
+3. #400 e4796e70. **It conflicts after #401** in `scripts/ci/classify_pr_paths.py`, because both edit
+   the `RELEASE_WORKFLOWS` line.
+   - Merge `dev` into `codex/23-native-appearance` and keep both entries, as the candidate does:
+     `"appearance-screenshots", "net-lab", "pr-title", ...`
+   - Push. That push starts Tests on the new head, which is the fresh-base run.
+   - Merge with the **new** head SHA. Then merge #402 c5639104.
+   - A wrongly resolved line is low risk: a workflow missing from the list only means full CI for its
+     changes.
+4. Retarget, then merge, in this order (section 0's layer 3): #404 2e30f305, #408 d95f5ed7,
+   #405 08465deb, #406 902551b6, #407 8f9990c1, #403 a0e6dd0a, #409 34462151, #410 f7157da1,
+   #411 45740f29, #412 6b324b45.
+5. #415 98359c91, #417 6350eed8, then #414 798635f3. #414 still needs the check with two paired Macs
+   (section 5, item 8).
+6. Retarget #418 f0adc935, #419 50a19e74, #420 081d3da8 and #422 785ab22d from
+   `integration/2.3-remote-candidate` to `dev`. Give each a fresh-base run, then merge them in that
+   order.
+7. Check that `dev` is the tested candidate:
+
+   ```bash
+   git fetch origin && git diff --stat origin/dev 5f12e9e4
+   ```
+
+   This must print nothing (5f12e9e4 is the final candidate, section 0). Then `dev`'s own Tests run on
+   that merge commit must pass every job, `tailnet-apps` included.
+8. Release (`docs/release/RELEASE.md`, section 6):
+   1. Cut `release/2.3.0` from that `dev` commit.
+   2. Merge `main` into it (audit A-04). Expect two conflicts and take the release side in both:
+      - `.github/workflows/tests.yml`: main gave the single Duo job 90 min; 2.3 has two 60-min shards,
+        which took 37 and 38 min in run 49494379825.
+      - `scripts/ci/classify_pr_paths.py`: the release line is a superset of main's.
+
+      The same was done for 2.2.0 (c60f3ad9).
+   3. Run the release preflight from `main`, and the Release hook check
+      (`scripts/ci/check-release-hooks.sh`) on the release commit's Release apps.
+   4. The owner runs the publish workflows.
+
+Do not merge #416 or #421 (verification only), #413 (the redesign, a later milestone), #423 into the
+product, #374 or #378.
+
+**Rollback:**
+
+- Before step 1, `dev` is 710451ec. Undo a wrong merge with a revert PR (`git revert -m 1 <merge>`).
+  `dev` forbids force pushes.
+- The owner's devices go back with `/Volumes/XcodeBuilds/QA/rollback-before-9000119`. Keep it; it holds
+  the phone node's key.
+- A published release never changes. A bad release is replaced by the next version.
 
 **Idle-recovery measurements, local (2026-12-15, completed).** net-lab on the owner's Mac (T7 scratch,
 local DERP, real libtailscale from 9000118, the build lock held so nothing else compiled). Shape: 6 Mbit/s,
@@ -226,7 +337,8 @@ Retargeting:
 - #394's base is a QA integration branch. Retarget it to `dev` after items 1–14. Its diff should then be
   only the device-qa, net-lab and interop-wait commits (12 commits, `tools/`, `docs/testing/`,
   `scripts/tailscale/`).
-- After each retarget, wait for that PR's own CI before you merge it.
+- After each retarget, give the PR a fresh-base run (close and reopen it; `gh run rerun` re-tests the old
+  base) and wait for it before you merge. See the runbook in section 0.
 
 Do not merge: #374 and #378 (old integration candidates; close them once the stack is in). #360 (2.2
 promotion to `main`) and #298 (Android clipboard counters) are not part of 2.3. The owner decides on them
@@ -383,11 +495,14 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 - [x] Section 5 physical QA passes on a QA build that includes #417: 9000118, builtin-latency and
   builtin-balanced with WARP connected (2026-12-15). Balanced's frame rate was invalid there (pattern
   hidden); rerun on 9000119 with the pattern visible: PASS, about 59 fps (section 5).
-- [ ] Owner's manual QA (`MANUAL-QA-2.3.md`) on 9000119, now installed on both devices.
+- [ ] Owner's manual QA (`MANUAL-QA-2.3.md`): sections A–D on 9000119 (installed on both devices);
+  section E (#422) needs 9000120's Mac app, which is installed only with the owner's approval.
 - [ ] #417 (R-029) is merged. R-029 itself is resolved and physically verified on 9000118 with WARP
   connected (Exclude-only mode, the configuration that failed); other VPNs were not tested.
 - [x] Exact-head Tests and net-lab on the candidate 9eea3826 pass (section 0).
-- [x] Exact-head Tests on the final consolidated candidate 380516cc pass (#421, run 49494379825), and
+- [x] Exact-head Tests on the final candidate 5f12e9e4 (380516cc + #422) pass every job, `tailnet-apps`
+  included (#421, run 49529696643, attempt 2; section 0).
+- [x] Exact-head Tests on the previous candidate 380516cc pass (#421, run 49494379825), and
   #418, #419 and #420 each pass their own Tests.
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release preflight run from `main` before the release.
@@ -397,6 +512,21 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
   owner. None of them were run during these sessions.
 
 ## 7. Known items deferred past 2.3
+
+- **A-02, a Built-In Tailscale dial has no deadline** (`AUDIT-2026-12-15.md`). A dial to a peer that is
+  listed but gone blocks for 127 s and holds one of 8 dial slots. It fails closed and recovers by itself.
+  Research, not in 2.3: branch `research/tailnet-dial-deadline` 4cd3e325 adds patch 0005, a 15 s bound
+  on `TsnetDial`, with a regression test.
+  - Measured locally: a dial to a gone peer ends at its bound (3.00 s for a 3 s test bound, 3 of 3
+    runs), and a live connection outlives the bound.
+  - A mutation that removes the bound fails the test.
+  - Not yet built into the framework. See `docs/research/RESEARCH_TAILNET_DIAL_DEADLINE.md` on that
+    branch.
+- **R-026, resume after a still screen over Built-In Tailscale.** gVisor's TCP restarts slow start after
+  idle; frames are about 1.6–2.1 s old for about 2 s after a pause on slow remote paths.
+  - Options and their costs are in the audit, section 4: keep-warm, a gVisor patch, or QUIC over the
+    tailnet.
+  - No keep-warm traffic and no transport change in 2.3 (owner, 2026-12-15).
 
 - Mac-to-Mac and in-process sender/receiver tests, device farms, live simulator sessions (SESSION-10).
 - Latency's hold rate on a real phone with 80 ms: confirm in section 5, then tune only if the data asks.

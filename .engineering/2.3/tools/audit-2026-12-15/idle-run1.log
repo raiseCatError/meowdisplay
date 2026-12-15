@@ -1,0 +1,9 @@
+RESULT variant=control-no-idle idle=50ms keepwarm=0s steady p50=683 p95=1682 | resume first frame age=430 (arrived 430 ms after resume) | first 2 s p50=327 p95=424 max=451 n=60 | after 5 s p95=431
+RESULT variant=idle-1s idle=1s keepwarm=0s steady p50=1028 p95=2021 | resume first frame age=970 (arrived 970 ms after resume) | first 2 s p50=330 p95=870 max=970 n=60 | after 5 s p95=414
+RESULT variant=idle-12s idle=12s keepwarm=0s steady p50=1374 p95=1536 | resume first frame age=1620 (arrived 1620 ms after resume) | first 2 s p50=4951 p95=5893 max=5937 n=60 | after 5 s p95=1608
+RESULT variant=idle-12s-keepwarm-100ms idle=12s keepwarm=100ms steady p50=434 p95=1665 | resume first frame age=405 (arrived 405 ms after resume) | first 2 s p50=330 p95=396 max=438 n=60 | after 5 s p95=431
+RESULT variant=control-no-idle idle=50ms keepwarm=0s steady p50=468 p95=1960 | resume first frame age=430 (arrived 430 ms after resume) | first 2 s p50=330 p95=416 max=449 n=60 | after 5 s p95=437
+RESULT variant=idle-1s idle=1s keepwarm=0s steady p50=519 p95=1947 | resume first frame age=418 (arrived 418 ms after resume) | first 2 s p50=327 p95=418 max=439 n=60 | after 5 s p95=427
+RESULT variant=idle-12s idle=12s keepwarm=0s steady p50=835 p95=1754 | resume first frame age=1615 (arrived 1615 ms after resume) | first 2 s p50=2422 p95=2574 max=2616 n=60 | after 5 s p95=1688
+RESULT variant=idle-12s-keepwarm-100ms idle=12s keepwarm=100ms steady p50=546 p95=1035 | resume first frame age=410 (arrived 410 ms after resume) | first 2 s p50=329 p95=410 max=437 n=60 | after 5 s p95=427
+exit 0
