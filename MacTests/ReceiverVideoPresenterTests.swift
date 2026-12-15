@@ -344,6 +344,34 @@ final class ReceiverVideoPresenterTests: XCTestCase {
             + "stale-VT-callback gap — must never reach onDecodedFrame")
     }
 
+    // MARK: - 8. Nothing outlives its last owner
+
+    /// The pump `Task` holds only the command stream between commands, so a
+    /// presenter nothing else holds is freed, and the display layer with it.
+    /// The pump loop used to run in a method of the presenter and kept one
+    /// of each alive for good per receiver start.
+    @MainActor
+    func testAPresenterAndItsDisplayLayerAreFreedOnceNothingHoldsThem() async {
+        weak var weakPresenter: ReceiverVideoPresenter?
+        weak var weakLayer: AVSampleBufferDisplayLayer?
+        do {
+            let layer = AVSampleBufferDisplayLayer()
+            weakLayer = layer
+            let presenter = ReceiverVideoPresenter(displayLayer: layer, outputEffects: .init(
+                decodeViaVideoDecoder: { _, _, _ in }, decodedFrameReady: { _, _, _ in },
+                decodeFlushIncurred: {}, debugFramePresented: {}))
+            weakPresenter = presenter
+            let processed = LockedLog<Int>()
+            presenter.debugSubmissionObserver = { _ in processed.append(0) }
+            presenter.enqueueFlushAndRemoveImage()
+            await waitFor { processed.count == 1 }
+            XCTAssertEqual(processed.count, 1, "the pump ran a command first")
+        }
+        await waitFor { weakPresenter == nil && weakLayer == nil }
+        XCTAssertNil(weakPresenter, "the command pump kept the presenter alive")
+        XCTAssertNil(weakLayer, "the display layer outlived its presenter's last owner")
+    }
+
     private func makePixelBuffer() -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 16, 16, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pixelBuffer)

@@ -51,7 +51,7 @@
 // immediately with no `Task` allocated at the call site. Exactly one
 // long-lived pump `Task` (started once, in `init`) drains that stream and
 // executes each `Command` on this actor strictly in enqueue order — see
-// `runCommandPump`. This orders `.reset`/`.noteFormatDescriptionChanged`
+// `init`. This orders `.reset`/`.noteFormatDescriptionChanged`
 // against `.decode` too: a codec-change reset enqueued before a frame's
 // decode is guaranteed to apply before that frame reaches VideoToolbox,
 // which an unstructured `Task` per call site could not guarantee either.
@@ -139,8 +139,8 @@ actor ReceiverVideoDecoder {
     /// The ordering primitive — see the file header. `.unbounded`:
     /// commands are cheap value types (a boxed sample buffer reference,
     /// captureMs, or a tag), and this must never drop or block a
-    /// `nonisolated` caller on `queue`.
-    private let commands: AsyncStream<Command>
+    /// `nonisolated` caller on `queue`. Only the pump `Task` holds the
+    /// stream itself; `deinit` finishes it, which ends the pump.
     private nonisolated let commandContinuation: AsyncStream<Command>.Continuation
 
     #if DEBUG
@@ -156,33 +156,42 @@ actor ReceiverVideoDecoder {
     init(outputEffects: OutputEffects) {
         self.outputEffects = outputEffects
         var continuation: AsyncStream<Command>.Continuation!
-        self.commands = AsyncStream(bufferingPolicy: .unbounded) { continuation = $0 }
+        let commands = AsyncStream<Command>(bufferingPolicy: .unbounded) { continuation = $0 }
         self.commandContinuation = continuation
-        Task { [weak self] in await self?.runCommandPump() }
+        // The single, long-lived consumer — started exactly once, here.
+        // Between commands it holds only the stream, never this actor: a
+        // loop running on the actor kept it alive for good (one decoder,
+        // and its VideoToolbox session, per receiver start). Commands still
+        // queued when the last owner lets go are dropped.
+        Task { [weak self] in
+            for await command in commands {
+                guard let self else { return }
+                await self.runCommand(command)
+            }
+        }
     }
 
-    /// The single, long-lived consumer — started exactly once, in `init`.
-    /// Never suspends waiting for a decoded frame; only ever suspends
-    /// between commands (waiting on the stream) or, synchronously within
-    /// one command, on `VTDecompressionSessionDecodeFrame`'s own (fast,
-    /// non-blocking) submission call.
-    private func runCommandPump() async {
-        for await command in commands {
-            #if DEBUG
-            debugSubmissionObserver?(command)
-            #endif
-            switch command {
-            case .decode(let box, let generation, let captureMs):
-                decode(box, generation: generation, captureMs: captureMs)
-            case .reset:
-                reset()
-            case .noteFormatDescriptionChanged:
-                noteFormatDescriptionChanged()
-            #if DEBUG
-            case .probeDecodedLuma(let box):
-                probeDecodedLuma(box)
-            #endif
-            }
+    deinit { commandContinuation.finish() }
+
+    /// One command of the pump, in enqueue order. Never suspends waiting
+    /// for a decoded frame; within one command it only waits on
+    /// `VTDecompressionSessionDecodeFrame`'s own (fast, non-blocking)
+    /// submission call.
+    private func runCommand(_ command: Command) {
+        #if DEBUG
+        debugSubmissionObserver?(command)
+        #endif
+        switch command {
+        case .decode(let box, let generation, let captureMs):
+            decode(box, generation: generation, captureMs: captureMs)
+        case .reset:
+            reset()
+        case .noteFormatDescriptionChanged:
+            noteFormatDescriptionChanged()
+        #if DEBUG
+        case .probeDecodedLuma(let box):
+            probeDecodedLuma(box)
+        #endif
         }
     }
 
@@ -285,7 +294,7 @@ actor ReceiverVideoDecoder {
     }
 
     /// Synchronous hardware decode submission — only ever called by
-    /// `runCommandPump`, in enqueue order (see the file header). The
+    /// `runCommand`, in enqueue order (see the file header). The
     /// OUTPUT callback below fires asynchronously off VideoToolbox's own
     /// decode thread and is never assumed to preserve that order (VT
     /// itself does not guarantee it, and the code this replaces never
@@ -329,7 +338,7 @@ actor ReceiverVideoDecoder {
     /// BLACK-VIDEO forensics (iOS decoder stage) — see the type-level doc
     /// comment. Runs regardless of `useMetalPath`, on every frame
     /// `StreamReceiver` hands it, for the first 5 frames of each format
-    /// generation. Only ever called by `runCommandPump`.
+    /// generation. Only ever called by `runCommand`.
     private func probeDecodedLuma(_ box: FrameMediaBox<CMSampleBuffer>) {
         let sample = box.value
         guard debugDecodedFramesSinceFormatChange < 5,
