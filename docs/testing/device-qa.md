@@ -125,7 +125,9 @@ whose signing requirement differs from the installed one.
   built-in address saved in Remote Access. `external` cases need the Tailscale app connected on
   both devices, otherwise they are BLOCKED.
 - Nothing types or clicks on the Mac. The fixture window appears on the Mac's main display for
-  the length of each run.
+  the length of each run. Leave it uncovered and on the current Space: the Mac samples whether it
+  can be seen, and a case whose trial had it hidden for more than 5% of the time is BLOCKED (its
+  numbers would describe whatever covered it).
 
 ## Known limits
 

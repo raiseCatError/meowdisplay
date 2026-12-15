@@ -159,6 +159,27 @@ class StatisticsTests(BundleFixture):
         self.assertIsNone(m["frame_id_unique_fps"], "no frame-ID data = not measured, never 0")
         self.assertIsNone(m["fixture_drawn_fps"])
 
+    def test_report_says_when_the_fixture_was_hidden(self):
+        def with_visibility(trial, hidden, samples=120, most=1.0):
+            trial["fixture"] = {"workloadSignature": "frame-counter@1:counter/60", "seconds": 5.0, "drawnFrames": 300,
+                                "drawInterval": histogram("fixture.draw_interval_ms", [16, 17]),
+                                "visibility": {"samples": samples, "hiddenSamples": hidden, "maxCoveredShare": most}}
+            return trial
+        trials = [with_visibility(make_trial(1, 6, "incomplete", ["fixtureHidden"]), 117),
+                  with_visibility(make_trial(2, 300), 0, most=0.0), with_visibility(make_trial(3, 300), 2, most=0.4),
+                  make_trial(4, 300)]
+        b = perf_lab.load_bundle(self.write_bundle("run", trials))
+        text = perf_lab.render_report(b, perf_lab.analyse(b, allow_partial=True))
+        self.assertIn("| 1 | incomplete | fixtureHidden |", text)
+        self.assertIn("T1 hidden 98% of 120 samples (most covered 100%), T2 hidden 0% of 120 samples (most covered 0%), "
+                      "T3 hidden 2% of 120 samples (most covered 40%), T4 not sampled", text)
+        self.assertIn("Trial(s) 1: the fixture was hidden", text)
+
+    def test_report_has_no_visibility_line_for_builds_that_did_not_sample(self):
+        trials = [make_trial(1, 270), make_trial(2, 300), make_trial(3, 330)]
+        b = perf_lab.load_bundle(self.write_bundle("run", trials))
+        self.assertNotIn("Fixture visibility", perf_lab.render_report(b, perf_lab.analyse(b)))
+
     def test_report_uses_complete_trials_and_lists_all(self):
         trials = [make_trial(1, 270), make_trial(2, 300), make_trial(3, 330), make_trial(4, 30, "incomplete", ["stalled"])]
         b = perf_lab.load_bundle(self.write_bundle("run", trials))

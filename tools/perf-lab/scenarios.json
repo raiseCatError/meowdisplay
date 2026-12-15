@@ -318,6 +318,7 @@
     "firstUnlabelled",
     "fixedPolicy",
     "fixture.draw_interval_ms",
+    "fixtureHidden",
     "fixtureNotOpen",
     "floating",
     "fps",
