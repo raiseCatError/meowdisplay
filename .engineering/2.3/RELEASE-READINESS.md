@@ -9,7 +9,8 @@ Base: `origin/dev` = `710451ec`, `origin/main` = `a4e9f38d`.
 
 ## 0. Final QA candidate (2026-12-15, feature freeze)
 
-**Candidate: `integration/2.3-remote-candidate` `18eeb46f`** (80a6094c plus two confirmed-defect fixes below). Only confirmed defects are fixed from here on.
+**Candidate: `integration/2.3-remote-candidate` `9eea3826`** (80a6094c plus the confirmed-defect fixes below;
+18eeb46f + #415). Only confirmed defects are fixed from here on. QA build **9000117** is this head (section 5).
 It contains, in layers:
 1. Items 1–15 below, consolidated by Codex as `codex/23-reviewed-integration` 841abbf2 (on `dev` 710451ec).
 2. `codex/23-integration-candidate` c2ac0592: #401 3f0899c9, #399 46b27203, #400 c11b5e00, #402 c5639104.
@@ -25,6 +26,26 @@ Confirmed defects fixed after the freeze (2026-12-15):
   request, which admits whichever paired Mac dials first for 30 s; with two paired Macs nearby it could
   connect the other one. Now `connectPrimary(peerID:)`, like its Mirror/Extend choices. Since 2026-09.
 Both: iOS builds locally. #414 needs a physical check with two paired Macs.
+- #415 `98359c91` (test-only, `fix/libtailscale-fd-test-isolation`): a libtailscale patch test counted
+  open descriptors before the previous test's connection had closed, so `tailnet-apps` failed at random
+  (seen on #414). The test now waits for that cleanup. PR CI green.
+
+Exact-head verification of 9eea3826, through draft PR #416 (do not merge; base
+`codex/23-reviewed-integration` so net-lab compares 2.3 builds):
+- Tests 49431047741: **every job passed on the first attempt** (changes, mac, mac-tests, apple-builds,
+  tailnet-apps with the release-hook scan, ios-duo, duo-tests 1 and 2, android, release-tooling, press-kit,
+  promotion-gate).
+- net-lab 49432108373 (hosted Mac, built-in Tailscale behind a shaped relay, 6 Mbit/s, 150 ms, 96 KB;
+  one run each; base 841abbf2 / Codex 49d6f129 / candidate):
+  - Steady: latency 11.3 / 11.2 / 11.1 fps, balanced 21.5 / 21.8 / 21.9 fps, median frame age 334–341 ms,
+    balanced p95 395 / 363 / 362 ms.
+  - 12 s link pause: balanced 11.4 / 12.3 / 12.4 fps, p95 7375 / 5161 / 5918 ms; latency 6.9 / 6.7 / 6.9 fps.
+  - Sender idle 12 s after a delay step: balanced p95 996 / 416 / 477 ms; latency p95 364 / 363 / 532 ms.
+    The latency idle figure swings between runs (#401's run 49364617351: base 1712, #401 1553 ms after
+    5 s); it is R-026 (TCP restart after idle, every version), deferred in section 7.
+  - No regression against the base. These are hosted-Mac measurements, not iPhone measurements.
+- Release preflight (49431061438) refuses any ref but `main` by design ("Run this from main"). It is
+  run from `main` at release time (section 6); not a candidate defect.
 
 Merge order into `dev` after items 1–15: #401, #399, #400, #402; then retarget #403–#412 from
 `codex/23-integration-candidate` to `dev` and merge them in the order of layer 3, then #415, then #414 (#415
@@ -206,7 +227,9 @@ merge of the PRs it names. Rollback: `install` again from `rollback-before-90001
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
 - [ ] Section 5 physical QA of 9000117 passes.
+- [x] Exact-head Tests and net-lab on the final candidate 9eea3826 pass (section 0).
 - [ ] `dev` Tests run is green on the final merge commit.
+- [ ] Release preflight run from `main` before the release.
 - [ ] Release-binary hook check (section 4) repeated on the release commit.
 - [ ] Version 2.3.0, release notes and website changes prepared through the normal release process.
 - [ ] Production release workflows, App Store submission, Homebrew and website publish are run by the
