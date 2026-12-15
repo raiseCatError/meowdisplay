@@ -1705,6 +1705,30 @@ final class StreamReceiver: ObservableObject {
             pairingProtocolVersion: WireProtocol.pairingVersion)
     }
 
+    /// Whether the media listeners advertise on the local network (Bonjour, which also carries
+    /// AWDL). Always true in Release; a Debug remote-only route policy turns it off.
+    static var advertisesMediaLocally: Bool {
+        #if DEBUG
+        return RouteTestPolicy.current.advertisesLocally
+        #else
+        return true
+        #endif
+    }
+
+    #if DEBUG
+    /// Settings ▸ Developer: applies a route policy now. Re-advertises (or stops advertising) and
+    /// ends a session on a route the policy forbids; the next connection follows the policy.
+    @MainActor
+    func applyRouteTestPolicy(_ policy: RouteTestPolicy) {
+        RouteTestPolicy.current = policy
+        readvertise()
+        if connected, let seen = RouteTestPolicy.lastObserved, !policy.allows(seen.route, throughTailnetNode: seen.throughTailnetNode) {
+            Log.info("routePolicy: ending session on route=\(seen.route.rawValue) requested=\(policy.rawValue)")
+            disconnect()
+        }
+    }
+    #endif
+
     /// Update the advertised name and re-publish if already listening.
     func setServiceName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1716,17 +1740,45 @@ final class StreamReceiver: ObservableObject {
         let advertisedProtocolVersion = self.advertisedProtocolVersion
         queue.async {
             guard advertisementState.setServiceName(resolved) else { return }
-            if let tlsListener = tlsListenerState.currentListener() {
-                tlsListener.service = advertisementState.mediaService(
-                    installID: installID, protocolVersion: advertisedProtocolVersion)
+            Self.publishAdvertisements(
+                advertisementState: advertisementState, tlsListenerState: tlsListenerState,
+                pairingListenerState: pairingListenerState, installID: installID,
+                advertisedProtocolVersion: advertisedProtocolVersion)
+        }
+    }
+
+    /// Re-publishes the current advertisements without a name change (a route policy changed).
+    private func readvertise() {
+        let advertisementState = self.advertisementState
+        let tlsListenerState = self.tlsListenerState
+        let pairingListenerState = self.pairingListenerState
+        let installID = Self.installID
+        let advertisedProtocolVersion = self.advertisedProtocolVersion
+        queue.async {
+            Self.publishAdvertisements(
+                advertisementState: advertisementState, tlsListenerState: tlsListenerState,
+                pairingListenerState: pairingListenerState, installID: installID,
+                advertisedProtocolVersion: advertisedProtocolVersion)
+        }
+    }
+
+    private static func publishAdvertisements(
+        advertisementState: ReceiverAdvertisementState, tlsListenerState: TLSListenerState,
+        pairingListenerState: PairingListenerState, installID: String, advertisedProtocolVersion: Int
+    ) {
+        if let tlsListener = tlsListenerState.currentListener() {
+                tlsListener.service = Self.advertisesMediaLocally
+                    ? advertisementState.mediaService(installID: installID, protocolVersion: advertisedProtocolVersion)
+                    : nil
                 pairingListenerState.currentListener()?.service = advertisementState.pairingService(
                     installID: installID, protocolVersion: advertisedProtocolVersion,
                     pairingProtocolVersion: WireProtocol.pairingVersion)
-                tlsListenerState.quic.currentListener()?.service = QUICReceiverListener.quicService(
-                    advertisementState: advertisementState, installID: installID,
-                    protocolVersion: advertisedProtocolVersion)
-                Log.info("re-advertising as \"\(resolved)\"")
-            }
+                tlsListenerState.quic.currentListener()?.service = Self.advertisesMediaLocally
+                    ? QUICReceiverListener.quicService(
+                        advertisementState: advertisementState, installID: installID,
+                        protocolVersion: advertisedProtocolVersion)
+                    : nil
+                Log.info("re-advertising as \"\(advertisementState.currentServiceName())\" local=\(Self.advertisesMediaLocally)")
         }
     }
 
@@ -2577,8 +2629,9 @@ final class StreamReceiver: ObservableObject {
                 on: NWEndpoint.Port(rawValue: WireCrypto.tlsPort)!)
             guard tlsListenerState.install(listener) else { return }
             let servingID = ObjectIdentifier(listener)
-            listener.service = advertisementState.mediaService(
-                installID: installID, protocolVersion: advertisedProtocolVersion)
+            listener.service = Self.advertisesMediaLocally
+                ? advertisementState.mediaService(installID: installID, protocolVersion: advertisedProtocolVersion)
+                : nil
             listener.newConnectionHandler = { [weak listener] connection in
                 guard let listener, tlsListenerState.isCurrent(listener) else { connection.cancel(); return }
                 guard !pairingSuppressionState.isSuppressed() else {
@@ -2598,6 +2651,14 @@ final class StreamReceiver: ObservableObject {
                 // (`ReceiverPipelineActor.handleIncomingConnection`), which
                 // owns `connection`/`pendingConnections` and reads/writes
                 // them coherently.
+                #if DEBUG
+                // A test route policy refuses a connection on another route before it is adopted
+                // (adopting it would end the current session).
+                guard RouteTestPolicy.admitsInbound(remote: connection.endpoint, listenerPort: WireCrypto.tlsPort) else {
+                    connection.cancel()
+                    return
+                }
+                #endif
                 Task { await pipeline.handleIncomingConnection(connection) }
             }
             listener.stateUpdateHandler = { [weak listener] state in
@@ -2931,6 +2992,20 @@ final class StreamReceiver: ObservableObject {
         // The far end of a receiver's session is always a Mac sender. Only
         // the macOS receiver can find a Thunderbolt link; elsewhere the
         // check answers no and the wording is the route.
+        #if DEBUG
+        // The live path is the authority: a session a test policy forbids is cut here even if the
+        // endpoint looked right when it arrived.
+        let policy = RouteTestPolicy.current
+        if !policy.allows(route, throughTailnetNode: tailnetPeer != nil) {
+            Log.info("routePolicy: REFUSED path route=\(route.rawValue) node=\(tailnetPeer != nil) requested=\(policy.rawValue)")
+            conn.cancel()
+            return
+        }
+        RouteTestPolicy.observe(route, throughTailnetNode: tailnetPeer != nil)
+        if policy != .automatic {
+            Log.info("routePolicy: requested=\(policy.rawValue) actual=\(route.rawValue) node=\(tailnetPeer != nil)")
+        }
+        #endif
         let description = ConnectionPathDescription(
             route: route,
             evidence: ConnectionPathEvidence(path: path, fallbackEndpoint: conn.endpoint, peerIsMac: true),
@@ -6322,7 +6397,11 @@ final class StreamReceiver: ObservableObject {
                 }
             },
             macVisibleLocally: { peerID in
-                localMacVisibility.isVisible(peerID: peerID)
+                #if DEBUG
+                // A remote test route policy knocks over the tunnel at once: no local head start.
+                guard RouteTestPolicy.current.advertisesLocally else { return false }
+                #endif
+                return localMacVisibility.isVisible(peerID: peerID)
             },
             resolvePinnedPeerID: { connection in
                 Self.resolveAuthenticatedPeerID(from: connection)

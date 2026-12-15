@@ -111,7 +111,11 @@ final class TailnetConnectionSlot {
     init(to endpoint: NWEndpoint, using parameters: NWParameters, tailnet: IntegratedTailnet? = TailnetRoute.current) {
         self.endpoint = endpoint
         self.parameters = parameters
-        self.tailnet = tailnet.flatMap { TailnetRoute.routes(endpoint, through: $0) ? $0 : nil }
+        var node = tailnet.flatMap { TailnetRoute.routes(endpoint, through: $0) ? $0 : nil }
+        #if DEBUG
+        if RouteTestPolicy.current.forbidsTailnetNode { node = nil }   // a test policy's own path
+        #endif
+        self.tailnet = node
         if self.tailnet == nil { connection = NWConnection(to: endpoint, using: parameters) }
     }
 

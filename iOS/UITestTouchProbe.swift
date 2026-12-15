@@ -102,5 +102,35 @@ private final class WindowTouchCounter: UIGestureRecognizer, UIGestureRecognizer
 extension View {
     /// See `UITestTouchProbe`. Does nothing unless `MEOW_UITEST_TOUCH_PROBE` is set.
     func uiTestTouchProbe() -> some View { modifier(UITestTouchProbeMarker()) }
+
+    /// See `QARouteProbe`. Does nothing unless the launch sets `MEOW_ROUTE_POLICY`.
+    func qaRouteProbe() -> some View { modifier(QARouteProbe()) }
+}
+
+/// Device QA (`LiveRemoteQATests`): the route the receiver last saw a session's live path take,
+/// as an accessibility element `qaActualRoute`, so a test reads it without opening Settings over
+/// a stream whose floating controls may be faded or moved. Inert unless the launch environment
+/// sets `MEOW_ROUTE_POLICY` (the harness always does).
+private struct QARouteProbe: ViewModifier {
+    static let isEnabled = ProcessInfo.processInfo.environment[RouteTestPolicy.environmentKey] != nil
+
+    func body(content: Content) -> some View {
+        if Self.isEnabled {
+            content.overlay(alignment: .topTrailing) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    // Not clear: a fully transparent view can be left out of the tree.
+                    Color.black.opacity(0.01)
+                        .frame(width: 1, height: 1)
+                        .accessibilityElement()
+                        .accessibilityLabel(Text(verbatim: "Actual route"))
+                        .accessibilityIdentifier("qaActualRoute")
+                        .accessibilityValue(Text(verbatim: RouteTestPolicy.lastObserved?.label ?? "Not Connected"))
+                        .allowsHitTesting(false)
+                }
+            }
+        } else {
+            content
+        }
+    }
 }
 #endif

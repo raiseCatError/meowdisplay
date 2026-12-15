@@ -593,11 +593,21 @@ enum QUICReceiverListener {
             let params = listenerParameters(quic: quic)
             let listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: QUICTransport.udpPort)!)
             guard context.install(listener) else { return }
-            listener.service = quicService(advertisementState: advertisementState, installID: installID,
-                                           protocolVersion: advertisedProtocolVersion)
+            listener.service = StreamReceiver.advertisesMediaLocally
+                ? quicService(advertisementState: advertisementState, installID: installID,
+                              protocolVersion: advertisedProtocolVersion)
+                : nil
             let groups = context.groups
             listener.newConnectionGroupHandler = { [weak listener] group in
                 guard let listener, context.isCurrent(listener) else { group.cancel(); return }
+                #if DEBUG
+                // A test route policy refuses a connection on another route before it is adopted,
+                // as the TLS listener does (adopting it would end the current session).
+                guard RouteTestPolicy.admitsInbound(group: group, listenerPort: QUICTransport.udpPort) else {
+                    group.cancel()
+                    return
+                }
+                #endif
                 guard !pairingSuppressionState.isSuppressed() else {
                     Log.info("pairDebug: QUIC media auto-connect suppressed reason=pairingInProgress")
                     group.cancel()

@@ -332,6 +332,18 @@ final class MacSenderTransportController: @unchecked Sendable {
             interfaceNames: names,
             remoteEndpointDescription: String(describing: path.remoteEndpoint ?? conn.endpoint),
             throughTailnetNode: relayedThroughTailnet)
+        #if DEBUG
+        // The live path is the authority for a test route policy, not the dial's intent.
+        let policy = RouteTestPolicy.current
+        if !policy.allows(route, throughTailnetNode: relayedThroughTailnet) {
+            Log.info("routePolicy: REFUSED path to \(endpointName) route=\(route.rawValue) node=\(relayedThroughTailnet) requested=\(policy.rawValue)")
+            conn.cancel()
+            return
+        }
+        if policy != .automatic {
+            Log.info("routePolicy: requested=\(policy.rawValue) actual=\(route.rawValue) node=\(relayedThroughTailnet)")
+        }
+        #endif
         // AWDL is wireless even on systems where its NWPath does not report
         // `.wifi`; keep the existing wired-upgrade probe eligible there.
         currentPathUsesWiFi = path.usesInterfaceType(.wifi) || route == .awdl
