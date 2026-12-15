@@ -288,6 +288,7 @@ targets:
       - Shared/RouteTestPolicy.swift
       - Mac/WakeInspector.swift
       - Mac/AppPresentation.swift
+      - Mac/AppRestartPolicy.swift
       - Mac/StartAtLoginPolicy.swift
       - Mac/MirrorDisplaySelection.swift
       - Mac/DisplayModeAssignment.swift

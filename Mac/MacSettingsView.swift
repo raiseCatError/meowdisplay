@@ -396,27 +396,49 @@ struct MacSettingsSidebarView: View {
 
             Divider()
 
-            Button(role: .destructive) {
-                NSApp.terminate(nil)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "power")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Text("Quit MeowDisplay")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            // Restart sits with Quit at the foot of the sidebar: both always in the same place,
+            // in the same quiet style, out of the way of the categories.
+            VStack(spacing: 0) {
+                Button {
+                    AppRestart.request()
+                } label: {
+                    footerLabel("Restart MeowDisplay", systemImage: "arrow.clockwise")
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .help("Quit and open MeowDisplay again. Asks first if a device is connected. Settings, pairings, Tailscale sign-in and permissions are kept.")
+                .accessibilityLabel("Restart MeowDisplay")
+                .accessibilityHint("Quits and opens the application again, ending any active connection after asking.")
+
+                Button(role: .destructive) {
+                    NSApp.terminate(nil)
+                } label: {
+                    footerLabel("Quit MeowDisplay", systemImage: "power")
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .help("Quit MeowDisplay entirely — equivalent to ⌘Q. Closing just this window keeps MEOW and any active stream running.")
+                .accessibilityLabel("Quit MeowDisplay")
+                .accessibilityHint("Terminates the application, ending any active connection.")
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .help("Quit MeowDisplay entirely — equivalent to ⌘Q. Closing just this window keeps MEOW and any active stream running.")
-            .accessibilityLabel("Quit MeowDisplay")
-            .accessibilityHint("Terminates the application, ending any active connection.")
+            .padding(.vertical, 2)
         }
+    }
+
+    private func footerLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .contentShape(Rectangle())
     }
 }
 
