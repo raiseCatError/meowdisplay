@@ -29,13 +29,21 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
 - #415 `98359c91` (test-only, `fix/libtailscale-fd-test-isolation`): a libtailscale patch test counted
   open descriptors before the previous test's connection had closed, so `tailnet-apps` failed at random
   (seen on #414). The test now waits for that cleanup. PR CI green.
-- #417 `fix/tailnet-follow-system-routes` (R-029, **open, not in 9eea3826**): Built-In Tailscale never
+- #417 `fix/tailnet-follow-system-routes` 6350eed8 (R-029, open; merged into the candidate as **0d6095c6**): Built-In Tailscale never
   started while Cloudflare WARP was connected. tsnet's netns pinned the node's control and DERP sockets
   to en0, and WARP refuses traffic outside its tunnel, so the node never reached the control server
   ("Built-In Tailscale stopped (timed out)"). Patch 0004 turns netns off, as tailscaled does with
   userspace networking. The defect has been there since the built-in node (#375); it is not a regression
-  in #399 or #403–#410. Patch tests, interop and a throwaway node with WARP connected pass locally; CI
-  is pending. A QA build containing it has not been made or installed.
+  in #399 or #403–#410. Patch tests, interop and a throwaway node with WARP connected pass locally,
+  and with the candidate's unmodified scripts on 0d6095c6 (xcframework, verify-framework, 30 patch
+  tests with the race detector, interop). PR CI green (`tailnet-apps`, `mac`).
+- QA build 9000118 (0d6095c6): the Mac sender is built and signed
+  (`/Volumes/XcodeBuilds/DerivedData/23-qa-9000118/qa`). The iPhone app was refused by the storage
+  guard: the internal disk is at 7.4 GiB, under its 8 GiB floor, from other apps' caches. Not bypassed.
+  `scratch/23-mission/s13/qa-9000118-resume.sh` builds only the iPhone app and then writes
+  `/Volumes/XcodeBuilds/QA/9000118`. Nothing is installed; 9000117 stays installed.
+- Not part of 2.3's gates, separate PRs on the candidate: #418 (Remote Access hides Tailscale addresses
+  and the account until Show Network Details) and #419 (Restart MeowDisplay beside Quit on the Mac).
 
 Device run of 9000117, 2026-12-15 (stopped after about 12 minutes at the owner's request): install
 with rollback passed (`/Volumes/XcodeBuilds/QA/rollback-before-9000117`), and both apps are on 9000117.
