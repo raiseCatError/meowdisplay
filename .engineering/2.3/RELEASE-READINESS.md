@@ -182,7 +182,9 @@ uninstall or re-pair.
 
 - Mac-to-Mac and in-process sender/receiver tests, device farms, live simulator sessions (SESSION-10).
 - Latency's hold rate on a real phone with 80 ms: confirm in section 5, then tune only if the data asks.
-- **The Standard interface redesign is not part of 2.3** (owner, 2026-12-15). It is a separate future
+- **The Standard interface redesign and the coordinated Mac + iPhone/iPad onboarding are not part of
+  2.3** (owner, 2026-12-15). Checked: neither `design/*` branch nor any setup, permission-guide or
+  journey file is in 18eeb46f. It is a separate future
   milestone on `redesign/standard-interface` (cut from 18eeb46f), with its own PRs (#413 and the
   `design/*` branches), testing and release readiness. That includes the Mac setup window, the
   permission guides and the "Mac needs Screen Recording" welcome field and iOS cover from #413.
