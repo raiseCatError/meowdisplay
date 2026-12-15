@@ -29,12 +29,21 @@ func TestClosingTheNodeEndsAPendingDial(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { rc, _ := meowTestDial(sd, "tcp", target); done <- rc }()
 	time.Sleep(time.Second)
+	// Only a dial still waiting shows that closing ends it.
+	select {
+	case rc := <-done:
+		t.Fatalf("the dial ended (rc %d) before the node was closed, so it was not pending: %s", rc, meowTestErr(sd))
+	default:
+	}
 	closed := time.Now()
 	meowTestClose(sd)
 	select {
 	case rc := <-done:
 		after := time.Since(closed)
 		t.Logf("the pending dial ended %v after TsnetClose (rc %d)", after.Round(time.Millisecond), rc)
+		if rc == 0 {
+			t.Errorf("the pending dial succeeded although its peer is gone and its node was closed")
+		}
 		if after > 2*time.Second {
 			t.Errorf("the pending dial outlived its node's close by %v", after.Round(time.Millisecond))
 		}

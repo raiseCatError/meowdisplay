@@ -54,22 +54,37 @@ func meowEchoPeer(t *testing.T, url, dir, host string, ephemeral bool) (*tsnet.S
 	return peer, net.JoinHostPort(ip.String(), "9001")
 }
 
-// meowEcho sends bytes over a dialed descriptor, expects them back, and closes it.
+// meowDialedConn wraps a dialed descriptor (a blocking socketpair end) in a net.Conn, so read
+// deadlines work: os.NewFile would leave it outside the poller, and SetReadDeadline would fail
+// with os.ErrNoDeadline. The conn holds its own duplicate; the original is closed here.
+func meowDialedConn(t *testing.T, fd int) net.Conn {
+	t.Helper()
+	f := os.NewFile(uintptr(fd), "dialed")
+	conn, err := net.FileConn(f)
+	f.Close()
+	if err != nil {
+		t.Fatalf("wrap the dialed descriptor: %v", err)
+	}
+	return conn
+}
+
+// meowEcho sends bytes over a dialed descriptor, expects them back within 10 s, and closes it.
 func meowEcho(t *testing.T, fd int) {
 	t.Helper()
-	conn := os.NewFile(uintptr(fd), "dialed")
+	conn := meowDialedConn(t, fd)
 	defer conn.Close()
 	if _, err := conn.Write([]byte("hello")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("read deadline: %v", err)
+	}
 	got := make([]byte, 5)
 	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "hello" {
 		t.Fatalf("echo: %q %v", got, err)
 	}
 }
 
-// meowOpenFDs counts this process's open descriptors.
 // meowOpenSockets counts this process's open sockets: what a dial creates (the socketpair of a
 // connection). Pipes are left out on purpose: the nodes open and close some in the background, and
 // their number drifts by several over a minute whether or not anything dials.

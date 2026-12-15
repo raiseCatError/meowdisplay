@@ -16,7 +16,6 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -72,13 +71,15 @@ func TestADialEndsAtItsDeadlineAndAConnectionOutlivesIt(t *testing.T) {
 	if rc != 0 || fd < 0 {
 		t.Fatalf("dial to the live peer: rc=%d fd=%d %s", rc, fd, meowTestErr(sd))
 	}
-	conn := os.NewFile(uintptr(fd), "dialed")
+	conn := meowDialedConn(t, fd)
 	defer conn.Close()
 	time.Sleep(bound + time.Second)
 	if _, err := conn.Write([]byte("hello")); err != nil {
 		t.Fatalf("write after the bound: %v", err)
 	}
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("read deadline: %v", err)
+	}
 	got := make([]byte, 5)
 	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "hello" {
 		t.Fatalf("echo after the bound: %q %v; the connection must outlive the dial's context", got, err)
