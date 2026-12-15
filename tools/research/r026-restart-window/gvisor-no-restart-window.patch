@@ -1,0 +1,26 @@
+--- a/pkg/tcpip/transport/tcp/snd.go
++++ b/pkg/tcpip/transport/tcp/snd.go
+@@ -15,6 +15,7 @@
+ package tcp
+ 
+ import (
++	"os"
+ 	"fmt"
+ 	"math"
+ 	"sort"
+@@ -1130,7 +1131,7 @@
+ 	// "A TCP SHOULD set cwnd to no more than RW before beginning
+ 	// transmission if the TCP has not sent data in the interval exceeding
+ 	// the retrasmission timeout."
+-	if !s.FastRecovery.Active && s.state != tcpip.RTORecovery && s.ep.stack.Clock().NowMonotonic().Sub(s.LastSendTime) > s.RTO {
++	if !meowNoCwndRestart && !s.FastRecovery.Active && s.state != tcpip.RTORecovery && s.ep.stack.Clock().NowMonotonic().Sub(s.LastSendTime) > s.RTO {
+ 		if s.SndCwnd > InitialCwnd {
+ 			s.SndCwnd = InitialCwnd
+ 			s.cc.HandleWindowRestart()
+@@ -1950,3 +1951,6 @@
+ 	s.sendData()
+ 	return nil
+ }
++
++// meowNoCwndRestart skips the RFC 5681 4.1 restart window (research experiment, R-026).
++var meowNoCwndRestart = os.Getenv("MEOW_NO_CWND_RESTART") == "1"

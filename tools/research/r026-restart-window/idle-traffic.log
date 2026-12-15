@@ -1,0 +1,2 @@
+RESULT variant=derp-only session open, silent for 2m0s; DERP bytes per 15 s: 8750 8568 0 8622 0 0 0 27 | total 25967 B (216 B/s) | process CPU 0.27% of one core (both nodes and DERP)
+exit 0
