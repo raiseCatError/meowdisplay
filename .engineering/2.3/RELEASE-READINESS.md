@@ -166,24 +166,46 @@ force-pushes.
   compatibility, diagnostics, route policy). IntegratedTailnetTests: 50 × 31 pass.
 - These are Mac measurements. None of them is a measurement of iPhone performance.
 
-## 5. Short final physical QA (owner's iPhone, about 10 minutes)
+## 5. Focused physical QA (owner's iPhone, about 25 minutes)
 
-Candidate **9000116** from `codex/23-session9-qa` 0b054098, which includes #397. It is in
-`/Volumes/XcodeBuilds/QA/9000116` (see PROVENANCE.txt). Install it in place with rollback; do not
-uninstall or re-pair.
-1. `smoke`: connect, stream, input, disconnect.
-2. `builtin-latency`: the Latency hold rate should drop from about 20% (40 ms slack) and fps should not
-   fall. Compare with `mac9000112-latency`.
-3. A reconnect over built-in Tailscale. In the Mac log, `vr` should be requested at the hello, and
-   there should be no seconds-long delay right after connecting.
-4. Roll back to the installed builds if anything regresses (the current installs and rollback copies
-   are listed in SESSION-9-CHECKPOINT.md; the copies hold Tailscale node keys, so treat them as sensitive).
+Candidate **9000117** from `integration/2.3-remote-candidate` 9eea3826 (18eeb46f + #415). It replaces
+9000116, which was never installed. Apps: `/Volumes/XcodeBuilds/QA/9000117` (PROVENANCE.txt,
+SOURCE-SHA). Build folder with the UI test runner: `/Volumes/XcodeBuilds/DerivedData/23-final-qa`.
+Installed today on the Mac: MeowDisplay Dev 9000114. Release apps are not touched.
+
+Before: the iPhone is unlocked and awake, Auto-Lock is Never for the run (back afterwards), and both
+apps are signed in to Built-In Tailscale. Procedure and limits: `docs/testing/device-qa.md`.
+
+Automated (the Mac drives the phone; about 12 minutes):
+1. Install with rollback; `install` saves the replaced apps and the phone's app data first:
+   `python3 -I tools/device-qa/meowqa.py install --qa /Volumes/XcodeBuilds/DerivedData/23-final-qa/qa --rollback /Volumes/XcodeBuilds/QA/rollback-before-9000117 --mac --iphone`
+   then `identity` with the same `--qa`. The rollback folder holds Tailscale node keys: keep it private.
+2. `run --suite smoke` (LAN and built-in Tailscale: connect, stream, input, disconnect), with
+   `--xctestrun /Volumes/XcodeBuilds/DerivedData/23-final-qa/iphone/Build/Products/OpenSidecariOS_iphoneos27.1-arm64.xctestrun --out /Volumes/XcodeBuilds/QA/results/9000117-smoke`.
+3. `run --cases builtin-latency,builtin-receipt-gap-balanced,builtin-quic-refused` (out
+   `.../9000117-latency`): the Latency hold rate should be lower than `mac9000112-latency` and fps
+   should not fall; QUIC stays refused on the built-in route.
+
+By hand (about 10 minutes):
+4. Automatic Tailscale with no prior session: quit both apps, open the iPhone app with no saved
+   address. The Mac shows as Ready over Built-In Tailscale and Connect works without typing an address
+   (#409, #403, #405).
+5. Rename the Mac (System Settings › General › About), then repeat 4. It still connects, and pairing is
+   not asked again: trust is the pinned certificate, never the name or tailnet membership.
+6. Sign the Mac's Built-In Tailscale out and back in without relaunching. The phone reconnects (#407).
+7. Appearance: Settings shows Classic selected. Switch to Liquid Glass during a live session: the
+   controls are legible over moving video. Switch back to Classic.
+8. Only with a second paired Mac nearby: Connect on one Mac's row from Home. Only that Mac's session
+   is admitted (#414). Without a second Mac, record it as not checked on hardware.
+
+Pass: every automated case PASS (BLOCKED is not a pass) and 4–7 as described. A failure stops the
+merge of the PRs it names. Rollback: `install` again from `rollback-before-9000117`.
 
 ## 6. Release gates (owner only)
 
 - [ ] Owner approves each merge in section 1 (and authorizes #375).
 - [x] Section 3 reviews are done and their findings closed (2026-12-14, R-021–R-025).
-- [ ] Section 5 phone check passes.
+- [ ] Section 5 physical QA of 9000117 passes.
 - [ ] `dev` Tests run is green on the final merge commit.
 - [ ] Release-binary hook check (section 4) repeated on the release commit.
 - [ ] Version 2.3.0, release notes and website changes prepared through the normal release process.
