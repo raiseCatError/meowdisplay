@@ -226,7 +226,10 @@ jobs:
           done
           # Verified again, here: signatures, notarization, versions and the
           # published app's identity for both DMGs; both feeds against the key
-          # installed copies trust.
+          # installed copies trust. MeowTailnet's identity was checked against
+          # the verified framework by the candidate's verify-artifacts, and the
+          # shasum check above proves these are those DMGs, byte for byte.
+          export MEOW_TAILNET_CHECKED_BY_DIGEST=1
           scripts/release/published-baseline.sh "$RUNNER_TEMP/baseline"
           for role in sender receiver; do
             select_app "$role"

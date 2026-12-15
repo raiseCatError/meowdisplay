@@ -35,7 +35,7 @@ FULL_SUITE = ("DemoModeSmokeTests", "AdaptiveLayoutTests")
 # Every Tests job a promoted commit must have passed (all but the dev-only integration-report).
 # `mac` judges mac-tests and apple-builds; all three are required here as well.
 REQUIRED_JOBS = ("changes", "release-tooling", "press-kit", "android", "mac", "mac-tests", "apple-builds",
-                 "duo-tests", "ios-duo", "promotion-gate")
+                 "tailnet-apps", "duo-tests", "ios-duo", "promotion-gate")
 # Matrix jobs: the API lists each leg as "name (value)"; every leg must have passed.
 MATRIX_JOBS = {"duo-tests": ("1", "2")}
 WORKFLOW = ".github/workflows/tests.yml"

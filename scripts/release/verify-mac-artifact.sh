@@ -11,7 +11,14 @@
 #  - continuity: satisfies the published app's designated requirement (what
 #    TCC, the Keychain and Sparkle evaluate) and has its exact entitlements;
 #    ships the published SUPublicEDKey and the live feed URL; signed feeds
-#    and pre-extraction verification stay required.
+#    and pre-extraction verification stay required;
+#  - integrated Tailscale (ADR-003): with MEOW_TAILNET_REFERENCE (a verified
+#    MeowTailnet build kept outside any build directory, from the candidate's
+#    tailnet-framework archive), the framework in THIS DMG's app must be that
+#    build's macOS slice (scripts/tailscale/verify-shipped-app.sh). An app
+#    that carries MeowTailnet with no reference fails, unless the caller
+#    proved the DMG is byte-identical to a candidate DMG verified that way
+#    (MEOW_TAILNET_CHECKED_BY_DIGEST=1, release-publish.yml).
 # Usage: verify-mac-artifact.sh <dmg> <sender|receiver> <version> <build> <baseline dir>
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -62,16 +69,39 @@ fi
 check "Gatekeeper" "$(spctl -a -t exec -vv "$app" 2>&1 | sed -n 's/^source=//p')" "Notarized Developer ID"
 xcrun stapler validate "$app" >/dev/null 2>&1 && echo "ok   app ticket stapled" || { echo "::error::app has no stapled ticket"; failures=$((failures + 1)); }
 
+# Every Mach-O, every architecture of it (codesign shows only the host's by default). A failed
+# traversal or inspection is a failure, not an empty result.
+files=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-mac-files.XXXXXX")
+find "$app" -type f -print0 > "$files" || { echo "::error::could not list the app's files"; exit 1; }
 machos=0
 while IFS= read -r -d '' f; do
-  file -b "$f" | grep -q 'Mach-O' || continue
-  machos=$((machos + 1)); rel=${f#"$app"/}; info=$(codesign -dvvv "$f" 2>&1)
-  grep -q "^Authority=Developer ID Application: .*($TEAM_ID)\$" <<< "$info" || { echo "::error::$rel: not Developer ID $TEAM_ID"; failures=$((failures + 1)); }
-  grep -q '^CodeDirectory .*flags=0x[0-9a-f]*(.*runtime' <<< "$info" || { echo "::error::$rel: no hardened runtime"; failures=$((failures + 1)); }
-  grep -q '^Timestamp=' <<< "$info" || { echo "::error::$rel: no secure timestamp"; failures=$((failures + 1)); }
-  if codesign -d --entitlements - --xml "$f" 2>/dev/null | grep -q get-task-allow; then echo "::error::$rel: get-task-allow"; failures=$((failures + 1)); fi
-done < <(find "$app" -type f -print0)
+  kind=$(file -b "$f") || { echo "::error::${f#"$app"/}: file failed"; failures=$((failures + 1)); continue; }
+  [[ "$kind" == *Mach-O* ]] || continue
+  machos=$((machos + 1)); rel=${f#"$app"/}
+  archs=$(lipo -archs "$f" 2>/dev/null) && [ -n "$archs" ] || { echo "::error::$rel: lipo cannot read its architectures"; failures=$((failures + 1)); continue; }
+  for arch in $archs; do
+    info=$(codesign -dvvv --architecture "$arch" "$f" 2>&1) || { echo "::error::$rel ($arch): not signed"; failures=$((failures + 1)); continue; }
+    grep -q "^Authority=Developer ID Application: .*($TEAM_ID)\$" <<< "$info" || { echo "::error::$rel ($arch): not Developer ID $TEAM_ID"; failures=$((failures + 1)); }
+    grep -q '^CodeDirectory .*flags=0x[0-9a-f]*(.*runtime' <<< "$info" || { echo "::error::$rel ($arch): no hardened runtime"; failures=$((failures + 1)); }
+    grep -q '^Timestamp=' <<< "$info" || { echo "::error::$rel ($arch): no secure timestamp"; failures=$((failures + 1)); }
+    ents=$(codesign -d --entitlements - --xml --architecture "$arch" "$f" 2>/dev/null || true)
+    if grep -q get-task-allow <<< "$ents"; then echo "::error::$rel ($arch): get-task-allow"; failures=$((failures + 1)); fi
+  done
+done < "$files"
+rm -f "$files"
 echo "ok   checked $machos Mach-O files"
+
+# Integrated Tailscale: MeowTailnet in THIS DMG's app against the verified build (or the digest
+# proof); a source without the script must not ship it, and a caller that gave a reference needs it.
+if [ -x "$here/../tailscale/verify-shipped-app.sh" ]; then
+  if tailnet=$("$here/../tailscale/verify-shipped-app.sh" "$app"); then echo "ok   ${tailnet#ok }"
+  else echo "::error::MeowTailnet check failed (see above)"; failures=$((failures + 1)); fi
+elif [ -n "${MEOW_TAILNET_REFERENCE:-}" ]; then
+  echo "::error::a MeowTailnet reference was given, but scripts/tailscale/verify-shipped-app.sh is missing"; failures=$((failures + 1))
+else
+  found=$(find "$app" -iname '*MeowTailnet*' -print -quit) || { echo "::error::could not search the app for MeowTailnet"; exit 1; }
+  if [ -n "$found" ]; then echo "::error::the app carries MeowTailnet, but this source cannot verify it"; failures=$((failures + 1)); fi
+fi
 echo "sha256 $(shasum -a 256 "$dmg" | cut -c1-64)  $(basename "$dmg")"
 [ "$failures" = 0 ] || { echo "::error::$failures check(s) failed for $dmg"; exit 1; }
 echo "verify-mac-artifact: PASS"

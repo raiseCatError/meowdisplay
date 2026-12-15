@@ -15,6 +15,8 @@ Outputs (key=true|false lines, appended to $GITHUB_OUTPUT), one per job:
   android          the `android` job
   release_tooling  the `release-tooling` job
   press_kit        the `press-kit` job
+  tailnet          the `tailnet-apps` job: the apps built with integrated
+                   Tailscale's framework (scripts/tailscale/)
 and `reason`, one line saying why.
 
 What each area needs (from the build graph, not from directory names):
@@ -29,7 +31,12 @@ What each area needs (from the build graph, not from directory names):
                                  identity pinning and encryption, so Android
                                  runs too.
   fixtures/                      mac and android: both replay the vectors.
-  project.yml, .xcode-version    every Apple job.
+  project.yml, .xcode-version    every Apple job, and tailnet (the build
+                                 phase that embeds the framework).
+  scripts/tailscale/             tailnet: the framework's pins, patches,
+                                 build and packaging checks.
+  Shared/TailnetLibrary.swift    every app job, and tailnet: the loader the
+                                 tailnet job runs against the built apps.
   AndroidReceiver/               android.
   release and repository tooling release_tooling only: scripts/release,
                                  scripts/reference, the listed workflows,
@@ -83,7 +90,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-JOBS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit")
+JOBS = ("mac", "ios_build", "ios_ui", "android", "release_tooling", "press_kit", "tailnet")
 ALL = frozenset(JOBS)
 APPLE = frozenset({"mac", "ios_build", "ios_ui"})
 APPS = APPLE | {"android"}
@@ -155,10 +162,12 @@ AREAS: tuple[tuple[str, frozenset], ...] = (
     ("Shared/", APPS),
     ("fixtures/", frozenset({"mac", "android"})),
     ("AndroidReceiver/", frozenset({"android"})),
+    ("scripts/tailscale/", frozenset({"tailnet"})),
 )
 AREA_FILES: dict[str, frozenset] = {
-    "project.yml": APPLE,
-    ".xcode-version": APPLE,
+    "project.yml": APPLE | {"tailnet"},
+    ".xcode-version": APPLE | {"tailnet"},
+    "Shared/TailnetLibrary.swift": APPS | {"tailnet"},
 }
 
 

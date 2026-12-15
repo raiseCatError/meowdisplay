@@ -123,7 +123,7 @@ class AnchoredDevPush(unittest.TestCase):
     def test_shared_changes_since_any_anchor_run_every_app_job(self):
         self.commit({"Shared/P.swift": "changed\n"})
         self.commit({"Mac/A.swift": "changed\n"})
-        self.assertEqual(self.run_cli(self.all_at(self.base)), set(JOBS) - {"press_kit"})
+        self.assertEqual(self.run_cli(self.all_at(self.base)), set(JOBS) - {"press_kit", "tailnet"})
 
     def test_ci_changes_since_an_anchor_run_full_ci(self):
         self.commit({"scripts/ci/x.py": "x\n"})
@@ -242,7 +242,7 @@ class Anchors(unittest.TestCase):
         found = self.anchors(runs, jobs)
         # Run 2's apple-builds passed, so its iOS build counts; its mac tests failed, so mac doesn't.
         self.assertEqual(found, {"mac": [a], "ios_build": [b, a], "ios_ui": [a], "android": [a],
-                                 "release_tooling": [a], "press_kit": [b]})
+                                 "release_tooling": [a], "press_kit": [b], "tailnet": []})
 
     def test_the_ios_build_needs_both_of_its_steps(self):
         a = "a" * 40

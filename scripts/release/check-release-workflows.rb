@@ -277,6 +277,34 @@ if (mac = load("release-mac.yml"))
     end
   end
   err(name, "record must depend on verify-feeds") unless needs(jobs["record"] || {}).include?("verify-feeds")
+  # Integrated Tailscale: the shipped DMGs' MeowTailnet is compared with a reference copy staged from
+  # tailnet-framework's archive by its digest, before the DMGs are verified (review R-009 High 2).
+  va = steps(jobs["verify-artifacts"] || {}).map { |s| run_text(s) }
+  stage = va.index { |t| t.include?("verify-framework.sh") && t.include?('MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"') && t.include?("shasum -a 256 -c") }
+  verify = va.index { |t| t.include?("verify-mac-artifact.sh") }
+  unless needs(jobs["verify-artifacts"] || {}).include?("tailnet-framework") && stage && verify && stage < verify
+    err(name, "verify-artifacts must stage the verified MeowTailnet reference (from tailnet-framework, by digest) before verifying the DMGs")
+  end
+end
+
+# The MeowTailnet identity check may be skipped only where the DMGs are first proven byte-identical
+# to the candidate's verified ones.
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  next unless (doc = load(name))
+
+  doc.fetch("jobs", {}).each do |id, job|
+    steps(job).each do |s|
+      text = run_text(s)
+      at = [text.index("MEOW_TAILNET_CHECKED_BY_DIGEST"), (s["env"] || {}).key?("MEOW_TAILNET_CHECKED_BY_DIGEST") ? 0 : nil].compact.min
+      next unless at
+
+      digest = text.index("shasum -a 256 -c expected.sha256")
+      next if name == "release-publish.yml" && digest && digest < at && !(s["env"] || {}).key?("MEOW_TAILNET_CHECKED_BY_DIGEST")
+
+      err(name, "job #{id} skips the MeowTailnet identity check without first proving the DMGs are the verified candidate's")
+    end
+  end
 end
 
 # MARK: - Publication

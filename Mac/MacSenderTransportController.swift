@@ -317,10 +317,21 @@ final class MacSenderTransportController: @unchecked Sendable {
         } else {
             isUSBTransport = false
         }
+        // Dialed to a tailnet host but connected to 127.0.0.1: the integrated Tailscale node's
+        // bridge carries it (ADR-003), a Remote route over a tunnel, not the LAN.
+        let relayedThroughTailnet: Bool
+        if case .tcp(let dialed, _) = transport, let dialedHost = TailnetRoute.host(of: dialed),
+           !TailnetLoopbackBridge.isLoopback(dialedHost),
+           let connectedHost = TailnetRoute.host(of: conn.endpoint), TailnetLoopbackBridge.isLoopback(connectedHost) {
+            relayedThroughTailnet = true
+        } else {
+            relayedThroughTailnet = false
+        }
         let route = ConnectionRoute.classify(
             isUSB: isUSBTransport,
             interfaceNames: names,
-            remoteEndpointDescription: String(describing: path.remoteEndpoint ?? conn.endpoint))
+            remoteEndpointDescription: String(describing: path.remoteEndpoint ?? conn.endpoint),
+            throughTailnetNode: relayedThroughTailnet)
         // AWDL is wireless even on systems where its NWPath does not report
         // `.wifi`; keep the existing wired-upgrade probe eligible there.
         currentPathUsesWiFi = path.usesInterfaceType(.wifi) || route == .awdl
@@ -333,7 +344,8 @@ final class MacSenderTransportController: @unchecked Sendable {
             + " gateways=\(path.gateways.map { "\($0)" }.joined(separator: ","))"
             + " expensive=\(path.isExpensive) constrained=\(path.isConstrained)"
             + (gatewayHost ? " receiverHostsNetwork=true" : ""))
-        let costReport = NetworkCost.endpointReport(NetworkCost.PathFlags(path: path),
+        let flags = NetworkCost.PathFlags(path: path)
+        let costReport = NetworkCost.endpointReport(relayedThroughTailnet ? TailnetRoute.relayedPathFlags(flags) : flags,
                                                     reachability: route == .remote ? .remote : .local)
         if costReport != currentCostReport || route != currentRoute {
             routeEpochValue &+= 1

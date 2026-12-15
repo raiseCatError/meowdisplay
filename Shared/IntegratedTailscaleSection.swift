@@ -1,0 +1,125 @@
+import SwiftUI
+
+/// Remote Access › Built-In Tailscale (ADR-003): the switch, Tailscale's own sign-in, and what the
+/// node is doing. Rows for a Section, like `AutomaticRemoteAccessToggle`. Shown only by builds that
+/// include MeowTailnet.framework (`IntegratedTailnet.isOffered`).
+struct IntegratedTailscaleSection: View {
+    @ObservedObject var tailnet: IntegratedTailnet
+    @Environment(\.openURL) private var openURL
+    @State private var enabled: Bool
+    @State private var confirmingSignOut = false
+
+    init(tailnet: IntegratedTailnet) {
+        self.tailnet = tailnet
+        _enabled = State(initialValue: tailnet.isEnabled)
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { enabled }, set: { newValue in
+            enabled = newValue
+            Task { await tailnet.setEnabled(newValue) }
+        })) {
+            Text("Use Built-In Tailscale")
+        }
+        Text("MeowDisplay joins your tailnet as a device of its own, for its own connections only. Nothing else on this device changes: no VPN, no other app's traffic. A Tailscale app keeps working either way. Being in the same tailnet grants nothing: every connection still needs the existing secure pairing.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        status
+    }
+
+    @ViewBuilder private var status: some View {
+        switch tailnet.phase {
+        case .off:
+            if let problem = tailnet.signOutProblem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .unavailable(let reason):
+            Text(Self.text(for: reason))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .starting:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Starting…")
+            }
+        case .needsLogin(let url):
+            Text("Sign in with your Tailscale account to add this device to your tailnet. The sign-in page is Tailscale's own; MeowDisplay never sees your password.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            // The URL itself is never shown or logged: until the sign-in is finished, it can
+            // enroll this device.
+            Button("Sign In with Tailscale…") { openURL(url) }
+            signOutButton
+        case .needsApproval:
+            Text("Signed in. Waiting for your tailnet's admin to approve this device.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            signOutButton
+        case .running(let addresses):
+            row(String(localized: "Status"), String(localized: "Connected"))
+            if let address = addresses.first(where: { !$0.contains(":") }) ?? addresses.first {
+                row(String(localized: "This Device"), address)
+            }
+            if tailnet.peers.isEmpty {
+                Text("No other devices in this tailnet yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(tailnet.peers, id: \.addresses) { peer in
+                    HStack {
+                        Circle()
+                            .fill(peer.online ? Color.green : Color.secondary.opacity(0.4))
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(peer.name)
+                        Spacer()
+                        Text(peer.addresses.first ?? "")
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(peer.online ? String(localized: "Online") : String(localized: "Offline"))
+                }
+            }
+            signOutButton
+        case .failed(let reason):
+            Text("Built-In Tailscale stopped (\(reason)). It tries again while this is on.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var signOutButton: some View {
+        Button("Sign Out of Tailscale…", role: .destructive) { confirmingSignOut = true }
+            .confirmationDialog("Sign out of Tailscale?", isPresented: $confirmingSignOut) {
+                Button("Sign Out", role: .destructive) {
+                    enabled = false
+                    Task { await tailnet.signOut() }
+                }
+            } message: {
+                Text("This device leaves your tailnet and Built-In Tailscale turns off. Turning it on again needs a new sign-in.")
+            }
+    }
+
+    /// `LabeledContent` needs macOS 13; the Mac Receiver supports macOS 12.
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    static func text(for reason: TailnetLibrary.Unavailable) -> String {
+        switch reason {
+        case .operatingSystemTooOld:
+            return String(localized: "Built-In Tailscale needs macOS 13 or later. The Tailscale app works on this Mac as before.")
+        case .notInThisBuild:
+            return String(localized: "This build doesn't include Built-In Tailscale.")
+        case .loadFailed, .missingSymbol:
+            return String(localized: "Built-In Tailscale couldn't start on this device. The Tailscale app still works.")
+        }
+    }
+}

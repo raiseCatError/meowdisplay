@@ -75,6 +75,14 @@ struct RemoteAccessSettingsView: View {
                 Text("Automatic")
             }
 
+            if let tailnet = TailnetRoute.current {
+                Section {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                } header: {
+                    Text("Built-In Tailscale")
+                }
+            }
+
             Section {
                 Text("To pair a Mac that isn't on this Wi-Fi, first choose Settings → Devices → Open Pair over Remote on the Mac. Then, on Home, choose Remote Access → Pair over Remote and enter the Mac's address.")
                     .font(.callout)

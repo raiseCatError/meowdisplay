@@ -22,6 +22,8 @@ struct OpenSidecarPhoneApp: App {
         }
         #endif
         _ = WhatsNewLaunch.pending
+        // Built-In Tailscale (ADR-003): starts only if the person left it on.
+        IntegratedTailnet.launch(services: TailnetService.receiver, deviceName: UIDevice.current.name)
     }
 
     var body: some Scene {

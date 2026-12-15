@@ -77,9 +77,23 @@ struct RemoteEndpointsRateGate: Equatable {
 }
 
 extension RemoteEndpointsWire {
-    /// What this side reports: its tunnel addresses, or nothing when automatic Remote Access is off.
-    static func ownReport(_ role: RolePreferences) -> Report {
-        AutomaticRemoteAccessPreference.isEnabled(role) ? Report(ips: TailnetInterfaces.current()) : Report()
+    /// What this side reports: its tunnel addresses and, while it runs, its integrated Tailscale
+    /// node's, or nothing when automatic Remote Access is off.
+    static func ownReport(_ role: RolePreferences,
+                          integrated: [String] = TailnetRoute.current?.tailnetAddresses ?? []) -> Report {
+        guard AutomaticRemoteAccessPreference.isEnabled(role) else { return Report() }
+        return Report(ips: ownAddresses(system: TailnetInterfaces.current(), integrated: integrated))
+    }
+
+    /// The integrated node's addresses, then the system's tunnel addresses, IPv4 first, without
+    /// repeats and capped as a report is. The node's come first: a peer that tries only the first
+    /// IPv4 address (Android 2.0) reaches the node from its tailnet whether that peer runs the
+    /// node or a Tailscale app, while a system tunnel address may be in another network.
+    static func ownAddresses(system: [String], integrated: [String]) -> [String] {
+        var seen = Set<String>()
+        let all = (integrated + system).filter { seen.insert($0.lowercased()).inserted }
+        let ordered = all.filter { !$0.contains(":") } + all.filter { $0.contains(":") }
+        return TailnetEndpointFilter.filter(names: [], addresses: ordered).addresses
     }
 }
 
