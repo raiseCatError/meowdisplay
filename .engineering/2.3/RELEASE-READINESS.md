@@ -37,11 +37,13 @@ Both: iOS builds locally. #414 needs a physical check with two paired Macs.
   in #399 or #403–#410. Patch tests, interop and a throwaway node with WARP connected pass locally,
   and with the candidate's unmodified scripts on 0d6095c6 (xcframework, verify-framework, 30 patch
   tests with the race detector, interop). PR CI green (`tailnet-apps`, `mac`).
-- QA build 9000118 (0d6095c6): the Mac sender is built and signed
-  (`/Volumes/XcodeBuilds/DerivedData/23-qa-9000118/qa`). The iPhone app was refused by the storage
-  guard: the internal disk is at 7.4 GiB, under its 8 GiB floor, from other apps' caches. Not bypassed.
-  `scratch/23-mission/s13/qa-9000118-resume.sh` builds only the iPhone app and then writes
-  `/Volumes/XcodeBuilds/QA/9000118`. Nothing is installed; 9000117 stays installed.
+- QA build **9000118** (0d6095c6) is ready: `/Volumes/XcodeBuilds/QA/9000118`, with SOURCE-SHA and
+  PROVENANCE. MeowDisplay Dev.app (`com.raisecaterror.meowdisplay.mac.debug`) and OpenSidecariOS.app
+  (`com.raisecaterror.meowdisplay.ios`) are both 9000118 and signed (team CZ8BW9J896). The framework
+  matches pins.sh (4 patches), `verify-app-bundle` passes for both, and both bundled frameworks carry
+  patch 0004's marker. The iPhone half first waited on the storage guard (internal disk under 8 GiB).
+  It was finished after the owner authorized clearing regenerable caches, not by bypassing the guard.
+  Nothing is installed: 9000117 stays on both devices until the owner approves a device run.
 - Not part of 2.3's gates, separate PRs on the candidate: #418 (Remote Access hides Tailscale addresses
   and the account until Show Network Details) and #419 (Restart MeowDisplay beside Quit on the Mac).
 
