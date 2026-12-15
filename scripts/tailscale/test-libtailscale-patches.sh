@@ -29,6 +29,8 @@
 # an Up close does not cancel, and an unguarded lastErr (under -race).
 # Without 0004, a server leaves netns on: its listeners and dialers keep the hook that pins each
 # socket to the physical default interface (another VPN's tunnel is bypassed, R-029).
+# Without 0005, a dial to a peer that is listed but gone waits about 127 s, not its bound, and the
+# bound's test cannot compile (it sets dialTimeout).
 #
 # Upstream's end-to-end TestGetRemoteAddr (three tsnet nodes, 200 connections each run) failed
 # with "conn N: short read: 0" from that unp_gc flush (R-009): 5 of 100 runs unpatched, 12 of 100
@@ -45,7 +47,8 @@ work="$out/.work"
 patched="$work/patched"
 here=$(cd "$(dirname "$0")" && pwd)
 [[ -f "$patched/tailscale.go" ]] || { echo "build into $out first" >&2; exit 1; }
-for p in 0001-fd-ownership.patch 0002-listener-cleanup.patch 0003-accept-in-flight.patch 0004-follow-system-routes.patch; do
+for p in 0001-fd-ownership.patch 0002-listener-cleanup.patch 0003-accept-in-flight.patch 0004-follow-system-routes.patch \
+  0005-bounded-dial.patch; do
   grep -q "^patch $p " "$out/BUILD-INFO.txt" || { echo "$out was built without $p" >&2; exit 1; }
 done
 
@@ -53,11 +56,13 @@ export GOTOOLCHAIN=local GOENV=off GOPATH="$work/gopath" GOMODCACHE="$work/gopat
   GOCACHE="$work/gocache" GOPROXY=off GOFLAGS=-mod=readonly
 export PATH="$(ls -d "$work"/go*/go/bin | head -1):$PATH"
 overlay="$work/test-overlay.json"
-printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s"}}\n' \
+printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s"}}\n' \
   "$patched/meow_fdtest_hooks.go" "$here/patches/test/meow_fdtest_hooks.go" \
   "$patched/meow_fd_ownership_test.go" "$here/patches/test/meow_fd_ownership_test.go" \
   "$patched/meow_inflight_test.go" "$here/patches/test/meow_inflight_test.go" \
-  "$patched/meow_netns_test.go" "$here/patches/test/meow_netns_test.go" > "$overlay"
+  "$patched/meow_netns_test.go" "$here/patches/test/meow_netns_test.go" \
+  "$patched/meow_dialtest_hooks.go" "$here/patches/test/meow_dialtest_hooks.go" \
+  "$patched/meow_dial_test.go" "$here/patches/test/meow_dial_test.go" > "$overlay"
 # The regression tests must run, not skip: -v output is checked for each by name.
 log="$work/patch-tests.log"
 remote_test='^TestGetRemoteAddr$'
@@ -78,7 +83,7 @@ for t in TestReusedDescriptorNumberStillCleansUpTheEarlierConnection TestSplitRe
   TestTeardownDuringARealAcceptKeepsItsConnectionLive TestAListenerIsNotPublishedAfterItsServerClosed \
   TestAClosedServerStartsNothing TestConcurrentFailedAcceptsOnOneServer \
   TestClosingAfterARejectedListenStartsNothing TestCloseWaitsForAStartUnderWay \
-  TestANewServerLeavesItsSocketsToTheSystemRoutes; do
+  TestANewServerLeavesItsSocketsToTheSystemRoutes TestADialEndsAtItsDeadlineAndAConnectionOutlivesIt; do
   grep -q "^--- PASS: $t " "$log" || { echo "$t did not pass (skipped or missing; $log)" >&2; exit 1; }
 done
 passed=$(grep -c '^--- PASS' "$log")
