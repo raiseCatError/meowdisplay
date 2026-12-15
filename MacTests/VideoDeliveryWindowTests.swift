@@ -64,14 +64,35 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertTrue(window.shouldHold(nowMs: 600))
     }
 
-    func testReceiptSilenceHandsBackToTheLegacyGate() {
+    func testSilenceAfterReceiptsKeepsHoldingWithProbes() {
+        // An outage looks like silence: handing back to the send-completion gate would refill the
+        // hidden buffer. The window keeps holding, one probe every probeIntervalMs.
         var window = VideoDeliveryWindow(policy: balanced)
         window.noteSent(snd: 1, nowMs: 0)
         window.noteReceipt(snd: 1, nowMs: 10)
         window.noteSent(snd: 2, nowMs: 20)
-        XCTAssertTrue(window.isActive(nowMs: 4_000))
-        XCTAssertFalse(window.isActive(nowMs: 10 + VideoDeliveryWindow.receiptSilenceMs))
-        XCTAssertFalse(window.wouldHold(nowMs: 10 + VideoDeliveryWindow.receiptSilenceMs))
+        XCTAssertTrue(window.isActive(nowMs: 60_000))
+        XCTAssertTrue(window.wouldHold(nowMs: 400))
+        var sent = 0
+        var now = 20.0
+        while now < 30_000 {
+            if !window.shouldHold(nowMs: now) { sent += 1; window.noteSent(snd: Int64(2 + sent), nowMs: now) }
+            now += 1_000.0 / 60
+        }
+        // The frames before the oldest turns late (base + slack), then about two probes a second.
+        XCTAssertLessThanOrEqual(sent, 70, "about two probes a second through 30 s of silence")
+        XCTAssertGreaterThanOrEqual(sent, 58)
+        // The link returns: the receipt for the newest probe releases the window at once.
+        window.noteReceipt(snd: Int64(2 + sent), nowMs: now)
+        XCTAssertEqual(window.outstandingCount, 0)
+        XCTAssertFalse(window.wouldHold(nowMs: now + 1))
+    }
+
+    func testAnOlderReceiverNeverHolds() {
+        var window = VideoDeliveryWindow(policy: balanced)
+        for i in 0..<600 { window.noteSent(snd: Int64(i), nowMs: Double(i) * 16) }
+        XCTAssertFalse(window.isActive(nowMs: 10_000))
+        XCTAssertFalse(window.wouldHold(nowMs: 10_000))
     }
 
     func testResetForgetsTheOldTransport() {
@@ -150,7 +171,9 @@ final class VideoDeliveryWindowTests: XCTestCase {
     /// as soon as bytes reach it (as through the integrated Tailscale bridge, whose userspace TCP
     /// buffer grows to 6 MiB). 60 fps of 25 kB frames (12 Mbps) offered into 8 Mbps.
     private func simulate(window useWindow: Bool, seconds: Double = 30, rateKbps: Double = 8_000,
-                          baseRoundTripMs: Double = 60, hiddenBufferBytes: Int = 6 << 20) -> (lastAgeMs: Double, fps: Double) {
+                          baseRoundTripMs: Double = 60, hiddenBufferBytes: Int = 6 << 20,
+                          outage: Range<Double>? = nil, oldSilenceHandBackMs: Double? = nil)
+        -> (lastAgeMs: Double, fps: Double, ageTwoSecondsAfterOutageMs: Double) {
         let frameBytes = 25_000
         let bytesPerMs = rateKbps / 8
         var window = VideoDeliveryWindow(policy: balanced)
@@ -162,8 +185,12 @@ final class VideoDeliveryWindowTests: XCTestCase {
         var stamp: Int64 = 0
         var delivered = 0
         var lastAge = 0.0
+        var ageAfterOutage = 0.0
+        var lastReceiptMs = 0.0
         var nowMs = 0.0
         while nowMs < seconds * 1_000 {
+            // An outage moves nothing; the link resumes where it stopped.
+            if let outage, outage.contains(nowMs) { wireFreeAtMs = max(wireFreeAtMs, outage.upperBound) }
             // The link drains the buffer in order.
             while let head = queue.first, max(wireFreeAtMs, head.sentMs) + Double(head.bytes) / bytesPerMs <= nowMs {
                 wireFreeAtMs = max(wireFreeAtMs, head.sentMs) + Double(head.bytes) / bytesPerMs
@@ -175,15 +202,19 @@ final class VideoDeliveryWindowTests: XCTestCase {
                 arrivals.removeFirst()
                 delivered += 1
                 lastAge = arrival.atMs - arrival.sentMs
+                if let outage, arrival.atMs <= outage.upperBound + 2_000 { ageAfterOutage = lastAge }
                 receipts.append((arrival.atMs + baseRoundTripMs / 2, arrival.stamp))
             }
             while let receipt = receipts.first, receipt.atMs <= nowMs {
                 receipts.removeFirst()
                 window.noteReceipt(snd: receipt.stamp, nowMs: nowMs)
+                lastReceiptMs = nowMs
             }
             // A capture: the legacy gate never fires (completions are immediate) unless the hidden buffer is full.
             let legacyFull = queuedBytes + frameBytes > hiddenBufferBytes
-            if !legacyFull, !(useWindow && window.shouldHold(nowMs: nowMs)) {
+            // The behaviour before the fix: silence handed admission back to the gate alone.
+            let handedBack = oldSilenceHandBackMs.map { lastReceiptMs > 0 && nowMs - lastReceiptMs >= $0 } ?? false
+            if !legacyFull, !(useWindow && !handedBack && window.shouldHold(nowMs: nowMs)) {
                 stamp += 1
                 queue.append((stamp, nowMs, frameBytes))
                 queuedBytes += frameBytes
@@ -191,7 +222,7 @@ final class VideoDeliveryWindowTests: XCTestCase {
             }
             nowMs += 1_000.0 / 60
         }
-        return (lastAge, Double(delivered) / seconds)
+        return (lastAge, Double(delivered) / seconds, ageAfterOutage)
     }
 
     func testHiddenBufferGrowsDelayWithoutReceipts() {
@@ -207,6 +238,18 @@ final class VideoDeliveryWindowTests: XCTestCase {
         let limit = 60 + balanced.slackMs + 3 * 25_000 / (8_000.0 / 8)
         XCTAssertLessThan(fixed.lastAgeMs, limit)
         XCTAssertGreaterThan(fixed.fps, 30, "8 Mbps of 25 kB frames is 40 fps at most")
+    }
+
+    func testAnOutageDoesNotRefillTheHiddenBuffer() {
+        // 8 s with nothing moving, then the link returns. Two seconds later the picture must be
+        // current again: only probes were queued during the outage, not seconds of video.
+        let outage = 10_000.0..<18_000.0
+        let fixed = simulate(window: true, outage: outage)
+        XCTAssertLessThan(fixed.ageTwoSecondsAfterOutageMs, 60 + balanced.slackMs + 3 * 25_000 / (8_000.0 / 8))
+        XCTAssertLessThan(fixed.lastAgeMs, 60 + balanced.slackMs + 3 * 25_000 / (8_000.0 / 8))
+        // Before: after 5 s of silence the send-completion gate alone admitted frames again.
+        let before = simulate(window: true, outage: outage, oldSilenceHandBackMs: 5_000)
+        XCTAssertGreaterThan(before.ageTwoSecondsAfterOutageMs, 2_000, "the old hand-back replays seconds of stale video")
     }
 
     func testNoHoldsWhenTheLinkKeepsUp() {

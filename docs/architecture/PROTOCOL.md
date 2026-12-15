@@ -2365,10 +2365,13 @@ stack that buffers megabytes): it holds new captures while the oldest
 unreceipted frame is older than the recent minimum receipt delay plus a
 priority-dependent slack (Latency 40 ms, Balanced 100 ms, Smoothness
 200 ms), or while too many frames are unreceipted (8 / 16 / 30). A held
-capture is replaced by the next one; at least one frame goes out every
-500 ms; and after 5 s without receipts the sender returns to its plain
-send-completion gate. Because the stream is ordered, a receipt also
-covers every earlier frame.
+capture is replaced by the next one; and at least one frame goes out every
+500 ms, so receipts resume as soon as the link does. Once receipts have
+arrived on a connection, their absence never returns the sender to its
+plain send-completion gate: an outage looks the same as silence, and that
+gate would refill the hidden buffer with seconds of video. Only a new
+connection starts without receipts again. Because the stream is ordered,
+a receipt also covers every earlier frame.
 
 ## 9. Session lifecycle
 
