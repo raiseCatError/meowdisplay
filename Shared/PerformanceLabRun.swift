@@ -35,6 +35,7 @@
 // written whatever its status. Pure Foundation, compiled into every app
 // target and into MacTests.
 
+import CoreGraphics
 import Foundation
 
 enum PerformanceLabTrialStatus: String, Codable, Sendable {
@@ -60,6 +61,10 @@ enum PerformanceLabTrialIssue: String, Codable, Sendable, CaseIterable {
     case cancelledByOperator
     /// The fixture window was not open in this app during the trial.
     case fixtureNotOpen
+    /// The fixture was covered, off screen, minimised or on another Space for
+    /// more than `PerformanceLabFixtureVisibility.hiddenShareLimit` of the
+    /// trial: the capture measured other screen content, not the fixture.
+    case fixtureHidden
     /// The run was cancelled before this planned trial began.
     case notStarted
     /// The sender windows came from another diagnostics recorder part-way
@@ -163,6 +168,57 @@ struct PerformanceLabFixtureRecord: Codable, Equatable, Sendable {
     var drawnFrames: Int
     /// Interval between drawn (changed) frames.
     var drawInterval: PerformanceLabHistogramRecord
+    /// Whether the fixture could be seen while the trial measured. nil from
+    /// builds that did not sample it.
+    var visibility: PerformanceLabFixtureVisibility?
+}
+
+/// Whether the fixture could be seen on screen while a trial measured,
+/// sampled a few times a second on the Mac. Drawing alone proves nothing: a
+/// covered window keeps drawing, while the capture sees only what covers it.
+struct PerformanceLabFixtureVisibility: Codable, Equatable, Sendable {
+    /// A sample counts as hidden when more than this share of the fixture is
+    /// covered or off its screen.
+    static let hiddenCoverage = 0.1
+    /// A trial is flagged `fixtureHidden` when more than this share of its
+    /// samples were hidden.
+    static let hiddenShareLimit = 0.05
+    static let sampleIntervalSeconds = 0.25
+    /// Points across the fixture at which coverage is tested.
+    static let gridColumns = 16
+    static let gridRows = 10
+
+    var samples = 0
+    var hiddenSamples = 0
+    var maxCoveredShare = 0.0
+
+    var hiddenShare: Double { samples > 0 ? Double(hiddenSamples) / Double(samples) : 0 }
+    var wasHidden: Bool { hiddenShare > Self.hiddenShareLimit }
+
+    /// `shown` is false when the window is not on screen at all (closed,
+    /// minimised, on another Space, fully occluded): the sample is then
+    /// fully covered whatever `coveredShare` says.
+    mutating func record(coveredShare: Double, shown: Bool) {
+        let covered = shown ? min(max(coveredShare, 0), 1) : 1
+        samples += 1
+        maxCoveredShare = max(maxCoveredShare, covered)
+        if covered > Self.hiddenCoverage { hiddenSamples += 1 }
+    }
+
+    /// The share of `fixture` that is off `screen` or under one of `covers`,
+    /// estimated at a grid of points. All rects in one coordinate space.
+    static func coveredShare(of fixture: CGRect, on screen: CGRect, under covers: [CGRect]) -> Double {
+        guard fixture.width > 0, fixture.height > 0 else { return 1 }
+        var hidden = 0
+        for row in 0..<gridRows {
+            for column in 0..<gridColumns {
+                let point = CGPoint(x: fixture.minX + (CGFloat(column) + 0.5) * fixture.width / CGFloat(gridColumns),
+                                    y: fixture.minY + (CGFloat(row) + 0.5) * fixture.height / CGFloat(gridRows))
+                if !screen.contains(point) || covers.contains(where: { $0.contains(point) }) { hidden += 1 }
+            }
+        }
+        return Double(hidden) / Double(gridColumns * gridRows)
+    }
 }
 
 struct PerformanceLabTrialRecord: Codable, Equatable, Sendable {
@@ -482,6 +538,7 @@ struct PerformanceLabTrialCollector: Sendable {
             issues.insert(.unexpectedRestart)
         }
         if observations.isEmpty { issues.insert(.noReceiverSummary) }
+        if fixture?.visibility?.wasHidden == true { issues.insert(.fixtureHidden) }
         let status: PerformanceLabTrialStatus = forcedStatus ?? (issues.isEmpty ? .complete : .incomplete)
         var record = PerformanceLabTrialRecord(
             synthetic: synthetic,
