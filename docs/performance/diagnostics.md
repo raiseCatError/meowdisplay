@@ -144,6 +144,7 @@ receiver clock mapped onto the sender's with the ping/pong offset;
 | `sender.submit.held_retry` | frames | sender | none | Encoder submission of a held frame | A delayed but not duplicated frame. |
 | `sender.submit.drop_replay` | frames | sender | none | replayLastFrameAfterDrop | Re-encodes the newest pixels after send backpressure cleared. |
 | `sender.submit.reconnect_replay` | frames | sender | none | Watchdog keyframe replay on a static screen after reconnect |  |
+| `sender.submit.still_refinement` | frames | sender | none | Re-encode of the last frame on a still screen (Sharpen Still Screens) | Experimental setting, off by default. Repeats of the last capture. |
 | `sender.submit.window_composite` | frames | sender | none | Encoder submission of a Window view composite | Uniqueness comes from the compose counters, not the PTS. |
 | `sender.submit.source_unique` | frames | sender | none | Submission whose capture PTS differs from the previous submission's | A pixel buffer captured once and submitted once. Display capture only. |
 | `sender.submit.duplicate` | frames | sender | none | Submission repeating the previous submission's capture PTS | Replays of pixels already encoded. |

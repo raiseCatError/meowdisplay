@@ -114,6 +114,8 @@ struct StreamingSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            ExperimentalStreamingSection(controller: controller)
+
             if !controller.activeDisplayEntries.isEmpty {
                 Section("Current Stream") {
                     ForEach(controller.activeDisplayEntries) { entry in
@@ -167,6 +169,33 @@ struct StreamingSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Sender behaviours that are not yet standard (`ExperimentalStreamingSettings`).
+/// Each is off by default and applies to running streams without a restart.
+private struct ExperimentalStreamingSection: View {
+    @ObservedObject var controller: SenderController
+
+    var body: some View {
+        Section("Experimental") {
+            Text("Off by default. These change how this Mac sends video, may not suit every connection, and may change or go away in a later version.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Sharpen Still Screens", isOn: $controller.experimentalStreaming.stillScreenRefinement)
+                Text("When the screen stops changing, sends the same picture again so text and fine detail get sharper. Uses a little more data after each pause, and a change that starts during a resend can arrive a few milliseconds later. Not used on slow connections or while saving data.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Button("Restore Standard Behavior") { controller.restoreStandardStreamingBehavior() }
+                    .disabled(controller.experimentalStreaming.isStandard)
+                Text("Turns every experiment off.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

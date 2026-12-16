@@ -24,7 +24,7 @@ Current releases and downloads are in the [project README](../README.md#platform
 - [Contributing](../CONTRIBUTING.md) · [Branches](development/BRANCHING.md) · [Terminology](development/TERMINOLOGY.md)
 - [Product scope](development/PRODUCT_SCOPE.md) · [Issue triage](development/ISSUE_TRIAGE.md) · [OpenDisplay reference](development/REFERENCE.md)
 - [Xcode Cloud for iPhone Duo](ci/xcode-cloud-duo.md)
-- Performance: [Lab](performance/performance-lab.md) · [Diagnostics](performance/diagnostics.md) · [Adaptive streaming](performance/adaptive-streaming.md) · [Simulation](performance/adaptive-streaming-simulation.md)
+- Performance: [Lab](performance/performance-lab.md) · [Diagnostics](performance/diagnostics.md) · [Adaptive streaming](performance/adaptive-streaming.md) · [Simulation](performance/adaptive-streaming-simulation.md) · [Experimental settings](performance/experimental-settings.md)
 
 ## Releases
 

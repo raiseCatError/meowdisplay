@@ -140,13 +140,19 @@ struct VideoDeliveryWindow: Sendable {
     }
 
     func wouldHold(nowMs: Double) -> Bool {
-        guard isActive(nowMs: nowMs), let oldest = outstanding.first else { return false }
-        let late = outstanding.count >= policy.maxOutstanding
-            || nowMs - oldest.sentAtMs > (baseRoundTripMs(at: nowMs) ?? 0) + policy.slackMs
-        guard late else { return false }
+        guard isOverdue(nowMs: nowMs) else { return false }
         // A probe: receipts must be able to resume (and the window to release) after a stall.
         if let lastSendAtMs, nowMs - lastSendAtMs >= Self.probeIntervalMs { return false }
         return true
+    }
+
+    /// Delivery is behind: too many frames unreceipted, or the oldest later than the base round
+    /// trip plus the slack. Unlike `wouldHold`, a probe being due does not clear it: an optional
+    /// frame (Sharpen Still Screens) must not spend the probe a live frame would need.
+    func isOverdue(nowMs: Double) -> Bool {
+        guard isActive(nowMs: nowMs), let oldest = outstanding.first else { return false }
+        return outstanding.count >= policy.maxOutstanding
+            || nowMs - oldest.sentAtMs > (baseRoundTripMs(at: nowMs) ?? 0) + policy.slackMs
     }
 
     /// A new transport: nothing sent on the old one will be receipted.

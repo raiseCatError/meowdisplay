@@ -188,7 +188,7 @@ final class StreamDiagnosticsHardeningTests: XCTestCase {
 
     func testWindowViewReplayNeverUsesAStaleCaptureTimestamp() {
         let stale = 1_234.5
-        for origin in [DiagnosticsSubmitOrigin.dropReplay, .reconnectReplay, .live, .heldRetry, .workspace] {
+        for origin in [DiagnosticsSubmitOrigin.dropReplay, .reconnectReplay, .stillRefinement, .live, .heldRetry, .workspace] {
             XCTAssertNil(MacSender.diagnosticsSourcePTS(origin: origin, windowMode: true,
                                                         lastCapturePTS: stale, livePTS: 99), "\(origin)")
         }

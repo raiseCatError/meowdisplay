@@ -931,6 +931,20 @@ final class SenderController: ObservableObject {
             if streamingMode == .automatic { restartAll() }
         }
     }
+    /// Settings ▸ Streaming ▸ Experimental. Every experiment is off by
+    /// default. A change reaches running streams without a restart.
+    @Published var experimentalStreaming = ExperimentalStreamingSettings(defaults: .standard) {
+        didSet {
+            guard experimentalStreaming != oldValue else { return }
+            experimentalStreaming.save(to: .standard)
+            sessions.forEach { $0.sender.applyExperimentalStreaming(experimentalStreaming) }
+        }
+    }
+
+    /// Settings ▸ Streaming ▸ Restore Standard Behavior: every experiment off.
+    func restoreStandardStreamingBehavior() {
+        experimentalStreaming = .standard
+    }
     // What a session actually gets built with — `StreamingModePolicy`/
     // `StreamQuality.effective` fold in Automatic's fixed default policy;
     // only these (never the raw stored properties above) may reach
@@ -3149,7 +3163,8 @@ final class SenderController: ObservableObject {
                                codecPreference: effectiveCodecPreference,
                                streamingMode: streamingMode,
                                customFrameRateSelection: streamingMode == .custom ? customFrameRate : nil,
-                               adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta)
+                               adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta,
+                               experimental: experimentalStreaming)
         sender.autoReconnectEnabled = autoReconnectEnabled
         let remoteRoute: Bool
         switch target {
