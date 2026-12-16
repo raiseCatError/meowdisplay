@@ -21,6 +21,47 @@ final class AutomaticRemoteRoutesTests: XCTestCase {
         XCTAssertEqual(TailnetFamilies.appleReceiverKnocking, .none)
     }
 
+    func testCurrentNodeIdentityWinsAfterAddressChangeAndRejectsReassignment() {
+        let peer = TailnetPeer(name: "same-name", addresses: ["100.64.0.42"], dnsName: nil, online: true, nodeID: "node-A")
+        let other = TailnetPeer(name: "same-name", addresses: ["100.64.0.7"], dnsName: nil, online: true, nodeID: "node-B")
+        let live = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [other, peer])
+        XCTAssertEqual(live.reportedNodeHost(id: "node-A", addresses: ["100.64.0.7"]), "100.64.0.42")
+        XCTAssertNil(live.reportedNodeHost(id: "absent", addresses: ["100.64.0.7"]))
+        XCTAssertEqual(live.reportedNodeHost(id: nil, addresses: ["100.64.0.42"]), "100.64.0.42")
+        XCTAssertNil(live.reportedNodeHost(id: nil, addresses: ["100.64.0.99"]))
+        XCTAssertNil(TailnetStatus(state: .stopped, peers: [peer]).reportedNodeHost(id: "node-A", addresses: []))
+    }
+
+    func testNameMatchesAreOnlyOnlineCandidatesAndNeverARoute() {
+        let mac = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.42"], dnsName: nil, online: true, nodeID: "node-A")
+        let stale = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.9"], dnsName: nil, online: false, nodeID: "node-old")
+        let status = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [stale, mac])
+        XCTAssertEqual(status.candidates(pairedName: "Studio Mac", tag: nil).map(\.nodeID), ["node-A"], "an old offline node is skipped")
+        XCTAssertTrue(status.candidates(pairedName: "Another Mac", tag: nil).isEmpty)
+        XCTAssertTrue(status.candidates(pairedName: "", tag: nil).isEmpty)
+        XCTAssertTrue(TailnetStatus(state: .stopped, peers: [mac]).candidates(pairedName: "Studio Mac", tag: nil).isEmpty)
+        let crowd = (0..<4).map { TailnetPeer(name: "studio-mac", addresses: ["100.64.1.\($0)"], dnsName: nil, online: true, nodeID: "n\($0)") }
+        XCTAssertTrue(TailnetStatus(state: .running(addresses: []), peers: crowd).candidates(pairedName: "Studio Mac", tag: nil).isEmpty)
+    }
+
+    func testTheKeyTagFindsARenamedMacAndSeparatesSameNamedOnes() {
+        let tag = TrustStore.tailnetNodeTag(spki: Data(repeating: 7, count: 91))
+        XCTAssertEqual(tag.count, 8)
+        XCTAssertNotEqual(tag, TrustStore.tailnetNodeTag(spki: Data(repeating: 8, count: 91)))
+        let renamed = TailnetPeer(name: IntegratedTailnet.tailnetHostname("Office Mac", tag: tag), addresses: ["100.64.0.5"],
+                                  dnsName: nil, online: true, nodeID: "node-new")
+        let sameName = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.6"], dnsName: nil, online: true, nodeID: "node-other")
+        let status = TailnetStatus(state: .running(addresses: []), peers: [sameName, renamed])
+        // Paired as "Studio Mac", since renamed: the tag wins and the same-named node is not tried.
+        XCTAssertEqual(status.candidates(pairedName: "Studio Mac", tag: tag).map(\.nodeID), ["node-new"])
+        // A Mac from before tags is still found by name.
+        XCTAssertEqual(status.candidates(pairedName: "Studio Mac", tag: "00000000").map(\.nodeID), ["node-other"])
+        let long = IntegratedTailnet.tailnetHostname(String(repeating: "Mac ", count: 40), tag: tag)
+        XCTAssertLessThanOrEqual(long.count, 63)
+        XCTAssertTrue(long.hasSuffix("-" + tag))
+        XCTAssertFalse(long.contains("--"))
+    }
+
     func testTheMacRecordsWhatKindOfDeviceReported() throws {
         let suite = "AutomaticRemoteRoutesTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

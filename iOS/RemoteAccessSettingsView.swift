@@ -19,12 +19,14 @@ struct RemoteAccessSettingsView: View {
     /// Preselects a paired Mac in the editor (e.g. from a Home remote row's menu).
     var initialPeerID: String?
 
+    @State private var showsManualAddress = false
     @State private var showsPrerequisites: Bool
     @Environment(\.settingsHighlight) private var highlight
 
     init(receiver: StreamReceiver, initialPeerID: String? = nil) {
         self.receiver = receiver
         self.initialPeerID = initialPeerID
+        _showsManualAddress = State(initialValue: initialPeerID != nil)
         _showsPrerequisites = State(initialValue: Self.currentSetup().showsPrerequisitesExpanded)
     }
 
@@ -35,6 +37,12 @@ struct RemoteAccessSettingsView: View {
 
     var body: some View {
         SettingsForm {
+            if let tailnet = TailnetRoute.current {
+                Section("Built-In Tailscale") {
+                    IntegratedTailscaleSection(tailnet: tailnet)
+                }
+                PairedMacReadinessSection(tailnet: tailnet)
+            }
             Section {
                 DisclosureGroup(isExpanded: $showsPrerequisites) {
                     if TailnetRoute.current != nil {
@@ -64,13 +72,15 @@ struct RemoteAccessSettingsView: View {
                 }
                 .settingsAnchor("remoteAccessPrerequisites")
             } footer: {
-                Text("MeowDisplay doesn't install, sign in to or change Tailscale. An address only finds your Mac; the pairing decides who it is, and every connection still needs it.")
+                Text("Sign in to Built-In Tailscale here and on your paired Mac. This \(deviceKind) then finds the Mac on its own: no address to enter. Every connection checks the paired identity.")
             }
 
             Section {
-                RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                DisclosureGroup("Manual Address", isExpanded: $showsManualAddress) {
+                    RemoteEndpointEditorView(receiver: receiver, initialPeerID: initialPeerID)
+                }
             } header: {
-                Text("Address")
+                Text("Advanced")
             } footer: {
                 Text("Your Mac's Tailscale address or MagicDNS name. On the Mac, Settings → Remote Access → Check Tailscale shows both.")
             }
@@ -78,22 +88,13 @@ struct RemoteAccessSettingsView: View {
             Section {
                 AutomaticRemoteAccessToggle(role: .receiverRole, peers: .macs)
                     .settingsAnchor("shareTailscaleAddresses")
-                if !RemoteAddressSuggestion.connectsAutomatically {
-                    Text("On iPhone and iPad, Remote Access connects with the address saved above. Addresses your Mac shared appear there under Shared by Your Mac, and one is used only after you save it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("When both built-in nodes are running, Connect finds your paired Mac by its key and checks it before use. A manual address is only a fallback for when the built-in route is unavailable.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("Automatic")
             }
 
-            if let tailnet = TailnetRoute.current {
-                Section {
-                    IntegratedTailscaleSection(tailnet: tailnet)
-                } header: {
-                    Text("Built-In Tailscale")
-                }
-            }
 
             Section {
                 Text("To pair a Mac that isn't on this Wi-Fi, first choose Settings → Devices → Open Pair over Remote on the Mac. Then, on Home, choose Remote Access → Pair over Remote and enter the Mac's address.")
@@ -350,5 +351,54 @@ struct RemoteAccessHelpView: View {
         }
         .navigationTitle("If Remote Access Doesn't Connect")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Whether each paired Mac is reachable over Built-In Tailscale now, and if not, what was found.
+private struct PairedMacReadinessSection: View {
+    @ObservedObject var tailnet: IntegratedTailnet
+    @State private var refresh = 0
+
+    var body: some View {
+        let macs = TrustStore.receiverRole.pinnedPeers()
+        if case .running = tailnet.phase, !macs.isEmpty {
+            Section {
+                ForEach(macs, id: \.peerID) { mac in
+                    row(name: mac.displayName, peerID: mac.peerID)
+                }
+            } header: {
+                Text("Your Macs")
+            }
+            .id(refresh)
+            .onReceive(NotificationCenter.default.publisher(for: PairedNodeVerifier.didVerify).receive(on: RunLoop.main)) { _ in
+                refresh += 1
+            }
+        }
+    }
+
+    private func row(name: String, peerID: String) -> some View {
+        let ready = AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.cachedPin(for: peerID))?
+            .requiresBuiltIn == true
+        let (symbol, status, color): (String, LocalizedStringKey, Color) = {
+            if ready { return ("checkmark.circle.fill", "Ready", .green) }
+            switch PairedNodeVerifier.finding(forPeerID: peerID) {
+            case .checking?, nil: return ("ellipsis.circle", "Looking for this Mac…", .secondary)
+            case .notAnswering?: return ("exclamationmark.circle", "Found, but MeowDisplay isn't answering. Open it on the Mac and turn on Remote Access.", .orange)
+            case .notFound?: return ("questionmark.circle", "Not on your tailnet. Turn on Built-In Tailscale on the Mac and sign in to the same tailnet.", .secondary)
+            }
+        }()
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
