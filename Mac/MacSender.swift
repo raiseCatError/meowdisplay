@@ -7679,6 +7679,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                                   origin: DiagnosticsSubmitOrigin = .live) {
         let now = ProcessInfo.processInfo.systemUptime
         let held = HeldFrame(pts: pts, generation: generation, source: source)
+        // A display frame that waited in ScreenCaptureKit's queue behind a busy
+        // encoder: a newer one is already captured (see `FrameAdmission`).
+        // Counted as encoder busy, the reason it waited. Only a new frame is
+        // asked: its retry comes back as `.heldRetry`, so it always goes out.
+        if source == .display, origin == .live,
+           frameAdmission.isLate(captureAge: Self.captureAge(pts: pts, hostNow: CMClockGetTime(CMClockGetHostTimeClock()))),
+           case .hold(let retryAt) = frameAdmission.late(now: now) {
+            noteAdmissionDiagnostics(.heldEncoderBusy)
+            return holdLatestFrame(held, retryAt: retryAt, now: now)
+        }
         if case .hold(let retryAt) = frameAdmission.offer(now: now) {
             noteAdmissionDiagnostics(.heldByRateLimit)
             return holdLatestFrame(held, retryAt: retryAt, now: now)
@@ -7754,6 +7764,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case .dropReplay, .reconnectReplay: return lastCapturePTS
         case .live, .heldRetry: return livePTS
         }
+    }
+
+    /// Pure: how long ago a frame stamped `pts` was captured, in seconds, or
+    /// nil when either time is not a number. ScreenCaptureKit stamps frames on
+    /// the host time clock; `FrameAdmission.isLate` rejects anything that
+    /// isn't plausibly a queue wait.
+    static func captureAge(pts: CMTime, hostNow: CMTime) -> TimeInterval? {
+        guard pts.isNumeric, hostNow.isNumeric else { return nil }
+        return CMTimeSubtract(hostNow, pts).seconds
     }
 
     /// `queue` only. Keeps `frame` as the one to send if nothing newer goes

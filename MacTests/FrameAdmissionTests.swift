@@ -1,3 +1,4 @@
+import CoreMedia
 import XCTest
 
 /// `FrameAdmission`: the rate limit's trailing edge (#123). A frame the limit
@@ -64,6 +65,68 @@ final class FrameAdmissionTests: XCTestCase {
         XCTAssertTrue(admission.retryFired())
         // Still before the limit's deadline: held again, with a new retry.
         XCTAssertEqual(admission.offer(now: 0.002), .hold(retryAt: interval * 2))
+    }
+
+    // MARK: - Late frames
+
+    func testAFrameIsLateOnlyWhenItWaitedOverTwoIntervals() {
+        let admission = FrameAdmission(fps: fps)
+        XCTAssertFalse(admission.isLate(captureAge: nil), "unknown age")
+        XCTAssertFalse(admission.isLate(captureAge: -0.5), "a timestamp from the future is another clock")
+        XCTAssertFalse(admission.isLate(captureAge: interval))
+        XCTAssertFalse(admission.isLate(captureAge: interval * 2))
+        XCTAssertTrue(admission.isLate(captureAge: interval * 2 + 0.001))
+        XCTAssertTrue(admission.isLate(captureAge: 0.180))
+        XCTAssertFalse(admission.isLate(captureAge: 1.5), "over 1 s is another clock, not a queue")
+    }
+
+    func testTheLateThresholdFollowsTheRate() {
+        var admission = FrameAdmission(fps: fps)
+        admission.reconfigure(fps: 30)
+        XCTAssertFalse(admission.isLate(captureAge: 0.060))
+        XCTAssertTrue(admission.isLate(captureAge: 0.070))
+    }
+
+    func testAboveSixtyFramesASecondTheThresholdStaysAtTwoSixtiethsOfASecond() {
+        // Two intervals at 120 FPS (17 ms) could be capture's own delivery time.
+        let admission = FrameAdmission(fps: 120)
+        XCTAssertFalse(admission.isLate(captureAge: 0.020))
+        XCTAssertFalse(admission.isLate(captureAge: 2.0 / 60))
+        XCTAssertTrue(admission.isLate(captureAge: 0.034))
+    }
+
+    func testALateFrameIsHeldAndItsRetrySendsIt() {
+        // No newer frame comes: the late one still goes out, on its retry
+        // (offered again without an age, as `MacSender` does).
+        var admission = FrameAdmission(fps: fps)
+        guard case .hold(let retryAt?) = admission.late(now: 0) else { return XCTFail("expected a retry") }
+        XCTAssertEqual(retryAt, interval, accuracy: 1e-9)
+        XCTAssertTrue(admission.retryFired())
+        XCTAssertEqual(admission.offer(now: retryAt), .send)
+        XCTAssertFalse(admission.isHolding)
+    }
+
+    func testANewerFrameReplacesALateOne() {
+        var admission = FrameAdmission(fps: fps)
+        XCTAssertEqual(admission.late(now: 0), .hold(retryAt: interval))
+        XCTAssertEqual(admission.offer(now: 0.001), .send)
+        XCTAssertFalse(admission.isHolding)
+        XCTAssertFalse(admission.retryFired(), "the late frame's retry sends nothing")
+    }
+
+    func testALateFrameDoesNotUseUpTheRateLimit() {
+        var admission = FrameAdmission(fps: fps)
+        XCTAssertEqual(admission.offer(now: 0), .send)
+        XCTAssertEqual(admission.late(now: 0.010), .hold(retryAt: interval * 2))
+        XCTAssertEqual(admission.offer(now: interval + 0.001), .send, "admitted at the limit's own deadline")
+    }
+
+    func testCaptureAgeIsHostNowMinusThePresentationTime() {
+        let pts = CMTime(seconds: 100, preferredTimescale: 1_000_000_000)
+        let now = CMTime(seconds: 100.180, preferredTimescale: 1_000_000_000)
+        XCTAssertEqual(MacSender.captureAge(pts: pts, hostNow: now) ?? -1, 0.180, accuracy: 1e-6)
+        XCTAssertNil(MacSender.captureAge(pts: .invalid, hostNow: now))
+        XCTAssertNil(MacSender.captureAge(pts: pts, hostNow: .indefinite))
     }
 
     // MARK: - Motion that stops

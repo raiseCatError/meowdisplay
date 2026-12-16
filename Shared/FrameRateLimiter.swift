@@ -90,6 +90,17 @@ extension FrameRateLimiter {
 /// interval after the limit's next deadline, the picture has stopped and the
 /// held frame goes out then. During continuous motion a newer frame always
 /// arrives before that, so pacing and latency stay as they were.
+///
+/// A frame that waited too long between its capture and its offer is held the
+/// same way (`isLate`, `late`). The encode call blocks ScreenCaptureKit's sample
+/// queue, so when the encoder can't keep up (two 2560 displays, or one at
+/// 120 Hz) frames back up to the stream's queue depth and each goes out
+/// several frames late, while a newer one is already captured. Holding the late
+/// frame lets the newer one replace it; if none comes, the retry sends it, so
+/// the last change is never lost. Measured with real VideoToolbox encodes and
+/// queue depth 8 (2026-12-16): p95 capture to encoded, two 2560@60 streams
+/// 180 → 52 ms (51.2 → 50.4 fps), three streams 237 → 58 ms, one 2560@120
+/// 113 → 28 ms; a single 60 Hz display held 1–6 of 480 frames, at startup.
 struct FrameAdmission {
     enum Decision: Equatable {
         /// Encode the frame now.
@@ -127,6 +138,29 @@ struct FrameAdmission {
     /// The limit admitted a frame but the encoder was too busy to take it:
     /// hold it like one the limit turned away.
     mutating func encoderBusy(now: TimeInterval) -> Decision {
+        hold(now: now)
+    }
+
+    /// A live frame older than this many frame intervals when offered is late.
+    static let lateAfterIntervals = 2.0
+    /// Never late younger than this, at any rate. A frame's age also holds
+    /// ScreenCaptureKit's own capture-to-delivery time, which the measurements
+    /// above leave out: at 120 FPS two intervals (17 ms) could be that alone.
+    static let minimumLateAge = 2.0 / 60
+
+    /// Whether a live captured frame waited too long between its capture and
+    /// its offer (`captureAge`, seconds). Unknown, negative or over 1 s is
+    /// never late: that is a timestamp on another clock, not a queue. Ask only
+    /// for a new frame, never for a retry: a held frame is not held again for
+    /// its age, so it always goes out in the end.
+    func isLate(captureAge: TimeInterval?) -> Bool {
+        guard let captureAge, captureAge >= 0, captureAge <= 1 else { return false }
+        return captureAge > max(Self.lateAfterIntervals * limiter.frameInterval, Self.minimumLateAge)
+    }
+
+    /// A late frame (`isLate`): hold it like one the limit turned away, without
+    /// using up the limit, so a newer frame can replace it.
+    mutating func late(now: TimeInterval) -> Decision {
         hold(now: now)
     }
 
