@@ -177,6 +177,11 @@ struct AdaptiveStreamingThresholds: Equatable, Sendable {
     /// raster instead of the bitrate.
     var minBitsPerPixel = 0.02
 
+    /// Research (research/adaptive-fps-before-raster), off everywhere: on network congestion, lower
+    /// the frame rate below 60 before the raster, and on recovery raise the raster before the frame
+    /// rate. For text, which the encoder bench shows keeps far more edge quality at full raster.
+    var networkFPSBeforeRaster = false
+
     // Readability floor: encoded pixels per displayed receiver point.
     var phonePixelsPerPoint = 1.5
     var tabletPixelsPerPoint = 1.25

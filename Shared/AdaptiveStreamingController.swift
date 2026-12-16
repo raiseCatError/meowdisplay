@@ -724,6 +724,15 @@ struct AdaptiveStreamingController: Sendable {
 
         let candidates: [() -> Step?]
         switch cause {
+        case .network where t.networkFPSBeforeRaster:
+            candidates = [
+                { bitrateDown(respectBitsPerPixel: true, .networkBitrateDown) },
+                { fpsDown(onlyAbove60: true, .networkFPSDown) },
+                { fpsDown(onlyAbove60: false, .networkFPSDown) },
+                { rasterDown(belowFloor: false, .networkRasterDown) },
+                { bitrateDown(respectBitsPerPixel: false, .networkBitrateDown) },
+                { rasterDown(belowFloor: true, .lastResortRasterBelowFloor) },
+            ]
         case .network:
             candidates = [
                 { bitrateDown(respectBitsPerPixel: true, .networkBitrateDown) },
@@ -889,6 +898,8 @@ struct AdaptiveStreamingController: Sendable {
 
         // 1. Back up to the readability floor.
         if point.rasterScale < floor - 1e-9, let step = take(rasterUp(.upshiftRaster)) { return .success(step) }
+        // Research order (`networkFPSBeforeRaster`): the full raster comes back before the frame rate.
+        if t.networkFPSBeforeRaster, let step = take(rasterUp(.upshiftRaster)) { return .success(step) }
         // 2. Sustained 60.
         if let step = take(fpsUp(limit: first, .upshiftFPS)) { return .success(step) }
         // 3. Sharper raster; 4. more bits (also when the raster can't rise).

@@ -76,6 +76,8 @@ struct AdaptiveSimulationScenario {
     var noiseSeed: UInt64 = 1
     /// The receiver reports decode p95 (`dec95`): the Metal path only.
     var receiverSendsDecodeP95 = false
+    /// The controller's thresholds (research comparisons change one).
+    var thresholds: AdaptiveStreamingThresholds = .standard
 
     static let iPad11 = AdaptiveReceiverDisplay(pointsWide: 1194, pointsHigh: 834, scale: 2, sizeClass: .tablet)
     static let iPhone = AdaptiveReceiverDisplay(pointsWide: 852, pointsHigh: 393, scale: 3, sizeClass: .phone)
@@ -91,7 +93,7 @@ struct AdaptiveSimulationScenario {
     var controllerConfiguration: AdaptiveStreamingController.Configuration {
         AdaptiveStreamingController.Configuration(
             mode: mode, negotiation: negotiation, nativeEncodeWidth: nativeWidth, nativeEncodeHeight: nativeHeight,
-            receiver: receiver, receiverTelemetryAvailable: receiverTelemetry)
+            receiver: receiver, receiverTelemetryAvailable: receiverTelemetry, thresholds: thresholds)
     }
 }
 
@@ -298,6 +300,8 @@ enum AdaptiveSimulation {
         }
 
         var isFinished: Bool { time >= scenario.duration - 1e-9 }
+        /// The point the stream runs at now (shared-link research runs read it between windows).
+        var currentPoint: AdaptiveOperatingPoint { point }
 
         mutating func advance() {
             let start = time
