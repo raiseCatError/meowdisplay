@@ -34,9 +34,10 @@ struct RemoteKeepWarm: Equatable, Sendable {
     /// Below this smoothed round trip the path is local: nothing is sent.
     static let minimumSmoothedRoundTrip: TimeInterval = 0.02
 
-    /// How long after the last video frame keep-warm goes on; nil while the
-    /// connection lasts.
-    var maximumIdle: TimeInterval? = 30
+    /// How long after the last video frame keep-warm goes on. nil (the
+    /// default): while the connection lasts. A bound waits on measurements of
+    /// idle spells longer than 30 s.
+    var maximumIdle: TimeInterval?
 
     /// RFC 6298 smoothed round trip; nil before the first sample.
     private(set) var smoothedRoundTrip: TimeInterval?

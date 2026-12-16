@@ -12,6 +12,7 @@ final class RemoteKeepWarmTests: XCTestCase {
     }
 
     func testShippedParameters() {
+        XCTAssertNil(RemoteKeepWarm().maximumIdle, "unbounded: while the connection lasts")
         XCTAssertEqual(RemoteKeepWarm.timeoutFraction, 0.8)
         XCTAssertEqual(RemoteKeepWarm.minimumTimeout, 0.2)
         XCTAssertEqual(RemoteKeepWarm.intervalRange, 0.1...1.0)

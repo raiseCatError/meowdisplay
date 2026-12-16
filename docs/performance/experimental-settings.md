@@ -92,9 +92,10 @@ path it arrived 1.6 s late (R-026).
   once a receipt round trip is known (receivers from 2.3). Never on the local
   network or USB, and not below a 20 ms smoothed round trip, where it gains
   nothing.
-- Stops 30 s after the last video frame and starts again with the next one.
-  Sound alone does not keep it going. A new connection learns its round trip
-  again.
+- Runs while the connection lasts. `RemoteKeepWarm.maximumIdle` can stop it
+  a set time after the last video frame (it then starts again with the next
+  frame; sound alone does not keep it going), but ships unset until longer
+  idle spells are measured. A new connection learns its round trip again.
 
 Evidence (`perf-research/idleexp`, gVisor TCP, shaped link), first frame after
 12 s idle:
@@ -102,10 +103,15 @@ Evidence (`perf-research/idleexp`, gVisor TCP, shaped link), first frame after
 - DERP path (smoothed round trip 630 ms): 1.6 s to 0.42 s in 2 of 3 runs,
   0.97 s in one.
 - Middle path (240 ms): 0.59 s to 0.22 s.
-- Cost: 15 to 17 small reads a second in the harness at the shortest
-  interval, and 1.2 to 1.6% CPU in the harness. About 1 to 10 messages a
-  second, a few dozen bytes each.
-- Open: after 45 s idle the first frame was slow even with keep-warm running
-  for the first 30 s. The 30 s bound (`RemoteKeepWarm.maximumIdle`) is a
-  setting of the struct and may change with more measurements.
+- LAN: the first frame took 32 to 46 ms either way, and the 20 ms skip sent
+  no packets.
+- Cost on the WAN path (interval about 520 ms): 1.9 messages a second, 15 to
+  17 socket reads a second, and 1.2 to 1.6% CPU against 0.4 to 0.8% without
+  keep-warm, for the harness process that hosts both nodes (not a battery
+  figure). Wire bytes could not be separated from the idle baseline; from
+  packet counts, under about 0.6 KB/s (one small data packet and one ACK per
+  message, each about 150 B after WireGuard and UDP).
+- Open: an idle spell of 45 s lost the gain when keep-warm stopped after
+  30 s. Whether to bound it is still being measured; until then it runs while
+  the connection lasts.
 
