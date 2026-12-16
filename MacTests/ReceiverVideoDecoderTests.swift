@@ -254,6 +254,26 @@ final class ReceiverVideoDecoderTests: XCTestCase {
             "decode submissions must reach the pump in exact enqueue order on every run, "
             + "not merely whichever order scheduling happened to produce")
     }
+
+    /// The pump `Task` holds only the command stream between commands, so a
+    /// decoder nothing else holds is freed, its VideoToolbox session with it.
+    /// The pump loop used to run on the actor itself and kept every decoder
+    /// (one per receiver start) alive for good.
+    func testADecoderIsFreedOnceNothingHoldsIt() async {
+        weak var weakDecoder: ReceiverVideoDecoder?
+        do {
+            let (decoder, _) = makeDecoder()
+            weakDecoder = decoder
+            let processed = OrderRecorder()
+            await decoder.setDebugSubmissionObserver { _ in processed.append(0) }
+            let sample = makeSampleBuffer(formatDescription: makeFormatDescription(), nalu: idr)
+            decoder.enqueueDecode(FrameMediaBox(sample), generation: 0, captureMs: nil)
+            await waitFor { processed.count == 1 }
+            XCTAssertEqual(processed.count, 1, "the pump ran a command first")
+        }
+        await waitFor { weakDecoder == nil }
+        XCTAssertNil(weakDecoder, "the command pump kept the decoder alive")
+    }
 }
 
 private extension ReceiverVideoDecoder {
