@@ -50,6 +50,8 @@ enum PerformanceLabGolden {
         constants.formUnion(AdaptiveStreamingDecision.Cause.allCases.map(\.rawValue))
         constants.formUnion(AdaptiveStreamingDecision.Dimension.allCases.map(\.rawValue))
         constants.formUnion(NetworkCost.DataPolicy.allCases.map(\.rawValue))
+        // The fixture window's own draw-interval histogram (PerformanceLabFixtureRecord).
+        constants.insert("fixture.draw_interval_ms")
         constants.formUnion(metricIDs.union(StreamBottleneckClassifier.derivedIDs).union(metricIDs.map { $0 + ".p50" }))
         return constants
     }

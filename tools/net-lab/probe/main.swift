@@ -1,0 +1,268 @@
+// net-lab probe: synthetic video over the apps' real built-in Tailscale path. Mac NWConnection ->
+// TailnetLoopbackBridge -> libtailscale node -> DERP (behind the control server's shaper) -> node ->
+// bridge -> receiver NWListener; or the same frames over plain kernel TCP through the same shaper
+// ("tcp" route). Production code: TailnetNode, TailnetRelay, LibTailscaleNode, TailnetLibrary (one
+// line patched by run.sh to keep TS_DEBUG_ALWAYS_USE_DERP), StreamingPriority, VideoDeliveryWindow,
+// all taken from the git ref under test. The capture tick and the "legacy" gate (MacSender's
+// pendingSends < 3 on send completion) are modelled here; frame age is measured in this one
+// process (one clock). Not a measurement of any device: see docs/testing/net-lab.md.
+//
+//   probe CONTROL_URL STATE FRAMEWORK ROUTE(tailnet|tcp) GATE(legacy|window) PRIORITY SECONDS STREAMS KBPS_OFFERED
+import Foundation
+import Network
+
+func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+func fail(_ s: String) -> Never { FileHandle.standardError.write(Data("FAIL \(s)\n".utf8)); exit(1) }
+
+func waitRunning(_ node: LibTailscaleNode, control: URL) async throws -> String {
+    try await node.start()
+    if case .needsLogin(let url) = await node.state() {
+        var c = URLComponents(url: control.appendingPathComponent("meow/complete"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+        _ = try await URLSession.shared.data(from: c.url!)
+    }
+    for _ in 0..<600 {
+        if case .running(let a) = await node.state(), let v4 = a.first(where: { $0.hasPrefix("100.") }) { return v4 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    fail("node not running")
+}
+
+func connect(_ port: UInt16) async throws -> NWConnection {
+    let c = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+    try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
+        c.stateUpdateHandler = { s in
+            switch s { case .ready: c.stateUpdateHandler = nil; k.resume()
+            case .failed(let e): c.stateUpdateHandler = nil; k.resume(throwing: e)
+            default: break }
+        }
+        c.start(queue: DispatchQueue(label: "c"))
+    }
+    return c
+}
+
+final class Stats: @unchecked Sendable {
+    let lock = NSLock()
+    var ages: [(t: Double, age: Double)] = []
+    var bytes = 0
+    var offered = 0, sent = 0, held = 0, legacyDrops = 0, windowOff = 0
+    func add(_ t: Double, _ a: Double, _ b: Int) { lock.lock(); ages.append((t, a)); bytes += b; lock.unlock() }
+}
+
+/// Receiver app: frames [u32 len][i64 snd][i64 t][payload]; replies with 8-byte receipts.
+final class Receiver: @unchecked Sendable {
+    let listener: NWListener
+    let q = DispatchQueue(label: "rx")
+    let stats: Stats
+    let receipts: Bool
+    init(stats: Stats, receipts: Bool) throws {
+        self.stats = stats; self.receipts = receipts
+        let p = NWParameters.tcp
+        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 0)
+        listener = try NWListener(using: p)
+        listener.newConnectionHandler = { [self] c in c.start(queue: q); readFrame(c) }
+    }
+    func start() async -> UInt16 {
+        await withCheckedContinuation { k in
+            listener.stateUpdateHandler = { [listener] s in
+                if case .ready = s, let port = listener.port { listener.stateUpdateHandler = nil; k.resume(returning: port.rawValue) }
+            }
+            listener.start(queue: q)
+        }
+    }
+    func readFrame(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 20, maximumLength: 20) { [self] h, _, done, e in
+            guard let h, h.count == 20, e == nil, !done else { return }
+            let len = Int(UInt32(bigEndian: h.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
+            let snd = Int64(bigEndian: h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) })
+            let t = Double(bitPattern: UInt64(bigEndian: h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 12, as: UInt64.self) }))
+            c.receive(minimumIncompleteLength: len, maximumLength: len) { [self] p, _, _, _ in
+                guard let p, p.count == len else { return }
+                let n = now()
+                stats.add(n, n - t, len + 20)
+                if receipts {
+                    var be = snd.bigEndian
+                    c.send(content: Data(bytes: &be, count: 8), completion: .contentProcessed { _ in })
+                }
+                readFrame(c)
+            }
+        }
+    }
+}
+
+/// The Mac's side of one stream.
+final class Sender: @unchecked Sendable {
+    let c: NWConnection
+    let q = DispatchQueue(label: "tx")
+    let stats: Stats
+    let useWindow: Bool
+    var pending = 0
+    var window: VideoDeliveryWindow
+    var snd: Int64 = 0
+    init(_ c: NWConnection, stats: Stats, useWindow: Bool, priority: StreamingPriority) {
+        self.c = c; self.stats = stats; self.useWindow = useWindow
+        window = VideoDeliveryWindow(policy: VideoDeliveryWindow.policy(for: priority))
+        #if NETLAB_ARMED
+        window.expectReceipts()   // the receiver's hello advertised receipts (refs with #397)
+        #endif
+        readReceipts()
+    }
+    func readReceipts() {
+        c.receive(minimumIncompleteLength: 8, maximumLength: 8) { [self] d, _, done, e in
+            guard let d, d.count == 8, e == nil, !done else { return }
+            let s = Int64(bigEndian: d.withUnsafeBytes { $0.loadUnaligned(as: Int64.self) })
+            q.async { [self] in window.noteReceipt(snd: s, nowMs: now()) }
+            readReceipts()
+        }
+    }
+    /// One capture tick (on q).
+    func tick(bytes: Int) {
+        stats.offered += 1
+        if pending >= 3 { stats.legacyDrops += 1; return }
+        if useWindow, !window.isActive(nowMs: now()) { stats.windowOff += 1 }
+        if useWindow, window.shouldHold(nowMs: now()) { stats.held += 1; return }
+        snd += 1
+        var h = Data(count: 20)
+        h.withUnsafeMutableBytes {
+            $0.storeBytes(of: UInt32(bytes).bigEndian, as: UInt32.self)
+            $0.storeBytes(of: snd.bigEndian, toByteOffset: 4, as: Int64.self)
+            $0.storeBytes(of: now().bitPattern.bigEndian, toByteOffset: 12, as: UInt64.self)
+        }
+        h.append(Data(count: bytes))
+        pending += 1
+        stats.sent += 1
+        window.noteSent(snd: snd, nowMs: now())
+        c.send(content: h, completion: .contentProcessed { [self] _ in q.async { self.pending -= 1 } })
+    }
+}
+
+func pct(_ xs: [Double], _ p: Double) -> Double {
+    guard !xs.isEmpty else { return .nan }
+    let s = xs.sorted(); return s[min(s.count - 1, Int(Double(s.count - 1) * p))]
+}
+
+@main struct Probe {
+    static func main() async throws {
+        let a = CommandLine.arguments
+        guard a.count == 10, let control = URL(string: a[1]) else { fail("usage") }
+        let route = a[4], gate = a[5]
+        let priority: StreamingPriority = ["latency": .preferLatency, "balanced": .auto, "smooth": .preferFPS][a[6]] ?? .auto
+        let seconds = Double(a[7])!, streams = Int(a[8])!, offeredKbps = Double(a[9])!
+        let fps = 60.0
+        let stats = (0..<streams).map { _ in Stats() }
+        var senders: [Sender] = []
+        var keep: [AnyObject] = []
+        if route == "tailnet" {
+            let api: TailnetLibraryAPI
+            switch TailnetLibrary.load(frameworkBinary: URL(fileURLWithPath: a[3])) {
+            case .success(let l): api = l
+            case .failure(let r): fail("load \(r)")
+            }
+            let root = URL(fileURLWithPath: a[2], isDirectory: true)
+            func node(_ n: String) -> LibTailscaleNode {
+                LibTailscaleNode(configuration: .init(stateDirectory: TailnetStateDirectory(url: root.appendingPathComponent(n)),
+                                                      hostname: n, controlURL: control), api: api)
+            }
+            let mac = node("meow-mac"), rx = node("meow-receiver")
+            _ = try await waitRunning(mac, control: control)
+            let rxIP = try await waitRunning(rx, control: control)
+            for i in 0..<streams {
+                let r = try Receiver(stats: stats[i], receipts: gate == "window")
+                let appPort = await r.start()
+                let rb = TailnetLoopbackBridge()
+                let tl = try await rx.listen(port: UInt16(9001 + i))
+                Task.detached { while let c = try? await tl.accept() { try? rb.deliverInbound(c, toLoopbackPort: appPort) } }
+                let mb = TailnetLoopbackBridge()
+                let dialed = try await mac.dial(host: rxIP, port: UInt16(9001 + i))
+                let conn = try await connect(try mb.exposeOutbound(dialed))
+                senders.append(Sender(conn, stats: stats[i], useWindow: gate == "window", priority: priority))
+                keep += [r, rb, tl as AnyObject, mb]
+            }
+            keep += [mac, rx]
+        } else {
+            for i in 0..<streams {
+                let r = try Receiver(stats: stats[i], receipts: gate == "window")
+                let appPort = await r.start()
+                var comps = URLComponents(url: control.appendingPathComponent("meow/shape"), resolvingAgainstBaseURL: false)!
+                comps.queryItems = [URLQueryItem(name: "port", value: "\(appPort)")]
+                let (d, _) = try await URLSession.shared.data(from: comps.url!)
+                let shaped = UInt16(String(decoding: d, as: UTF8.self))!
+                senders.append(Sender(try await connect(shaped), stats: stats[i], useWindow: gate == "window", priority: priority))
+                keep.append(r)
+            }
+        }
+        // Offered load per stream: a keyframe (8x) every 2 s, P-frames otherwise.
+        let perFrame = offeredKbps * 1000 / 8 / fps
+        let pBytes = Int(perFrame * 120 / 127), kBytes = pBytes * 8
+        let start = now()
+        var frame = 0
+        var outageEnd: Double? = nil
+        // MEOW_STEPS="10:4000,20:20000": at 10 s the link drops to 4 Mbps, at 20 s rises to 20.
+        // "15:pause8000": at 15 s nothing moves for 8 s (an outage); recovery is measured after it.
+        var steps: [(Double, String)] = (ProcessInfo.processInfo.environment["MEOW_STEPS"] ?? "").split(separator: ",").compactMap {
+            let p = $0.split(separator: ":"); return p.count == 2 ? (Double(p[0])! * 1000, String(p[1])) : nil }
+        func setRate(_ k: String) async {
+            var c = URLComponents(url: control.appendingPathComponent("meow/rate"), resolvingAgainstBaseURL: false)!
+            c.queryItems = [URLQueryItem(name: "kbps", value: k)]
+            _ = try? await URLSession.shared.data(from: c.url!)
+        }
+        // MEOW_TRACE=1: every 250 ms, stream 0's window state (stderr).
+        let trace = ProcessInfo.processInfo.environment["MEOW_TRACE"] == "1"
+        var nextTrace = 0.0
+        while now() - start < seconds * 1000 {
+            if trace, now() - start >= nextTrace, let s0 = senders.first {
+                nextTrace += 250
+                let t = now() - start
+                s0.q.async {
+                    let w = s0.window, n = now()
+                    let line = String(format: "trace t=%.2f active=%d base=%@ out=%d oldest=%@ sent=%d held=%d\n", t / 1000,
+                                      w.isActive(nowMs: n) ? 1 : 0, w.baseRoundTripMs.map { String(format: "%.0f", $0) } ?? "-",
+                                      w.outstandingCount, w.oldestAgeMs(nowMs: n).map { String(format: "%.0f", $0) } ?? "-",
+                                      s0.stats.sent, s0.stats.held)
+                    FileHandle.standardError.write(Data(line.utf8))
+                }
+            }
+            if let s = steps.first, now() - start >= s.0 {
+                steps.removeFirst()
+                if s.1.hasPrefix("pause"), let ms = Double(s.1.dropFirst(5)) {
+                    outageEnd = now() - start + ms
+                    var c = URLComponents(url: control.appendingPathComponent("meow/pause"), resolvingAgainstBaseURL: false)!
+                    c.queryItems = [URLQueryItem(name: "ms", value: String(Int(ms)))]
+                    _ = try? await URLSession.shared.data(from: c.url!)
+                } else {
+                    await setRate(s.1)
+                }
+            }
+            let isKey = frame % 120 == 0
+            for s in senders { s.q.async { s.tick(bytes: isKey ? kBytes : pBytes) } }
+            frame += 1
+            let next = start + Double(frame) * 1000 / fps
+            let wait = next - now()
+            if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1e6)) }
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        for (i, st) in stats.enumerated() { st.lock.withLock {
+            let late = st.ages.filter { $0.t - start > 5000 }.map(\.age)
+            let all = st.ages.map(\.age)
+            var series: [String] = []
+            for sec in stride(from: 0, to: Int(seconds), by: 2) {
+                let w = st.ages.filter { Int(($0.t - start) / 1000) / 2 * 2 == sec }.map(\.age)
+                series.append(w.isEmpty ? "-" : String(format: "%.0f", pct(w, 0.5)))
+            }
+            let mbps = Double(st.bytes) * 8 / (seconds * 1e6)
+            // After an outage: the age of frames that arrive in the 10 s once the link is back.
+            var recovery = ""
+            if let end = outageEnd {
+                let after = st.ages.filter { $0.t - start >= end && $0.t - start < end + 10_000 }.map(\.age)
+                recovery = String(format: " recovery10s p50=%.0f p95=%.0f max=%.0f n=%d", pct(after, 0.5), pct(after, 0.95), after.max() ?? .nan, after.count)
+            }
+            print(String(format: "%@ %@ %@ s%d offered=%dkbps delivered=%.1ffps %.2fMbps age p50=%.0f p95=%.0f max=%.0f (after 5s p50=%.0f p95=%.0f) sent=%d held=%d (%.0f%%) legacyDrops=%d windowOffTicks=%d%@ per2s=[%@]",
+                         route, gate, a[6], i, Int(offeredKbps), Double(st.ages.count) / seconds, mbps,
+                         pct(all, 0.5), pct(all, 0.95), all.max() ?? .nan, pct(late, 0.5), pct(late, 0.95),
+                         st.sent, st.held, 100 * Double(st.held) / Double(max(1, st.offered)), st.legacyDrops, st.windowOff,
+                         recovery, series.joined(separator: " ")))
+        } }
+        _ = keep
+        exit(0)
+    }
+}

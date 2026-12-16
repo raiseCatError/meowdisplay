@@ -112,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EncoderWarmUp.start()
         // Performance Lab (#123): listens for tools/perf-lab `start`; inert unless diagnostics are on.
         PerformanceLabRemoteStart.install()
+        #if DEBUG
+        QAAutopilot.install()   // device QA only (MEOW_QA_DIR)
+        #endif
     }
 
     // Quitting while this Mac is a display: tell the sending Mac we're
