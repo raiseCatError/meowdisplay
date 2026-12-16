@@ -9,6 +9,11 @@
 //
 // Generated content only: no user data, no screenshots. It is an ordinary
 // resizable window; the operator moves it onto the streamed display.
+//
+// While a trial measures it also samples whether it can be seen
+// (PerformanceLabFixtureVisibility): a covered window keeps drawing, so its
+// draw count alone cannot show that the capture saw it. Window bounds and
+// levels only; no window names or contents are read.
 
 import AppKit
 import QuartzCore
@@ -73,6 +78,8 @@ final class PerformanceLabFixtureView: NSView {
     private var measureStartMs = 0.0
     private var drawn = 0
     private var intervals = DiagnosticsHistogram()
+    private var visibility = PerformanceLabFixtureVisibility()
+    private var visibilityTimer: Timer?
     private lazy var textLines = PerformanceLabWorkload.textLines(count: 400)
 
     init(workload: PerformanceLabWorkload) {
@@ -100,6 +107,8 @@ final class PerformanceLabFixtureView: NSView {
     func stop() {
         link?.invalidate()
         link = nil
+        visibilityTimer?.invalidate()
+        visibilityTimer = nil
     }
 
     @objc private func step(_ link: CADisplayLink) {
@@ -118,16 +127,67 @@ final class PerformanceLabFixtureView: NSView {
         measureStartMs = CACurrentMediaTime() * 1000
         drawn = 0
         intervals = DiagnosticsHistogram()
+        visibility = PerformanceLabFixtureVisibility()
+        visibilityTimer?.invalidate()
+        // A timer, not the display link: the link may pause while the window
+        // is off screen, which is exactly what has to be counted.
+        let timer = Timer(timeInterval: PerformanceLabFixtureVisibility.sampleIntervalSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleVisibility() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        visibilityTimer = timer
+        sampleVisibility()
     }
 
     func endMeasurement() -> PerformanceLabFixtureRecord? {
         guard measuring else { return nil }
         measuring = false
+        visibilityTimer?.invalidate()
+        visibilityTimer = nil
         return PerformanceLabFixtureRecord(
             workloadSignature: workload.signature,
             seconds: (CACurrentMediaTime() * 1000 - measureStartMs) / 1000,
             drawnFrames: drawn,
-            drawInterval: PerformanceLabHistogramRecord(id: "fixture.draw_interval_ms", merging: [intervals]))
+            drawInterval: PerformanceLabHistogramRecord(id: "fixture.draw_interval_ms", merging: [intervals]),
+            visibility: visibility)
+    }
+
+    private func sampleVisibility() {
+        guard measuring else { return }
+        guard let window, window.isVisible, !window.isMiniaturized, window.isOnActiveSpace,
+              window.occlusionState.contains(.visible),
+              let screen = window.screen,
+              let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let frame = Self.windowBounds(CGWindowID(window.windowNumber)) else {
+            visibility.record(coveredShare: 1, shown: false)
+            return
+        }
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                                               CGWindowID(window.windowNumber)) as? [[String: Any]] ?? []
+        let covers = above.compactMap(Self.coveringBounds)
+        visibility.record(coveredShare: PerformanceLabFixtureVisibility.coveredShare(
+            of: frame, on: CGDisplayBounds(display.uint32Value), under: covers), shown: true)
+    }
+
+    private static func windowBounds(_ id: CGWindowID) -> CGRect? {
+        let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]]
+        return info?.first.flatMap(bounds)
+    }
+
+    /// The bounds of a window that hides what is under it: drawn (not fully
+    /// transparent), larger than a point, at an ordinary level up to the
+    /// menu bar and status items (not cursors or the screen saver).
+    private static func coveringBounds(_ info: [String: Any]) -> CGRect? {
+        guard let layer = info[kCGWindowLayer as String] as? Int,
+              layer >= 0, layer <= Int(CGWindowLevelForKey(.statusWindow)),
+              (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+              let rect = bounds(info), rect.width > 1, rect.height > 1 else { return nil }
+        return rect
+    }
+
+    private static func bounds(_ info: [String: Any]) -> CGRect? {
+        guard let dictionary = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: dictionary as CFDictionary)
     }
 
     override func draw(_ dirtyRect: NSRect) {
