@@ -17,6 +17,11 @@ import VideoToolbox
 
 struct Options {
     var width = 2560, height = 1600, fps = 60
+    /// Motion frames show every `step`-th source frame: the same motion speed at 60 / step fps.
+    var step = 1
+    /// Keyframe budget experiments: `keyBoost` multiplies the bitrate for the keyframe and the
+    /// `keyBoostFrames` after it; `rateLimit` sets DataRateLimits to that multiple of the bitrate over 1 s.
+    var keyBoost = 1.0, keyBoostFrames = 0, rateLimit: Double?
     var bitrate = 18_000_000
     var codec = "hevc"          // hevc | h264
     var speed = true            // kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality
@@ -39,6 +44,9 @@ struct Options {
             switch args[i] {
             case "--size": let p = next().split(separator: "x"); width = Int(p[0])!; height = Int(p[1])!
             case "--fps": fps = Int(next())!
+            case "--step": step = Int(next())!
+            case "--key-boost": let p = next().split(separator: ":"); keyBoost = Double(p[0])!; keyBoostFrames = Int(p[1])!
+            case "--rate-limit": rateLimit = Double(next())!
             case "--bitrate": bitrate = Int(next())!
             case "--codec": codec = next()
             case "--speed": speed = next() == "1"
@@ -346,6 +354,7 @@ final class Collected: @unchecked Sendable {
     var samples: [(index: Int, sample: CMSampleBuffer, latencyMs: Double)] = []
     var submitted: [Int: UInt64] = [:]
     var dropped = 0
+    var droppedAt: [Int] = []
 }
 
 func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
@@ -376,6 +385,8 @@ func makeEncoder(_ o: Options, _ ew: Int, _ eh: Int) -> VTCompressionSession {
     // Variants.
     if let q = o.maxQP { set(kVTCompressionPropertyKey_MaxAllowedFrameQP, q as CFNumber) }
     if let a = o.spatialAQ { set(kVTCompressionPropertyKey_SpatialAdaptiveQPLevel, a as CFNumber) }
+    if let f = o.rateLimit { set(kVTCompressionPropertyKey_DataRateLimits, [Double(o.bitrate) * f / 8, 1.0] as CFArray) }
+    if o.keyBoost != 1 { set(kVTCompressionPropertyKey_AverageBitRate, Int(Double(o.bitrate) * o.keyBoost) as CFNumber) }
     VTCompressionSessionPrepareToEncodeFrames(s)
     return s
 }
@@ -409,7 +420,7 @@ func run(_ o: Options, _ desk: Desktop) -> [Row] {
         return rows
     }
     for scene in o.scenes {
-        let motion = ["static": 1, "type": 30, "scroll": 60, "drag": 60, "video": 90, "pan": 60][scene]!
+        let motion = ["static": 1, "type": 30, "scroll": 60, "drag": 60, "video": 90, "pan": 60][scene]! / (scene == "static" ? 1 : o.step)
         // Typing changes the screen ten times a second; everything else moves every refresh.
         let interval = scene == "type" ? 0.1 : 1.0 / Double(o.fps)
         let enc = makeEncoder(o, ew, eh)
@@ -431,7 +442,7 @@ func run(_ o: Options, _ desk: Desktop) -> [Row] {
             let input: CVPixelBuffer
             if i < motion {
                 input = buffer(inPool)
-                VTPixelTransferSessionTransferImage(xfer, from: source(scene, i), to: input)
+                VTPixelTransferSessionTransferImage(xfer, from: source(scene, i * o.step), to: input)
                 last = input
             } else {
                 input = last!   // the sender replays its last pixel buffer the same way
@@ -439,17 +450,22 @@ func run(_ o: Options, _ desk: Desktop) -> [Row] {
             got.lock.lock(); got.submitted[i] = now(); got.lock.unlock()
             let pts = CMTime(value: Int64(Double(i) * interval * 1_000_000), timescale: 1_000_000)
             let props: CFDictionary? = i == 0 ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+            if o.keyBoost != 1 && i == o.keyBoostFrames + 1 {
+                VTSessionSetProperty(enc, key: kVTCompressionPropertyKey_AverageBitRate, value: o.bitrate as CFNumber)
+            }
             VTCompressionSessionEncodeFrame(enc, imageBuffer: input, presentationTimeStamp: pts, duration: .invalid,
                                             frameProperties: props, infoFlagsOut: nil) { status, flags, sample in
                 let t = now()
                 got.lock.lock(); defer { got.lock.unlock() }
-                guard status == noErr, let sample, !flags.contains(.frameDropped) else { got.dropped += 1; return }
+                guard status == noErr, let sample, !flags.contains(.frameDropped) else { got.dropped += 1; got.droppedAt.append(i); return }
                 got.samples.append((i, sample, Double(t - got.submitted[i]!) / 1e6))
             }
         }
         VTCompressionSessionCompleteFrames(enc, untilPresentationTimeStamp: .invalid)
         VTCompressionSessionInvalidate(enc)
-        if got.dropped > 0 { FileHandle.standardError.write("[\(o.label)] \(scene): \(got.dropped) frames dropped\n".data(using: .utf8)!) }
+        if got.dropped > 0 {
+            FileHandle.standardError.write("[\(o.label)] \(scene): \(got.dropped) frames dropped at \(got.droppedAt.sorted())\n".data(using: .utf8)!)
+        }
 
         // Decode in order and compare each frame with its source.
         let samples = got.samples.sorted { $0.index < $1.index }
@@ -466,7 +482,7 @@ func run(_ o: Options, _ desk: Desktop) -> [Row] {
             VTDecompressionSessionWaitForAsynchronousFrames(dec!)
             guard let decoded else { FileHandle.standardError.write("decode failed at \(scene) \(s.index)\n".data(using: .utf8)!); continue }
             let srcIndex = min(s.index, motion - 1)
-            if srcIndex != refIndex { VTPixelTransferSessionTransferImage(xfer, from: source(scene, srcIndex), to: ref); refIndex = srcIndex }
+            if srcIndex != refIndex { VTPixelTransferSessionTransferImage(xfer, from: source(scene, srcIndex * o.step), to: ref); refIndex = srcIndex }
             VTPixelTransferSessionTransferImage(xfer, from: decoded, to: shown)
             let notSync = (CMSampleBufferGetSampleAttachmentsArray(s.sample, createIfNecessary: false) as? [[CFString: Any]])?
                 .first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
@@ -481,15 +497,23 @@ func run(_ o: Options, _ desk: Desktop) -> [Row] {
 
 // MARK: - Main
 
-let o = Options(CommandLine.arguments)
-let desk = Desktop(w: o.width, h: o.height, code: (try? String(contentsOfFile: o.codeFile, encoding: .utf8)) ?? "let x = 1",
-                   doc: (try? String(contentsOfFile: o.docFile, encoding: .utf8)) ?? "# Doc")
-let rows = run(o, desk)
-var csv = "label,size,codec,bitrate,raster,speed,maxqp,aq,scene,phase,index,bytes,key,latency_ms,psnr_y,psnr_c,ssim_y,edge_psnr_y,edge_psnr_c\n"
-for r in rows {
-    csv += "\(o.label),\(o.width)x\(o.height),\(o.codec)\(o.fourTwoTwo ? "422" : ""),\(o.bitrate),\(o.raster),\(o.speed ? 1 : 0),\(o.maxQP ?? 0),\(o.spatialAQ ?? -1),"
-    csv += "\(r.scene),\(r.phase),\(r.index),\(r.bytes),\(r.key ? 1 : 0),"
-    csv += String(format: "%.2f,%.3f,%.3f,%.5f,%.3f,%.3f\n", r.latencyMs, r.q.psnrY, r.q.psnrC, r.q.ssimY, r.q.edgePsnrY, r.q.edgePsnrC)
+// Other tools compile this file with their own main.swift to reuse the scenes and the encoder set-up.
+// Run as a single-file program, the global below runs the bench; linked into another tool, nothing
+// reads it, so it never runs. (Swift rejects top-level statements in a non-main file even inside an
+// inactive #if.)
+func benchMain() {
+    let o = Options(CommandLine.arguments)
+    let desk = Desktop(w: o.width, h: o.height, code: (try? String(contentsOfFile: o.codeFile, encoding: .utf8)) ?? "let x = 1",
+                       doc: (try? String(contentsOfFile: o.docFile, encoding: .utf8)) ?? "# Doc")
+    let rows = run(o, desk)
+    var csv = "label,size,codec,bitrate,raster,speed,maxqp,aq,scene,phase,index,bytes,key,latency_ms,psnr_y,psnr_c,ssim_y,edge_psnr_y,edge_psnr_c\n"
+    for r in rows {
+        csv += "\(o.label),\(o.width)x\(o.height),\(o.codec)\(o.fourTwoTwo ? "422" : ""),\(o.bitrate),\(o.raster),\(o.speed ? 1 : 0),\(o.maxQP ?? 0),\(o.spatialAQ ?? -1),"
+        csv += "\(r.scene),\(r.phase),\(r.index),\(r.bytes),\(r.key ? 1 : 0),"
+        csv += String(format: "%.2f,%.3f,%.3f,%.5f,%.3f,%.3f\n", r.latencyMs, r.q.psnrY, r.q.psnrC, r.q.ssimY, r.q.edgePsnrY, r.q.edgePsnrC)
+    }
+    try! csv.write(toFile: o.out, atomically: true, encoding: .utf8)
+    print("\(o.label): \(rows.count) frames -> \(o.out)")
 }
-try! csv.write(toFile: o.out, atomically: true, encoding: .utf8)
-print("\(o.label): \(rows.count) frames -> \(o.out)")
+
+let benchMainRan: Void = benchMain()
