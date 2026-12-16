@@ -74,7 +74,9 @@ struct TailnetStatus: Equatable, Sendable {
         } else {
             peer = addresses.lazy.compactMap { self.peer(for: $0) }.first
         }
-        guard let peer else { return nil }
+        // A signed-out or recreated node can linger in the map. It must not hide an
+        // online replacement from discovery or take precedence over a manual route.
+        guard let peer, peer.online else { return nil }
         let allowed = TailnetEndpointFilter.filter(names: [], addresses: peer.addresses).addresses
         return allowed.first { !$0.contains(":") } ?? allowed.first
     }

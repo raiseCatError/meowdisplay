@@ -32,6 +32,19 @@ final class AutomaticRemoteRoutesTests: XCTestCase {
         XCTAssertNil(TailnetStatus(state: .stopped, peers: [peer]).reportedNodeHost(id: "node-A", addresses: []))
     }
 
+    func testOfflineReportDoesNotBlockDiscoveryOfARecreatedMac() {
+        let old = TailnetPeer(name: "mac-deadbeef", addresses: ["100.64.0.7"], dnsName: nil, online: false, nodeID: "old")
+        let new = TailnetPeer(name: "renamed-deadbeef", addresses: ["100.64.0.8"], dnsName: nil, online: true, nodeID: "new")
+        var status = TailnetStatus(state: .running(addresses: []), peers: [old, new])
+
+        XCTAssertNil(status.reportedNodeHost(id: old.nodeID, addresses: old.addresses))
+        XCTAssertNil(status.reportedNodeHost(id: nil, addresses: old.addresses))
+        XCTAssertEqual(status.candidates(pairedName: "Mac", tag: "deadbeef"), [new])
+
+        status.peers[0].online = true
+        XCTAssertEqual(status.reportedNodeHost(id: old.nodeID, addresses: old.addresses), "100.64.0.7")
+    }
+
     func testNameMatchesAreOnlyOnlineCandidatesAndNeverARoute() {
         let mac = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.42"], dnsName: nil, online: true, nodeID: "node-A")
         let stale = TailnetPeer(name: "studio-mac", addresses: ["100.64.0.9"], dnsName: nil, online: false, nodeID: "node-old")
