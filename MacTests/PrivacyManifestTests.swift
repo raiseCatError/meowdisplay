@@ -103,14 +103,18 @@ final class PrivacyManifestTests: XCTestCase {
         XCTAssertFalse(shared.contains { $0.hasSuffix(".xcprivacy") })
     }
 
-    /// Export compliance as declared in App Store Connect: standard, exempt
-    /// encryption only. Declared in the Info.plist so later uploads are not
-    /// asked again; no documentation code applies.
-    func testIOSAppDeclaresNoNonExemptEncryption() throws {
+    /// Export compliance: Built-In Tailscale bundles standard encryption that
+    /// is not the operating system's, which App Store Connect documents (the
+    /// French declaration where the app is in France), so the iOS app must not
+    /// declare itself exempt. A compliance code, once Apple issues one, belongs
+    /// to the iOS target only.
+    func testIOSAppDeclaresNonExemptEncryption() throws {
         let spec = try String(contentsOf: Self.repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let target = try Self.iOSTargetLines(of: spec)
-        XCTAssertTrue(target.contains("ITSAppUsesNonExemptEncryption: false"))
-        XCTAssertFalse(spec.contains("ITSEncryptionExportComplianceCode"))
+        XCTAssertTrue(target.contains("ITSAppUsesNonExemptEncryption: true"))
+        XCTAssertFalse(spec.contains("ITSAppUsesNonExemptEncryption: false"))
+        let codes = spec.components(separatedBy: "ITSEncryptionExportComplianceCode").count - 1
+        XCTAssertEqual(target.filter { $0.hasPrefix("ITSEncryptionExportComplianceCode") }.count, codes)
     }
 
     /// The iOS target's block of project.yml, each line trimmed.
