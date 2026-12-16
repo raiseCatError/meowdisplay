@@ -22,6 +22,7 @@ final class ExperimentalStreamingSettingsTests: XCTestCase {
         XCTAssertEqual(settings, .standard)
         XCTAssertTrue(settings.isStandard)
         XCTAssertFalse(settings.stillScreenRefinement)
+        XCTAssertFalse(settings.remoteKeepWarm)
     }
 
     func testATurnedOnExperimentIsStillOnAfterARelaunch() {
@@ -31,18 +32,33 @@ final class ExperimentalStreamingSettingsTests: XCTestCase {
 
         let relaunched = ExperimentalStreamingSettings(defaults: defaults)
         XCTAssertTrue(relaunched.stillScreenRefinement)
+        XCTAssertFalse(relaunched.remoteKeepWarm, "each experiment is stored on its own")
+        XCTAssertFalse(relaunched.isStandard)
+    }
+
+    func testKeepWarmIsStillOnAfterARelaunch() {
+        var settings = ExperimentalStreamingSettings(defaults: defaults)
+        settings.remoteKeepWarm = true
+        settings.save(to: defaults)
+
+        let relaunched = ExperimentalStreamingSettings(defaults: defaults)
+        XCTAssertTrue(relaunched.remoteKeepWarm)
+        XCTAssertFalse(relaunched.stillScreenRefinement)
         XCTAssertFalse(relaunched.isStandard)
     }
 
     func testRestoringStandardBehaviorTurnsEverythingOffAndStoresNothing() {
         var settings = ExperimentalStreamingSettings()
         settings.stillScreenRefinement = true
+        settings.remoteKeepWarm = true
         settings.save(to: defaults)
         XCTAssertNotNil(defaults.object(forKey: ExperimentalStreamingSettings.Key.stillScreenRefinement))
+        XCTAssertNotNil(defaults.object(forKey: ExperimentalStreamingSettings.Key.remoteKeepWarm))
 
         ExperimentalStreamingSettings.standard.save(to: defaults)
 
         XCTAssertNil(defaults.object(forKey: ExperimentalStreamingSettings.Key.stillScreenRefinement))
+        XCTAssertNil(defaults.object(forKey: ExperimentalStreamingSettings.Key.remoteKeepWarm))
         XCTAssertEqual(ExperimentalStreamingSettings(defaults: defaults), .standard)
     }
 

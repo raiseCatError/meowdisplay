@@ -23,6 +23,15 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
                          name: "Experimental Sender Test iPad", mode: .mirror, experimental: experimental)
     }
 
+    private var keepWarmOn: ExperimentalStreamingSettings {
+        var settings = ExperimentalStreamingSettings()
+        settings.remoteKeepWarm = true
+        return settings
+    }
+
+    /// A DERP-relayed path: 300 ms round trips.
+    private let slowPath: [TimeInterval] = [0.3, 0.31, 0.29]
+
     private var refinementOn: ExperimentalStreamingSettings {
         var settings = ExperimentalStreamingSettings()
         settings.stillScreenRefinement = true
@@ -102,4 +111,97 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
         XCTAssertNil(state.refinement.dueAt)
         XCTAssertEqual(state.refinement.remaining, 0, "no repeat left waiting")
     }
+
+    // MARK: - Keep Remote Connections Ready
+
+    func testWithKeepWarmOffAFrameOverTheTailnetArmsNothing() async throws {
+        let sender = try sender()
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        let state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "off: no timer")
+        XCTAssertNil(state.keepWarm.lastSentAt)
+    }
+
+    func testKeepWarmArmsAfterAFrameOnlyThroughTheTailnetNodeOnASlowPath() async throws {
+        let lan = try sender(experimental: keepWarmOn)
+        try await lan.noteRouteForTesting(throughTailnetNode: false, roundTrips: slowPath)
+        try await lan.noteMediaWrittenForTesting(kind: "video")
+        var state = try await lan.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "never on the local network or USB")
+
+        let fastTailnet = try sender(experimental: keepWarmOn)
+        try await fastTailnet.noteRouteForTesting(throughTailnetNode: true, roundTrips: [0.004, 0.005])
+        try await fastTailnet.noteMediaWrittenForTesting(kind: "video")
+        state = try await fastTailnet.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "a direct tailnet path under 20 ms gains nothing")
+
+        let unknown = try sender(experimental: keepWarmOn)
+        try await unknown.noteRouteForTesting(throughTailnetNode: true, roundTrips: [])
+        try await unknown.noteMediaWrittenForTesting(kind: "video")
+        state = try await unknown.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "no receipt round trip yet (receiver before 2.3)")
+
+        let relayed = try sender(experimental: keepWarmOn)
+        try await relayed.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
+        try await relayed.noteMediaWrittenForTesting(kind: "video")
+        state = try await relayed.keepWarmStateForTesting()
+        XCTAssertTrue(state.timerArmed)
+    }
+
+    func testSoundAloneDoesNotStartKeepWarm() async throws {
+        let sender = try sender(experimental: keepWarmOn)
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
+        try await sender.noteMediaWrittenForTesting(kind: "audio")
+        let state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed)
+    }
+
+    func testTurningKeepWarmOnAndOffReachesARunningSender() async throws {
+        let sender = try sender()
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        var state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "off: the frame arms nothing")
+
+        sender.applyExperimentalStreaming(keepWarmOn)
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertTrue(state.timerArmed, "on over a still screen: starts without waiting for a frame")
+
+        sender.applyExperimentalStreaming(.standard)
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "off parks the timer")
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "off again: frames arm nothing")
+    }
+
+    func testKeepWarmSendsNothingWithoutAReadyAdmittedConnection() async throws {
+        let sender = try sender(experimental: keepWarmOn)
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        let sent = SentControlMessages()
+        try await sender.fireKeepWarmForTesting { sent.append($0) }
+        let state = try await sender.keepWarmStateForTesting()
+        XCTAssertEqual(sent.messages, [], "never dialed: nothing written")
+        XCTAssertFalse(state.timerArmed, "parks until the next frame")
+        XCTAssertNil(state.keepWarm.lastSentAt)
+    }
+
+    func testTheKeepWarmMessageCarriesNothingAReceiverReads() throws {
+        // Shipped receivers (iOS and Mac 2.0-2.2.1, Android 2.0) drop a pong
+        // without `t` and `mt` before reading anything else (PROTOCOL.md 6.2).
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(MacSender.keepWarmMessage.utf8)) as? [String: Any])
+        XCTAssertEqual(object["type"] as? String, "pong")
+        XCTAssertEqual(object.count, 1, "no `t`, no `mt`: no clock sample, no latency report")
+    }
+}
+
+private final class SentControlMessages: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+
+    func append(_ message: String) { lock.withLock { stored.append(message) } }
+    var messages: [String] { lock.withLock { stored } }
 }

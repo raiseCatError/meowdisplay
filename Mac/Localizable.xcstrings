@@ -540,6 +540,9 @@
     "Invalid pairing message" : {
 
     },
+    "Keep Remote Connections Ready" : {
+
+    },
     "Natural Vertical Scrolling" : {
 
     },
@@ -721,6 +724,9 @@
 
     },
     "On" : {
+
+    },
+    "On a Built-In Tailscale connection, sends a tiny message up to a few times a second while the screen is still, so the next change arrives in a fraction of a second instead of one to two seconds on a slow path. Uses a little data and wakes this Mac more often while idle. Needs MeowDisplay 2.3 or later on the other device. Not used on the local network or USB." : {
 
     },
     "Only affects this device. Takes effect immediately while Extend is active." : {

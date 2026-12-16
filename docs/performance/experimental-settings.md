@@ -12,8 +12,8 @@ that measured well on some connections but are not yet standard.
   (`MacSender.applyExperimentalStreaming`).
 - Each experiment checks where it may run (mode, encoder, data saving, route)
   in the sender. A stored "on" never forces it onto a stream it does not suit.
-- These are Mac sender behaviours. Receivers need no update and see only
-  ordinary video.
+- These are Mac sender behaviours. Receivers need no update. They see
+  ordinary video, and at most a message every shipped receiver ignores.
 
 Code: `Mac/ExperimentalStreamingSettings.swift` (the stored set),
 `Mac/StreamingSettingsView.swift` (the section), `MacSender` (where each one
@@ -66,3 +66,46 @@ Evidence (`tools/research/encoder-quality` streamlab rounds 2 and 3, HEVC,
   just before a re-encode but delivered after it goes to the encoder 1 ms
   after the re-encode, so timestamps keep increasing
   (`StillRefinementTimestampFloor`). Diagnostics keep its capture time.
+
+## Keep Remote Connections Ready
+
+On a Built-In Tailscale connection, while nothing else is being sent, the Mac
+sends a tiny message often enough that the next change goes out at full speed.
+
+The integrated Tailscale node runs its own TCP stack. Like any TCP that
+follows RFC 5681, it shrinks the send window back to its start when the
+connection has sent nothing for longer than the retransmission timeout. A
+still screen sends nothing, so on a slow path the first frame after a pause
+goes out through a small window again: after 12 s idle on a 300 ms DERP relay
+path it arrived 1.6 s late (R-026).
+
+- Message: `{"type":"pong"}`, a `pong` without `t` or `mt`. Every shipped
+  receiver (iOS and Mac 2.0 to 2.2.1, Android 2.0) drops it before reading
+  anything else, so it needs no protocol change (PROTOCOL.md 6.2). The sender
+  writes it straight to the control channel, so it does not count as the
+  connection's own traffic.
+- Interval (`RemoteKeepWarm`): 0.8 x the retransmission timeout, estimated as
+  RFC 6298 does (smoothed round trip + 4 x its variation, at least 200 ms)
+  from the receiver's video receipts, kept between 100 ms and 1 s. Any other
+  write (a frame, sound, a ping) moves the next message back.
+- Runs only when the dial went through the integrated Tailscale node, and only
+  once a receipt round trip is known (receivers from 2.3). Never on the local
+  network or USB, and not below a 20 ms smoothed round trip, where it gains
+  nothing.
+- Stops 30 s after the last video frame and starts again with the next one.
+  Sound alone does not keep it going. A new connection learns its round trip
+  again.
+
+Evidence (`perf-research/idleexp`, gVisor TCP, shaped link), first frame after
+12 s idle:
+
+- DERP path (smoothed round trip 630 ms): 1.6 s to 0.42 s in 2 of 3 runs,
+  0.97 s in one.
+- Middle path (240 ms): 0.59 s to 0.22 s.
+- Cost: 15 to 17 small reads a second in the harness at the shortest
+  interval, and 1.2 to 1.6% CPU in the harness. About 1 to 10 messages a
+  second, a few dozen bytes each.
+- Open: after 45 s idle the first frame was slow even with keep-warm running
+  for the first 30 s. The 30 s bound (`RemoteKeepWarm.maximumIdle`) is a
+  setting of the struct and may change with more measurements.
+
