@@ -3578,6 +3578,9 @@ final class StreamReceiver: ObservableObject {
         // proved a real hardware decoder exists, never guessed from OS
         // version.
         hello["codecs"] = Self.supportedCodecs.map(\.wireValue)
+        // Additive: this receiver sends video receipts once a Mac asks (PROTOCOL.md 8.3). Old Macs
+        // ignore it; a new Mac asks at once instead of waiting for its first ping.
+        hello[VideoReceiptWire.helloKey] = VideoReceiptWire.version
         // Additive (pv 22): explicit transport capability. QUIC is listed
         // only while this receiver's QUIC listener is bound; a sender treats
         // absence as TCP-only and never infers QUIC from `pv`.

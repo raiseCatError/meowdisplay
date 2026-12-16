@@ -620,7 +620,7 @@ Coordinates use the conventions of section 7.
 
 | `type` | Since | Fields | Purpose |
 |---|---|---|---|
-| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields?, `effHz`?, `adaptiveTelemetry`?, `cost`?, `saveData`?, `saveDataAnswer`? | Identify the panel; (re)sent on connect, rotation, receiver UI preference change, or a change of the adaptive keys (section 6.20) |
+| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields?, `effHz`?, `adaptiveTelemetry`?, `cost`?, `saveData`?, `saveDataAnswer`?, `vr`? | Identify the panel; `vr` says it sends video receipts (section 8.3); (re)sent on connect, rotation, receiver UI preference change, or a change of the adaptive keys (section 6.20) |
 | `ping` | pv 1 | `t` | Liveness + clock sync probe |
 | `touch` | pv 1 | `phase`, `x`, `y`, `t`? | Finger input |
 | `scroll` | pv 1 | `dx`, `dy` | Two-finger scroll |
@@ -2372,6 +2372,13 @@ plain send-completion gate: an outage looks the same as silence, and that
 gate would refill the hidden buffer with seconds of video. Only a new
 connection starts without receipts again. Because the stream is ordered,
 a receipt also covers every earlier frame.
+
+A receiver that sends receipts says so in its `hello` (`"vr": 1`, additive). A
+Mac that sees it sends a `ping` carrying `vr` as soon as the hello is accepted,
+rather than with its first periodic ping about 2 s later, and holds captures
+from the first frame. Until the first receipt it counts the base round trip as
+zero. Without the field (older receivers) the Mac waits for the first receipt,
+as before.
 
 ## 9. Session lifecycle
 

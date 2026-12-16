@@ -249,6 +249,12 @@ final class MacSenderPipelineState: @unchecked Sendable {
         return sendEpoch
     }
 
+    /// The receiver's hello says it sends receipts: the window holds from the first frame.
+    func expectVideoReceipts() {
+        lock.lock(); defer { lock.unlock() }
+        deliveryWindow.expectReceipts()
+    }
+
     /// A new transport became ready (including the transport controller's own migration, which
     /// keeps the send counters): its receipts start from nothing.
     func resetDeliveryWindow() {
@@ -448,4 +454,13 @@ final class MacSenderPipelineState: @unchecked Sendable {
         return result
     }
     #endif
+}
+
+extension VideoReceiptWire {
+    /// The `ping` the Mac sends as soon as a hello that advertises receipts is accepted: only the
+    /// request, plus the adaptive announcement when it is on (a ping without it would read as
+    /// "not announced").
+    static func requestPing(announcingAdaptive: Bool) -> String {
+        "{\"type\":\"ping\",\"\(requestKey)\":\(version)" + AdaptiveStreamingWire.pingSuffix(announcing: announcingAdaptive) + "}"
+    }
 }
