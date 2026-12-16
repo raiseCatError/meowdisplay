@@ -30,7 +30,9 @@ struct VideoDeliveryWindow: Sendable {
 
     static func policy(for priority: StreamingPriority) -> Policy {
         switch priority {
-        case .preferLatency: return Policy(slackMs: 40, maxOutstanding: 8)
+        // 80, not 40: a Wi-Fi radio sleep (30-110 ms) held a fifth to a third of Latency's frames at
+        // 40 for no lower age, and starved a constrained link (tools/net-lab, 2026-12-11).
+        case .preferLatency: return Policy(slackMs: 80, maxOutstanding: 8)
         case .auto: return Policy(slackMs: 100, maxOutstanding: 16)
         case .preferFPS: return Policy(slackMs: 200, maxOutstanding: 30)
         }

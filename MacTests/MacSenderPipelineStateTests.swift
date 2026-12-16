@@ -211,7 +211,7 @@ final class MacSenderPipelineStateTests: XCTestCase {
         let (_, epoch2) = state.beginMediaSend(channel: .video, videoStamp: 2)
         state.completeMediaSend(channel: .video, epoch: epoch2)
         // The local send completed (pendingSends 0), but frame 2 is now late on the link:
-        // in flight 120 ms against a 30 ms base round trip and Latency's 40 ms slack.
+        // in flight 120 ms against a 30 ms base round trip and Latency's 80 ms slack.
         clock.ms = 150
         XCTAssertTrue(state.isBackedUp())
         XCTAssertTrue(state.admitFrame(reason: "pending_sends"))

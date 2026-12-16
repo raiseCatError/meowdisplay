@@ -2363,7 +2363,7 @@ The official Mac uses receipts to keep video delay bounded where its own
 send completions cannot see the queue (a tunnel or user-space network
 stack that buffers megabytes): it holds new captures while the oldest
 unreceipted frame is older than the recent minimum receipt delay plus a
-priority-dependent slack (Latency 40 ms, Balanced 100 ms, Smoothness
+priority-dependent slack (Latency 80 ms, Balanced 100 ms, Smoothness
 200 ms), or while too many frames are unreceipted (8 / 16 / 30). A held
 capture is replaced by the next one; and at least one frame goes out every
 500 ms, so receipts resume as soon as the link does. Once receipts have
