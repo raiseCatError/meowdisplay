@@ -121,6 +121,22 @@ final class FrameAdmissionTests: XCTestCase {
         XCTAssertEqual(admission.offer(now: interval + 0.001), .send, "admitted at the limit's own deadline")
     }
 
+    func testALateFrameBringsAnArmedRetryForward() {
+        var admission = FrameAdmission(fps: fps)
+        XCTAssertEqual(admission.offer(now: 0), .send)
+        XCTAssertEqual(admission.offer(now: 0.008), .hold(retryAt: interval * 2))
+        XCTAssertEqual(admission.late(now: 0.019), .hold(retryAt: 0.019), "the limit is already open: at once")
+        XCTAssertTrue(admission.retryFired())
+        XCTAssertEqual(admission.offer(now: 0.019), .send)
+    }
+
+    func testALateFrameKeepsAnEarlierRetry() {
+        var admission = FrameAdmission(fps: fps)
+        XCTAssertEqual(admission.offer(now: 0), .send)
+        XCTAssertEqual(admission.late(now: 0.005), .hold(retryAt: interval))
+        XCTAssertEqual(admission.late(now: 0.010), .hold(retryAt: nil), "the newer frame replaces the held one")
+    }
+
     func testFramesThatAreAllLateStillGoOutAtTheFullRate() {
         // Capture's own delay alone can make every frame late while the encoder
         // is idle. Each then goes out on its retry: as many frames, at most an

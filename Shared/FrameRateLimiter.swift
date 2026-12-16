@@ -162,10 +162,11 @@ struct FrameAdmission {
     /// frame already queued behind it can replace it. Its retry comes at the
     /// limit's next deadline, or at once, not an interval after it as for a
     /// frame the limit turned away: when capture alone makes every frame late,
-    /// each still goes out at the full rate.
+    /// each still goes out at the full rate. A retry already armed for later
+    /// is brought forward.
     mutating func late(now: TimeInterval) -> Decision {
-        guard retryAt == nil else { return .hold(retryAt: nil) }
         let at = max(limiter.nextAdmission ?? now, now)
+        if let armed = retryAt, armed <= at { return .hold(retryAt: nil) }
         retryAt = at
         return .hold(retryAt: at)
     }
