@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Security
 
 /// How a Remote Access knock ended (Android: `KnockResult` in RemoteKnock.kt). The recovery policy
 /// decides from this whether to try again; the security failures end a run for good.
@@ -78,6 +79,19 @@ enum RemoteKnockClassifier {
     }
 }
 
+/// Only offered on the embedded Mac node. ALPN distinguishes a read-only check before the
+/// normal request parser runs. An older Mac has no listener on the node's availability port.
+enum TailnetAvailability {
+    static let alpn = "meowdisplay-availability/1"
+    static let acknowledgement = Data([1])
+
+    static func negotiated(on connection: NWConnection) -> Bool {
+        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+              let name = sec_protocol_metadata_get_negotiated_protocol(metadata.securityProtocolMetadata) else { return false }
+        return String(cString: name) == alpn
+    }
+}
+
 /// One knock: pinned mutual TLS to the Mac's connect-request listener, one intent frame, then
 /// wait for the Mac to close (or refuse this device), within `deadline`. Never trusts what the
 /// address presents; it only reports it.
@@ -85,15 +99,17 @@ final class RemoteKnock: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
     private var frameSent = false
+    private let availabilityOnly: Bool
     private var presented: Data?
     private var connection: NWConnection?
     private let expected: Data
     private let otherPeer: @Sendable (Data) -> String?
     private let completion: @Sendable (RemoteKnockResult) -> Void
 
-    private init(expected: Data, otherPeer: @escaping @Sendable (Data) -> String?,
+    private init(expected: Data, availabilityOnly: Bool, otherPeer: @escaping @Sendable (Data) -> String?,
                  completion: @escaping @Sendable (RemoteKnockResult) -> Void) {
         self.expected = expected
+        self.availabilityOnly = availabilityOnly
         self.otherPeer = otherPeer
         self.completion = completion
     }
@@ -101,16 +117,20 @@ final class RemoteKnock: @unchecked Sendable {
     /// Starts a knock. `makeTLS` builds the pinned client options, passing the observer this
     /// knock uses to record the presented key. Returns the knock (to cancel it).
     @discardableResult
-    static func start(host: String, port: UInt16, frame: Data, expected: Data,
+    static func start(host: String, port: UInt16, frame: Data, expected: Data, requiresBuiltIn: Bool = false,
+                      availabilityOnly: Bool = false,
                       makeTLS: (@escaping @Sendable (Data?) -> Void) -> NWProtocolTLS.Options?,
                       queue: DispatchQueue, deadline: TimeInterval = 8,
                       otherPeer: @escaping @Sendable (Data) -> String? = { _ in nil },
                       completion: @escaping @Sendable (RemoteKnockResult) -> Void) -> RemoteKnock {
-        let knock = RemoteKnock(expected: expected, otherPeer: otherPeer, completion: completion)
+        let knock = RemoteKnock(expected: expected, availabilityOnly: availabilityOnly, otherPeer: otherPeer, completion: completion)
         guard let nwPort = NWEndpoint.Port(rawValue: port),
               let tls = makeTLS({ key in knock.record(presented: key) }) else {
             queue.async { knock.finish(.other) }
             return knock
+        }
+        if availabilityOnly {
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, TailnetAvailability.alpn)
         }
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         params.includePeerToPeer = true
@@ -128,6 +148,8 @@ final class RemoteKnock: @unchecked Sendable {
                     queue.async { knock.finish(.other) }
                 }
             }
+        } else if requiresBuiltIn {
+            queue.async { knock.finish(.posix(ENETUNREACH)) }
         } else {
             knock.open(target, using: params, frame: frame, queue: queue)
         }
@@ -153,6 +175,15 @@ final class RemoteKnock: @unchecked Sendable {
         connection.stateUpdateHandler = { state in
             switch state {
             case .ready:
+                if knock.availabilityOnly {
+                    guard TailnetAvailability.negotiated(on: connection) else { knock.finish(.other); return }
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, error in
+                        if let error { knock.finish(RemoteKnockClassifier.ending(for: error)) }
+                        else if data == TailnetAvailability.acknowledgement { knock.finish(.closedAfterFrame) }
+                        else { knock.finish(.other) }
+                    }
+                    return
+                }
                 connection.send(content: frame, completion: .contentProcessed { error in
                     if let error { knock.finish(RemoteKnockClassifier.ending(for: error)); return }
                     knock.markSent()

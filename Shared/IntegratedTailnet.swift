@@ -23,6 +23,7 @@ struct TailnetService: Equatable, Sendable {
     /// Mac as a Display" role. A service whose listener isn't up refuses the connection.
     static let mac = [WireCrypto.remoteRequestPort, WireCrypto.remotePairingPort, WireCrypto.tlsPort]
         .map { TailnetService(port: $0, loopbackPort: $0) }
+        + [TailnetService(port: WireCrypto.availabilityPort, loopbackPort: WireCrypto.remoteRequestPort)]
     /// A receiver (iPhone, iPad, Mac Receiver): its pinned-TLS media listener.
     static let receiver = [TailnetService(port: WireCrypto.tlsPort, loopbackPort: WireCrypto.tlsPort)]
 }
@@ -76,18 +77,22 @@ final class IntegratedTailnet: ObservableObject {
 
     /// `isServing(port)` says whether the app's own listener holds 127.0.0.1:`port` now; a
     /// connection through the node for a port it doesn't is refused (`TailnetServing`).
-    init(hostname: String, services: [TailnetService], defaults: UserDefaults = .standard,
+    init(hostname: String, nodeTag: String? = nil, services: [TailnetService], defaults: UserDefaults = .standard,
          pollInterval: TimeInterval = 2, retryInterval: TimeInterval = 15,
          isServing: @escaping @Sendable (UInt16) -> Bool = TailnetServing.isServing,
          makeNode: @escaping NodeFactory = IntegratedTailnet.libraryNode) {
         self.defaults = defaults
-        self.hostname = Self.tailnetHostname(hostname)
+        self.hostname = Self.tailnetHostname(hostname, tag: nodeTag)
         self.services = services
         self.makeNode = makeNode
         self.pollInterval = pollInterval
         self.retryInterval = retryInterval
         self.isServing = isServing
     }
+
+    /// Called with the running status when its peers change, and at least once a minute.
+    var onRunningPeers: (@Sendable (TailnetStatus) -> Void)?
+    private var lastRunningPeersCall: Date?
 
     /// At launch: starts the node again if the person left the option on. Nothing otherwise.
     func resumeIfEnabled() {
@@ -142,10 +147,14 @@ final class IntegratedTailnet: ObservableObject {
     /// At launch: the app's integrated node, installed for its connections (`TailnetRoute`). It
     /// starts only if the person left the option on; otherwise nothing of Tailscale loads.
     @discardableResult
-    static func launch(services: [TailnetService], deviceName: String) -> IntegratedTailnet? {
+    /// `nodeTag` is read only when the node is offered (it may touch the Keychain).
+    static func launch(services: [TailnetService], deviceName: String,
+                       nodeTag: @autoclosure () -> String? = nil) -> IntegratedTailnet? {
         guard isOffered else { return nil }
         if let installed = TailnetRoute.current { return installed }
-        let tailnet = IntegratedTailnet(hostname: deviceName, services: services)
+        let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag(), services: services)
+        // A receiver looks for its paired Macs' nodes as soon as it can see them.
+        if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
         TailnetRoute.install(tailnet)
         tailnet.resumeIfEnabled()
         return tailnet
@@ -159,6 +168,8 @@ final class IntegratedTailnet: ObservableObject {
 
     /// The node's own tailnet addresses while it runs, for this side's `remoteEndpoints` report.
     nonisolated var tailnetAddresses: [String] { routing.addresses }
+
+    nonisolated var runningStatus: TailnetStatus? { routing.runningStatus }
 
     /// Dials `host` through the node and returns a one-shot 127.0.0.1 port for the app's own
     /// NWConnection (TLS and pinning run on top, unchanged).
@@ -221,8 +232,9 @@ final class IntegratedTailnet: ObservableObject {
         while !Task.isCancelled {
             let status = await node.status()
             guard !Task.isCancelled else { return }
-            peers = status.peers
-            account = status.account
+            let peersChanged = peers != status.peers
+            if peersChanged { peers = status.peers }
+            if account != status.account { account = status.account }
             switch status.state {
             case .running(let addresses):
                 if listeners.isEmpty, routing.bridge == nil {
@@ -236,16 +248,22 @@ final class IntegratedTailnet: ObservableObject {
                     }
                 }
                 routing.update(node: node, status: status)
-                phase = .running(addresses: addresses)
+                let becameRunning = phase != .running(addresses: addresses)
+                if becameRunning { phase = .running(addresses: addresses) }
+                if let onRunningPeers, peersChanged || becameRunning
+                    || lastRunningPeersCall.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
+                    lastRunningPeersCall = Date()
+                    onRunningPeers(status)
+                }
             case .needsLogin(let url):
                 routing.update(node: nil, status: status)
-                phase = .needsLogin(url)
+                if phase != .needsLogin(url) { phase = .needsLogin(url) }
             case .needsApproval:
                 routing.update(node: nil, status: status)
-                phase = .needsApproval
+                if phase != .needsApproval { phase = .needsApproval }
             case .starting:
                 routing.update(node: nil, status: status)
-                phase = .starting
+                if phase != .starting { phase = .starting }
             case .stopped, .failed:
                 routing.update(node: nil, status: status)
                 closeListeners()
@@ -336,6 +354,14 @@ final class IntegratedTailnet: ObservableObject {
     // MARK: - Helpers
 
     /// The node's name in the tailnet: what the person calls this device, as a DNS label.
+    /// `name` as a host name label, ending in `-<tag>` when given (the Mac's `tailnetNodeTag`).
+    nonisolated static func tailnetHostname(_ name: String, tag: String?) -> String {
+        guard let tag, !tag.isEmpty else { return tailnetHostname(name) }
+        var label = String(tailnetHostname(name).prefix(62 - tag.count))
+        while label.hasSuffix("-") { label.removeLast() }
+        return label + "-" + tag
+    }
+
     nonisolated static func tailnetHostname(_ name: String) -> String {
         var label = ""
         for scalar in name.lowercased().unicodeScalars {
@@ -410,6 +436,13 @@ private final class Routing: @unchecked Sendable {
     }
 
     func endDial() { lock.withLock { pendingDials -= 1 } }
+
+    var runningStatus: TailnetStatus? {
+        lock.withLock {
+            guard node != nil, currentBridge != nil, case .running = status.state else { return nil }
+            return status
+        }
+    }
 
     var addresses: [String] {
         lock.withLock {

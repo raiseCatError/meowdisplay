@@ -5779,21 +5779,22 @@ final class StreamReceiver: ObservableObject {
     // idiom used by `startTLSListener` above.
     private static func requestRemoteConnect(peerID: String, intent: SessionInvitationIntent, queue: DispatchQueue,
                                              completion: (@Sendable (RemoteKnockResult) -> Void)? = nil) {
-        guard let hint = RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole),
-              let pin = TrustStore.receiverRole.pin(peerID: peerID),
+        guard let pin = TrustStore.receiverRole.pin(peerID: peerID),
+              let hint = AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: pin),
               let identity = TrustStore.receiverRole.ownIdentity() else {
             Log.info("routeDebug: remote connect-request not sent for peer=\(peerID) — no endpoint/trust available")
             completion?(.failed)
             return
         }
         let frame = RemoteConnectRequestIntent.frame(for: intent)
-        Log.info("routeDebug: remote connect-request knock peer=\(peerID) endpoint=\(hint.host):\(hint.port) intent=\(intent.rawValue)")
+        Log.info("routeDebug: remote connect-request knock peer=\(peerID) intent=\(intent.rawValue)")
         // Bounded (8 s): the handshake, the one frame and the Mac's close, or this ends it itself.
         RemoteKnock.start(
-            host: hint.host, port: hint.port, frame: frame, expected: pin,
+            host: hint.host, port: WireCrypto.remoteRequestPort, frame: frame, expected: pin, requiresBuiltIn: hint.requiresBuiltIn,
             makeTLS: { onPeerKey in
-                TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: { [pin] },
-                                                 isListener: false, queue: queue, onPeerKey: onPeerKey)
+                TLSConfigurator.mutualTLSOptions(identity: identity, pinnedSPKIs: {
+                    TrustStore.receiverRole.cachedPin(for: peerID) == pin ? [pin] : []
+                }, isListener: false, queue: queue, onPeerKey: onPeerKey)
             },
             queue: queue,
             otherPeer: { TrustStore.receiverRole.peerID(forSPKI: $0) },
@@ -6391,8 +6392,7 @@ final class StreamReceiver: ObservableObject {
                 queue.async { Self.requestRemoteConnect(peerID: peerID, intent: intent, queue: queue) }
             },
             remoteRecoveryEligible: { peerID in
-                RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole) != nil
-                    && TrustStore.receiverRole.pin(peerID: peerID) != nil
+                AutomaticRemoteRoutes.receiverEndpoint(forPeerID: peerID, pin: TrustStore.receiverRole.pin(peerID: peerID)) != nil
             },
             remoteRecoveryKnock: { peerID, completion in
                 queue.async {

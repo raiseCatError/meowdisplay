@@ -29,6 +29,7 @@ enum RemoteEndpointsWire {
         /// Which of `ips` belong to the reporting side's built-in Tailscale node (the rest are its
         /// Tailscale app's). Additive `node` key: a receiver that ignores it still gets every address.
         var node: [String] = []
+        var nodeID: String? = nil
 
         /// Nothing to report (no Tailscale, or automatic Remote Access turned off): the receiving
         /// side forgets what it learned from this peer.
@@ -40,6 +41,7 @@ enum RemoteEndpointsWire {
     static func message(_ report: Report) -> [String: Any] {
         var message: [String: Any] = ["type": type, "names": report.names, "ips": report.ips]
         if !report.node.isEmpty { message[nodeField] = report.node }
+        if let id = report.nodeID, !report.node.isEmpty { message["nodeID"] = id }
         return message
     }
 
@@ -51,7 +53,10 @@ enum RemoteEndpointsWire {
               let names = list(object["names"]), let ips = list(object["ips"]),
               let node = list(object[nodeField]) else { return nil }
         let kept = TailnetEndpointFilter.filter(names: names, addresses: ips, tailnet: tailnet)
-        return Report(names: kept.names, ips: kept.addresses, node: nodeSubset(node, of: kept.addresses))
+        let own = nodeSubset(node, of: kept.addresses)
+        let id = object["nodeID"] as? String
+        return Report(names: kept.names, ips: kept.addresses, node: own,
+                      nodeID: !own.isEmpty && (1...128).contains(id?.utf8.count ?? 0) ? id : nil)
     }
 
     /// The `node` entries that are also kept `ips`, in their normalized form.
@@ -94,10 +99,15 @@ extension RemoteEndpointsWire {
     /// What this side reports: its tunnel addresses and, while it runs, its integrated Tailscale
     /// node's, or nothing when automatic Remote Access is off.
     static func ownReport(_ role: RolePreferences,
-                          integrated: [String] = TailnetRoute.current?.tailnetAddresses ?? []) -> Report {
+                          integrated: [String]? = nil) -> Report {
         guard AutomaticRemoteAccessPreference.isEnabled(role) else { return Report() }
-        let ips = ownAddresses(system: TailnetInterfaces.current(), integrated: integrated)
-        return Report(ips: ips, node: nodeSubset(integrated, of: ips))
+        let status = TailnetRoute.current?.runningStatus
+        let addresses: [String]
+        if let integrated { addresses = integrated }
+        else if case .running(let current)? = status?.state { addresses = current }
+        else { addresses = [] }
+        let ips = ownAddresses(system: TailnetInterfaces.current(), integrated: addresses)
+        return Report(ips: ips, node: nodeSubset(addresses, of: ips), nodeID: integrated == nil ? status?.ownNodeID : nil)
     }
 
     /// The integrated node's addresses, then the system's tunnel addresses, IPv4 first, without
