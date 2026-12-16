@@ -7681,12 +7681,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let held = HeldFrame(pts: pts, generation: generation, source: source)
         // A display frame that waited in ScreenCaptureKit's queue behind a busy
         // encoder: a newer one is already captured (see `FrameAdmission`).
-        // Counted as encoder busy, the reason it waited. Only a new frame is
-        // asked: its retry comes back as `.heldRetry`, so it always goes out.
+        // Only a new frame is asked: its retry comes back as `.heldRetry`, so
+        // it always goes out. No admission counter: none was asked, and encoder
+        // busy is a share of admitted frames. "Source age at encoder submit"
+        // shows the effect.
         if source == .display, origin == .live,
            frameAdmission.isLate(captureAge: Self.captureAge(pts: pts, hostNow: CMClockGetTime(CMClockGetHostTimeClock()))),
            case .hold(let retryAt) = frameAdmission.late(now: now) {
-            noteAdmissionDiagnostics(.heldEncoderBusy)
             return holdLatestFrame(held, retryAt: retryAt, now: now)
         }
         if case .hold(let retryAt) = frameAdmission.offer(now: now) {
