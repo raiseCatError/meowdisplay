@@ -615,7 +615,6 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
                 }
             }
         }
-        .modifier(ReceiverGlassGroup())
         .onAppear {
             if !interaction.latchedModifiers.isEmpty || !interaction.temporaryModifiers.isEmpty {
                 apply(interaction.resetAll())
