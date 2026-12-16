@@ -33,10 +33,13 @@ end of a scroll).
   starts a new wait. Turning it on while the screen is still refines the frame
   already shown. A pause or capture restart drops a pending refinement.
 - Runs only for Mirror and Extend (not Window view), on a hardware encoder,
-  while the session could send a live frame (connected, admitted, video on),
-  at an encoder target of 8 Mbit/s or more, and not while the stream saves
-  data. A backed-up pipeline (pending encodes, pending sends or a late
-  delivery window) defers a re-encode without spending it.
+  while capture is running and the session could send a live frame
+  (connected, admitted, video on), at an encoder target of 8 Mbit/s or more,
+  and not while the stream saves data. A backed-up pipeline (pending encodes,
+  pending sends or overdue delivery) defers a re-encode without spending it.
+  Overdue delivery defers it even when the delivery window would let a probe
+  frame through: the probe is kept for the next live frame.
+- Repeats follow the current frame rate, read again at each repeat.
 - Stream Diagnostics counts the re-encodes as `sender.submit.still_refinement`.
 
 Evidence (`tools/research/encoder-quality` streamlab rounds 2 and 3, HEVC,
@@ -59,4 +62,7 @@ Evidence (`tools/research/encoder-quality` streamlab rounds 2 and 3, HEVC,
 - Refinements do not pass through the frame-rate limiter, so the next live
   frame is never held for them. Re-encodes use the host clock as their
   presentation time, as the drop and reconnect replays do: the gap since the
-  last frame is what gives a re-encode its bit budget.
+  last frame is what gives a re-encode its bit budget. A live frame captured
+  just before a re-encode but delivered after it goes to the encoder 1 ms
+  after the re-encode, so timestamps keep increasing
+  (`StillRefinementTimestampFloor`). Diagnostics keep its capture time.

@@ -1234,6 +1234,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The encoder's frame rate, which paces the re-encodes. Set wherever the
     /// encoder is created, read on `queue`.
     private let stillRefinementFPS = OSAllocatedUnfairLock(initialState: 60)
+    /// Encoder timestamps around re-encodes (`StillRefinementTimestampFloor`). `queue` only.
+    private var stillRefinementTimestamps = StillRefinementTimestampFloor()
 
     /// Extend virtual-display shape (PROTOCOL.md 6.7). Seeded from the Mac's
     /// global default at construction; once a peer's own stored preference
@@ -7894,17 +7896,22 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// `queue` only. Re-encodes the last frame through the same path as the
-    /// drop replay, and only where a live frame could go out now, from the
-    /// capture it was armed in (not after a pause or a capture restart).
+    /// drop replay, and only where a live frame could go out now: capture
+    /// running, from the capture it was armed in (not after a pause or a
+    /// capture restart).
     private func stillScreenRefinementFired() {
         guard !stopped, stillScreenRefinementAvailable, stillRefinementGeneration == captureGenerationNow,
+              captureStateSnapshot().phase == .running,
               transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted,
               !PrivacyShieldWindows.isUnlocking, let pixelBuffer = lastPixelBuffer else {
             stillRefinement.reset()
             return
         }
+        // The frame rate may have changed (and the encoder with it) since the frame was captured.
+        stillRefinement.interval = 1.0 / Double(stillRefinementFPS.withLock { $0 })
         let now = ProcessInfo.processInfo.systemUptime
-        if isPipelineBackedUp() {
+        // Stricter than live frames: never spend the delivery window's probe on a re-encode.
+        if pipelineState.isBackedUpForOptionalFrame() {
             if let due = stillRefinement.deferred(at: now) { scheduleStillScreenRefinement(at: due) }
             return
         }
@@ -8004,8 +8011,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let queue = self.queue
         let selfBox = self.selfBox
         let startTraceLock = self.startTraceLock
+        let encoderPTS = stillRefinementTimestamps.encoderTimestamp(for: pts, refinement: origin == .stillRefinement)
         let submitStatus = videoEncoder.submit(
-            pixelBuffer, pts: pts, forceKeyframe: forceKeyframe
+            pixelBuffer, pts: encoderPTS, forceKeyframe: forceKeyframe
         ) { status, buffer, sessionCodec in
             defer {
                 if adaptiveSubmitNs != 0, status == noErr, buffer != nil {

@@ -1,3 +1,4 @@
+import CoreMedia
 import XCTest
 
 /// Settings ▸ Streaming ▸ Experimental ▸ Sharpen Still Screens: when the
@@ -111,5 +112,36 @@ final class StillScreenRefinementTests: XCTestCase {
                                                       lastCapturePTS: 5, livePTS: 7), 5)
         XCTAssertNil(MacSender.diagnosticsSourcePTS(origin: .stillRefinement, windowMode: true,
                                                     lastCapturePTS: 5, livePTS: 7))
+    }
+
+    // MARK: - Encoder timestamps
+
+    private func ms(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1_000) }
+
+    func testWithoutARefinementTimestampsPassThrough() {
+        var floor = StillRefinementTimestampFloor()
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(100), refinement: false), ms(100))
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(90), refinement: false), ms(90),
+                       "off: nothing is changed, whatever arrives")
+        XCTAssertNil(floor.floor)
+    }
+
+    func testALiveFrameCapturedBeforeARefinementGoesOutAfterIt() {
+        var floor = StillRefinementTimestampFloor()
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(1_000), refinement: true), ms(1_000))
+        // Captured at 995 ms, delivered after the 1 000 ms re-encode; another at 998 ms.
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(995), refinement: false), ms(1_001))
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(998), refinement: false), ms(1_002))
+        // Capture order takes over again from the first newer frame.
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(1_010), refinement: false), ms(1_010))
+        XCTAssertNil(floor.floor)
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(1_005), refinement: false), ms(1_005))
+    }
+
+    func testALiveFrameAfterARefinementKeepsItsCaptureTime() {
+        var floor = StillRefinementTimestampFloor()
+        _ = floor.encoderTimestamp(for: ms(1_000), refinement: true)
+        _ = floor.encoderTimestamp(for: ms(1_017), refinement: true)
+        XCTAssertEqual(floor.encoderTimestamp(for: ms(1_600), refinement: false), ms(1_600))
     }
 }

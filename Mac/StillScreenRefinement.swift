@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 
 /// Settings ▸ Streaming ▸ Experimental ▸ Sharpen Still Screens, off by
@@ -99,5 +100,39 @@ struct StillScreenRefinement: Equatable, Sendable {
     mutating func reset() {
         remaining = 0
         dueAt = nil
+    }
+}
+
+/// Keeps encoder timestamps increasing around Sharpen Still Screens'
+/// re-encodes, as `VTCompressionSessionEncodeFrame` requires.
+///
+/// A re-encode is stamped with the host clock (the gap since the last frame
+/// gives it its bit budget). A live frame captured just before the re-encode
+/// went out, but delivered after it, carries an older capture time. That
+/// frame, and any other in the same position, goes to the encoder 1 ms after
+/// the newest stamp instead. Diagnostics keep the capture time. Until a
+/// re-encode goes out this changes nothing.
+struct StillRefinementTimestampFloor: Equatable, Sendable {
+    static let step = CMTime(value: 1, timescale: 1_000)
+
+    /// The newest timestamp given to the encoder since the last re-encode,
+    /// while a live frame could still arrive with an older one.
+    private(set) var floor: CMTime?
+
+    /// The timestamp to give the encoder for a frame stamped `pts`.
+    mutating func encoderTimestamp(for pts: CMTime, refinement: Bool) -> CMTime {
+        if refinement {
+            floor = pts
+            return pts
+        }
+        guard let floor else { return pts }
+        guard CMTimeCompare(pts, floor) <= 0 else {
+            // Newer than every re-encode: capture order takes over again.
+            self.floor = nil
+            return pts
+        }
+        let moved = CMTimeAdd(floor, Self.step)
+        self.floor = moved
+        return moved
     }
 }
