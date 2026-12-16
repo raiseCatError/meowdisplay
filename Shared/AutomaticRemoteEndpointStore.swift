@@ -68,13 +68,25 @@ struct AutomaticRemoteEndpointStore {
         defaults.set(data, forKey: key)
     }
 
+    /// Decode and filter once per discovery pass. Dial attempts always use a fresh lookup.
+    struct Snapshot {
+        fileprivate let entries: [String: Entry]
+
+        func entry(forPeerID peerID: String, currentPin: Data?, now: Date) -> Entry? {
+            guard let currentPin, let entry = entries[peerID],
+                  entry.pin == RemoteEndpointsWire.pinDigest(currentPin),
+                  now.timeIntervalSince(entry.updatedAt) < AutomaticRemoteEndpointStore.lifetime,
+                  entry.updatedAt.timeIntervalSince(now) < 3600 else { return nil }
+            return entry
+        }
+    }
+
+    func snapshot() -> Snapshot { Snapshot(entries: load()) }
+
     /// What `peerID` reported, while its pin is still `currentPin` and the entry is fresh.
     func entry(forPeerID peerID: String, currentPin: Data?, now: Date = Date()) -> Entry? {
-        guard let currentPin, let entry = load()[peerID],
-              entry.pin == RemoteEndpointsWire.pinDigest(currentPin),
-              now.timeIntervalSince(entry.updatedAt) < Self.lifetime,
-              entry.updatedAt.timeIntervalSince(now) < 3600 else { return nil }
-        return entry
+        guard let currentPin else { return nil }
+        return snapshot().entry(forPeerID: peerID, currentPin: currentPin, now: now)
     }
 
     /// Records a report from the authenticated, admitted `peerID` whose pin is `pin`. An empty
