@@ -92,13 +92,12 @@ path it arrived 1.6 s late (R-026).
   once a receipt round trip is known (receivers from 2.3). Never on the local
   network or USB, and not below a 20 ms smoothed round trip, where it gains
   nothing.
-- Runs while the connection lasts. `RemoteKeepWarm.maximumIdle` can stop it
-  a set time after the last video frame (it then starts again with the next
-  frame; sound alone does not keep it going), but ships unset until longer
-  idle spells are measured. A new connection learns its round trip again.
+- Runs for as long as the screen stays still, until the stream resumes or
+  the session ends. There is no time limit (see the 45 s results below). A
+  new connection learns its round trip again.
 
-Evidence (`perf-research/idleexp`, gVisor TCP, shaped link), first frame after
-12 s idle:
+Evidence (`perf-research/idleexp`, gVisor TCP, shaped link, 3 runs each),
+first frame after a still spell (12 s unless stated):
 
 - DERP path (smoothed round trip 630 ms): 1.6 s to 0.42 s in 2 of 3 runs,
   0.97 s in one.
@@ -111,7 +110,11 @@ Evidence (`perf-research/idleexp`, gVisor TCP, shaped link), first frame after
   figure). Wire bytes could not be separated from the idle baseline; from
   packet counts, under about 0.6 KB/s (one small data packet and one ACK per
   message, each about 150 B after WireGuard and UDP).
-- Open: an idle spell of 45 s lost the gain when keep-warm stopped after
-  30 s. Whether to bound it is still being measured; until then it runs while
-  the connection lasts.
-
+- After 45 s idle: 1.60 to 1.68 s without keep-warm on the WAN path (the
+  same as after 12 s), and 0.41, 0.42 and 0.98 s with it running the whole
+  time. Middle path: 0.59 s without, 0.21 to 0.37 s with. A keep-warm that
+  stopped after 30 s and then left 15 s of silence gave 3.40 to 3.46 s, about
+  twice as slow as none: a time limit makes the next frame worse.
+- At the 100 ms floor (45 s runs) the harness cost was 41 to 42 reads a second
+  and 2.8 to 3.0% CPU against 0.6%. The 0.8 x timeout interval on the WAN
+  path (about 520 ms) costs less.

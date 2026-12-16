@@ -1245,8 +1245,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Uptime of the last write to the connection other than a keep-warm
     /// message. Written from any context.
     private let lastWriteUptime = OSAllocatedUnfairLock(initialState: TimeInterval(0))
-    /// Uptime of the last video frame written. `queue` only.
-    private var lastFrameWriteUptime: TimeInterval = 0
 
     /// Extend virtual-display shape (PROTOCOL.md 6.7). Seeded from the Mac's
     /// global default at construction; once a peer's own stored preference
@@ -7958,7 +7956,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let writtenAt = ProcessInfo.processInfo.systemUptime
         lastWriteUptime.withLock { $0 = writtenAt }
         guard kind == "video" else { return }
-        lastFrameWriteUptime = writtenAt
         // Only video re-arms a parked keep-warm: steady sound would re-arm it 50 times a second.
         if keepWarmTimer == nil, experimental.remoteKeepWarm { armKeepWarm() }
     }
@@ -7971,7 +7968,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        switch keepWarm.step(now: now, lastWrite: lastWriteUptime.withLock { $0 }, lastFrame: lastFrameWriteUptime) {
+        switch keepWarm.step(now: now, lastWrite: lastWriteUptime.withLock { $0 }) {
         case .stop:
             parkKeepWarm()
         case .wait(let until):

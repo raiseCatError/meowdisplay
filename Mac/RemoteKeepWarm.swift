@@ -34,11 +34,6 @@ struct RemoteKeepWarm: Equatable, Sendable {
     /// Below this smoothed round trip the path is local: nothing is sent.
     static let minimumSmoothedRoundTrip: TimeInterval = 0.02
 
-    /// How long after the last video frame keep-warm goes on. nil (the
-    /// default): while the connection lasts. A bound waits on measurements of
-    /// idle spells longer than 30 s.
-    var maximumIdle: TimeInterval?
-
     /// RFC 6298 smoothed round trip; nil before the first sample.
     private(set) var smoothedRoundTrip: TimeInterval?
     private(set) var roundTripVariation: TimeInterval = 0
@@ -50,8 +45,9 @@ struct RemoteKeepWarm: Equatable, Sendable {
         case send(next: TimeInterval)
         /// Something was written recently: look again at `until`.
         case wait(until: TimeInterval)
-        /// Nothing to do until the next video frame (idle longer than
-        /// `maximumIdle`), or no round trip that needs it.
+        /// No round trip that needs it: nothing to do until one is learned.
+        /// There is no time limit: a keep-warm that stops before the screen
+        /// changes leaves the next frame slower than none at all.
         case stop
     }
 
@@ -77,10 +73,9 @@ struct RemoteKeepWarm: Equatable, Sendable {
 
     /// The timer fired at `now`. The connection last wrote something other
     /// than a keep-warm message (a frame, sound, a ping, the cursor) at
-    /// `lastWrite`, and its last video frame at `lastFrame`.
-    mutating func step(now: TimeInterval, lastWrite: TimeInterval, lastFrame: TimeInterval) -> Step {
+    /// `lastWrite`.
+    mutating func step(now: TimeInterval, lastWrite: TimeInterval) -> Step {
         guard let interval else { return .stop }
-        if let maximumIdle, now - lastFrame >= maximumIdle { return .stop }
         let lastAny = max(lastWrite, lastSentAt ?? lastWrite)
         guard now - lastAny >= interval else { return .wait(until: lastAny + interval) }
         lastSentAt = now
