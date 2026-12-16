@@ -1831,6 +1831,40 @@ private struct AboutSettingsPage: View {
 // MARK: - Developer
 
 #if DEBUG
+/// Settings ▸ Developer ▸ Route Policy (`RouteTestPolicy`): the route this receiver's sessions
+/// must take, requested beside actual. Until the app quits; never saved.
+private struct RouteTestPolicySection: View {
+    @ObservedObject var receiver: StreamReceiver
+    @State private var policy = RouteTestPolicy.current
+
+    var body: some View {
+        Section {
+            Picker("Route Policy", selection: $policy) {
+                ForEach(RouteTestPolicy.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("routePolicyPicker")
+            .onChange(of: policy) { newValue in
+                receiver.applyRouteTestPolicy(newValue)
+            }
+            LabeledContent("Actual Route", value: actualRoute)
+                .accessibilityIdentifier("routePolicyActual")
+            Button("Reset to Automatic") { policy = .automatic }
+                .disabled(policy == .automatic)
+        } header: {
+            Text("Route Policy")
+        } footer: {
+            Text("Until the app quits. A remote policy stops advertising on the local network and refuses a connection on any other path. Tests set it with MEOW_ROUTE_POLICY.")
+        }
+    }
+
+    private var actualRoute: String {
+        guard receiver.connected, receiver.connectionPath != nil, let seen = RouteTestPolicy.lastObserved else {
+            return "Not Connected"
+        }
+        return seen.label
+    }
+}
+
 private struct DeveloperSettingsPage: View {
     let receiver: StreamReceiver
     @AppStorage("notchDebugOverlay") private var notchDebugOverlayEnabled = false
@@ -1850,6 +1884,7 @@ private struct DeveloperSettingsPage: View {
 
     var body: some View {
         SettingsForm {
+            RouteTestPolicySection(receiver: receiver)
             Section {
                 Toggle("Notch Debug Overlay", isOn: $notchDebugOverlayEnabled)
                     .settingsAnchor("notchDebug")

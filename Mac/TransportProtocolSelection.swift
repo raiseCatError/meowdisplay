@@ -483,8 +483,18 @@ enum NetworkTransportPreferenceStore {
     static func key(peerID: String) -> String { "networkTransportPreference.v1.\(peerID)" }
 
     static func load(peerID: String, defaults: UserDefaults = .standard) -> NetworkTransportPreference {
-        defaults.string(forKey: key(peerID: peerID)).flatMap(NetworkTransportPreference.init(rawValue:)) ?? .auto
+        #if DEBUG
+        // A QA run's transport for every device (`MEOW_TRANSPORT_POLICY=auto|tcp|quic`): for this
+        // process only, never written, so the device's own setting is back on the next launch.
+        if let forced = environmentOverride { return forced }
+        #endif
+        return defaults.string(forKey: key(peerID: peerID)).flatMap(NetworkTransportPreference.init(rawValue:)) ?? .auto
     }
+
+    #if DEBUG
+    static let environmentOverride: NetworkTransportPreference? = ProcessInfo.processInfo
+        .environment["MEOW_TRANSPORT_POLICY"].flatMap { NetworkTransportPreference(rawValue: $0.lowercased()) }
+    #endif
 
     static func save(_ preference: NetworkTransportPreference, peerID: String, defaults: UserDefaults = .standard) {
         if preference == .auto {

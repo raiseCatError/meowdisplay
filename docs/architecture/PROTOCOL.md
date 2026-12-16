@@ -620,7 +620,7 @@ Coordinates use the conventions of section 7.
 
 | `type` | Since | Fields | Purpose |
 |---|---|---|---|
-| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields?, `effHz`?, `adaptiveTelemetry`?, `cost`?, `saveData`?, `saveDataAnswer`? | Identify the panel; (re)sent on connect, rotation, receiver UI preference change, or a change of the adaptive keys (section 6.20) |
+| `hello` | pv 1 | `pixelsWide`, `pixelsHigh`, `scale`, `device`?, `id`?, `pv`?, receiver UI fields?, `effHz`?, `adaptiveTelemetry`?, `cost`?, `saveData`?, `saveDataAnswer`?, `vr`? | Identify the panel; `vr` says it sends video receipts (section 8.3); (re)sent on connect, rotation, receiver UI preference change, or a change of the adaptive keys (section 6.20) |
 | `ping` | pv 1 | `t` | Liveness + clock sync probe |
 | `touch` | pv 1 | `phase`, `x`, `y`, `t`? | Finger input |
 | `scroll` | pv 1 | `dx`, `dy` | Two-finger scroll |
@@ -2363,12 +2363,22 @@ The official Mac uses receipts to keep video delay bounded where its own
 send completions cannot see the queue (a tunnel or user-space network
 stack that buffers megabytes): it holds new captures while the oldest
 unreceipted frame is older than the recent minimum receipt delay plus a
-priority-dependent slack (Latency 40 ms, Balanced 100 ms, Smoothness
+priority-dependent slack (Latency 80 ms, Balanced 100 ms, Smoothness
 200 ms), or while too many frames are unreceipted (8 / 16 / 30). A held
-capture is replaced by the next one; at least one frame goes out every
-500 ms; and after 5 s without receipts the sender returns to its plain
-send-completion gate. Because the stream is ordered, a receipt also
-covers every earlier frame.
+capture is replaced by the next one; and at least one frame goes out every
+500 ms, so receipts resume as soon as the link does. Once receipts have
+arrived on a connection, their absence never returns the sender to its
+plain send-completion gate: an outage looks the same as silence, and that
+gate would refill the hidden buffer with seconds of video. Only a new
+connection starts without receipts again. Because the stream is ordered,
+a receipt also covers every earlier frame.
+
+A receiver that sends receipts says so in its `hello` (`"vr": 1`, additive). A
+Mac that sees it sends a `ping` carrying `vr` as soon as the hello is accepted,
+rather than with its first periodic ping about 2 s later, and holds captures
+from the first frame. Until the first receipt it counts the base round trip as
+zero. Without the field (older receivers) the Mac waits for the first receipt,
+as before.
 
 ## 9. Session lifecycle
 

@@ -15,8 +15,11 @@ import Foundation
 /// the path's base round trip plus a slack chosen by Streaming Priority. Ages use the sender's own
 /// monotonic clock; no clock offset between the devices is involved.
 ///
-/// Without receipts (an older receiver, or none for `receiptSilenceMs`) the window never holds, and
-/// the sender behaves as before.
+/// Without receipts (an older receiver) the window never holds, and the sender behaves as before.
+/// Once receipts have flowed on a transport, silence never hands back to the send-completion gate:
+/// an outage looks exactly like silence, and that gate would refill the hidden buffer with seconds
+/// of video to replay when the link returns. A probe frame every `probeIntervalMs` lets receipts
+/// resume (and the window release) as soon as the link does.
 struct VideoDeliveryWindow: Sendable {
     struct Policy: Equatable, Sendable {
         /// How long a frame may take beyond the base round trip before new captures wait.
@@ -27,14 +30,14 @@ struct VideoDeliveryWindow: Sendable {
 
     static func policy(for priority: StreamingPriority) -> Policy {
         switch priority {
-        case .preferLatency: return Policy(slackMs: 40, maxOutstanding: 8)
+        // 80, not 40: a Wi-Fi radio sleep (30-110 ms) held a fifth to a third of Latency's frames at
+        // 40 for no lower age, and starved a constrained link (tools/net-lab, 2026-12-11).
+        case .preferLatency: return Policy(slackMs: 80, maxOutstanding: 8)
         case .auto: return Policy(slackMs: 100, maxOutstanding: 16)
         case .preferFPS: return Policy(slackMs: 200, maxOutstanding: 30)
         }
     }
 
-    /// No receipt for this long: the window stops holding until the next one arrives.
-    static let receiptSilenceMs: Double = 5_000
     /// While holding, one frame still goes out this often, so receipts resume after a stall.
     static let probeIntervalMs: Double = 500
     /// The base round trip is the lowest receipt delay seen over this span.
@@ -53,7 +56,8 @@ struct VideoDeliveryWindow: Sendable {
     /// Frames forgotten past `memoryLimit` whose receipts are still due. They precede every frame
     /// in `outstanding` on the one ordered stream, so their receipts arrive first.
     private var forgotten = 0
-    private var lastReceiptAtMs: Double?
+    /// A receipt arrived on this transport: the receiver supports them, and the window is in charge.
+    private var receiptsEstablished = false
     private var lastSendAtMs: Double?
     /// One minimum per second of receipts, newest last, covering `baseSpanMs`.
     private var minima: [(secondMs: Double, rttMs: Double)] = []
@@ -63,11 +67,15 @@ struct VideoDeliveryWindow: Sendable {
         self.policy = policy
     }
 
-    /// Receipts arrived recently: the window is in charge.
-    func isActive(nowMs: Double) -> Bool {
-        guard let lastReceiptAtMs else { return false }
-        return nowMs - lastReceiptAtMs < Self.receiptSilenceMs
+    /// The receiver said in its hello that it sends receipts (`VideoReceiptWire.helloKey`): the
+    /// window is in charge from the first frame, so nothing piles up in a hidden buffer while the
+    /// first receipt is on its way. Until then the base round trip counts as zero.
+    mutating func expectReceipts() {
+        receiptsEstablished = true
     }
+
+    /// Receipts have flowed on this transport: the window is in charge until it is reset.
+    func isActive(nowMs: Double) -> Bool { receiptsEstablished }
 
     /// The lowest receipt delay over the last `baseSpanMs`, or nil before the first receipt.
     var baseRoundTripMs: Double? { minima.map(\.rttMs).min() }
@@ -98,14 +106,14 @@ struct VideoDeliveryWindow: Sendable {
         guard let index = outstanding.firstIndex(where: { $0.snd == snd }) else {
             if forgotten > 0 {
                 forgotten -= 1
-                lastReceiptAtMs = nowMs
+                receiptsEstablished = true
             }
             return nil
         }
         forgotten = 0
         let rtt = max(0, nowMs - outstanding[index].sentAtMs)
         outstanding.removeFirst(index + 1)
-        lastReceiptAtMs = nowMs
+        receiptsEstablished = true
         let second = (nowMs / 1_000).rounded(.down) * 1_000
         if let last = minima.last, last.secondMs == second {
             minima[minima.count - 1].rttMs = min(last.rttMs, rtt)
@@ -137,7 +145,7 @@ struct VideoDeliveryWindow: Sendable {
     mutating func reset() {
         outstanding.removeAll()
         forgotten = 0
-        lastReceiptAtMs = nil
+        receiptsEstablished = false
         lastSendAtMs = nil
         minima.removeAll()
     }
@@ -151,7 +159,16 @@ enum VideoReceiptWire {
     static let stampKey = "s"
     /// Carried on the Mac's `ping`: this Mac wants receipts (version).
     static let requestKey = "vr"
+    /// Carried in a receiver's `hello`: it sends receipts once asked (version). A Mac that sees it
+    /// asks at once and lets the window hold from the first frame; one that doesn't waits for the
+    /// first receipt, as with older receivers.
+    static let helloKey = "vr"
     static let version = 1
+
+    /// Whether a receiver's hello says it sends receipts.
+    static func receiverSendsReceipts(hello: [String: Any]) -> Bool {
+        (hello[helloKey] as? Int ?? 0) >= version
+    }
 
     static func message(snd: Int64) -> [String: Any] {
         [ "type": type, stampKey: snd ]

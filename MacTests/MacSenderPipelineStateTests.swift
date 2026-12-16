@@ -211,7 +211,7 @@ final class MacSenderPipelineStateTests: XCTestCase {
         let (_, epoch2) = state.beginMediaSend(channel: .video, videoStamp: 2)
         state.completeMediaSend(channel: .video, epoch: epoch2)
         // The local send completed (pendingSends 0), but frame 2 is now late on the link:
-        // in flight 120 ms against a 30 ms base round trip and Latency's 40 ms slack.
+        // in flight 120 ms against a 30 ms base round trip and Latency's 80 ms slack.
         clock.ms = 150
         XCTAssertTrue(state.isBackedUp())
         XCTAssertTrue(state.admitFrame(reason: "pending_sends"))
@@ -220,6 +220,18 @@ final class MacSenderPipelineStateTests: XCTestCase {
         state.noteVideoReceipt(stamp: 2)
         XCTAssertFalse(state.isBackedUp())
         XCTAssertFalse(state.admitFrame(reason: "pending_sends"))
+    }
+
+    func testAnArmedWindowHoldsBeforeTheFirstReceiptAndResetsWithTheTransport() {
+        let clock = Clock()
+        let state = MacSenderPipelineState(maxPendingEncodes: 2, nowMs: { clock.ms })
+        state.expectVideoReceipts()
+        let (_, epoch) = state.beginMediaSend(channel: .video, videoStamp: 1)
+        state.completeMediaSend(channel: .video, epoch: epoch)
+        clock.ms = 150   // past Balanced's 100 ms slack, no receipt yet
+        XCTAssertTrue(state.isBackedUp(), "armed by the hello: holds before the first receipt")
+        state.resetPendingSendsForNewTransport()
+        XCTAssertFalse(state.deliverySnapshot.active, "a new transport waits for its own hello")
     }
 
     func testReceiptWindowIgnoresAudioAndResetsWithTheTransport() {
