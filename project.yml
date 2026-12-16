@@ -262,6 +262,7 @@ targets:
       - Mac/MacSenderVideoEncoder.swift
       - Mac/ExperimentalStreamingSettings.swift
       - Mac/StillScreenRefinement.swift
+      - Mac/RemoteKeepWarm.swift
       - Mac/SenderTransport.swift
       - Mac/MacSenderTransportController.swift
       # QUIC transport (PROTOCOL.md §8): the controller and StreamReceiver

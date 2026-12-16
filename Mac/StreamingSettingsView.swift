@@ -189,6 +189,12 @@ private struct ExperimentalStreamingSection: View {
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 4) {
+                Toggle("Keep Remote Connections Ready", isOn: $controller.experimentalStreaming.remoteKeepWarm)
+                Text("On a Built-In Tailscale connection, sends a tiny message up to a few times a second while the screen is still, so the next change arrives in a fraction of a second instead of one to two seconds on a slow path. Uses a little extra data while connected, and wakes this Mac more often while the screen is still. Needs MeowDisplay 2.3 or later on the other device. Not used on the local network or USB.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
                 Button("Restore Standard Behavior") { controller.restoreStandardStreamingBehavior() }
                     .disabled(controller.experimentalStreaming.isStandard)
                 Text("Turns every experiment off.")

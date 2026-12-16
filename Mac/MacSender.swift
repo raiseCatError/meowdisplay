@@ -1236,6 +1236,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private let stillRefinementFPS = OSAllocatedUnfairLock(initialState: 60)
     /// Encoder timestamps around re-encodes (`StillRefinementTimestampFloor`). `queue` only.
     private var stillRefinementTimestamps = StillRefinementTimestampFloor()
+    /// Keep Remote Connections Ready (`RemoteKeepWarm`). `queue` only.
+    private var keepWarm = RemoteKeepWarm()
+    private var keepWarmTimer: DispatchSourceTimer?
+    /// When `keepWarmTimer` fires next. `queue` only.
+    private var keepWarmDueAt: TimeInterval?
+    /// The current dial goes through the integrated Tailscale node, whose own
+    /// TCP stack shrinks its window after idle. `queue` only.
+    private var dialThroughTailnetNode = false
+    /// Uptime of the last write to the connection other than a keep-warm
+    /// message. Written from any context.
+    private let lastWriteUptime = OSAllocatedUnfairLock(initialState: TimeInterval(0))
 
     /// Extend virtual-display shape (PROTOCOL.md 6.7). Seeded from the Mac's
     /// global default at construction; once a peer's own stored preference
@@ -3840,6 +3851,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         videoEncoder.invalidate()
         cancelDropReplayTimer()
         cancelStillScreenRefinement()
+        parkKeepWarm()
         cancelHeldFrame()
         // Unblock a start() that is still waiting for the hello or admission.
         helloContinuation?.resume(throwing: CancellationError())
@@ -5208,6 +5220,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func connect() {
         guard !stopped else { return }
         Log.info("connectDebug: senderStartRequested peer=\(endpointName)")
+        dialThroughTailnetNode = false
         #if DEBUG
         // A test route policy: refused here, before any dial, so no other path is ever tried.
         if case .tcp(let endpoint, _) = transport {
@@ -5243,6 +5256,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 return
             }
             dialingProtocol = .tcp
+            dialThroughTailnetNode = true
             Log.info("connectDebug: dialStarted peer=\(endpointName) route=tailnet protocol=tcp")
             connectTailnet(host: host, port: port, tls: tls, through: tailnet)
         case .tcp(let endpoint, let tls):
@@ -6349,7 +6363,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             receiveRemoteEndpoints(payload)
         case VideoReceiptWire.type:
             // The receiver has the frame stamped `s` and everything before it (VideoDeliveryWindow).
-            if let stamp = VideoReceiptWire.stamp(in: obj) { pipelineState.noteVideoReceipt(stamp: stamp) }
+            if let stamp = VideoReceiptWire.stamp(in: obj), let roundTripMs = pipelineState.noteVideoReceipt(stamp: stamp) {
+                keepWarmLearnedRoundTrip(roundTripMs / 1_000)
+            }
         case "ping":
             // Echo with our clock so the phone can estimate the offset
             // (NTP-style) and compute true end-to-end frame latency.
@@ -7867,6 +7883,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
             let refinementTurnedOn = settings.stillScreenRefinement && !self.experimental.stillScreenRefinement
             self.experimental = settings
+            if settings.remoteKeepWarm { self.armKeepWarm() } else { self.parkKeepWarm() }
             if !settings.stillScreenRefinement {
                 self.cancelStillScreenRefinement()
             } else if refinementTurnedOn, self.lastPixelBuffer != nil {
@@ -7913,6 +7930,90 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         stillRefinement.reset()
         stillRefinementTimer?.cancel()
         stillRefinementTimer = nil
+    }
+
+    /// Keep Remote Connections Ready's message: a `pong` without `t` and `mt`.
+    /// Every shipped receiver drops it before reading anything (PROTOCOL.md 6.2).
+    static let keepWarmMessage = #"{"type":"pong"}"#
+
+    /// `queue` only. Starts the keep-warm timer when it can do anything: on,
+    /// through the integrated Tailscale node, on a path slow enough to need
+    /// it. The next video frame re-arms it after it parks.
+    private func armKeepWarm() {
+        guard keepWarmTimer == nil, experimental.remoteKeepWarm, dialThroughTailnetNode,
+              let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }) else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.keepWarmFired() }
+        timer.resume()
+        keepWarmTimer = timer
+        // From the last write, not from now: armed by a receipt, a round trip after the frame.
+        scheduleKeepWarm(at: due)
+    }
+
+    /// `queue` only.
+    private func scheduleKeepWarm(at uptime: TimeInterval) {
+        guard let timer = keepWarmTimer else { return }
+        let delay = max(0, uptime - ProcessInfo.processInfo.systemUptime)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(5))
+        keepWarmDueAt = uptime
+    }
+
+    /// `queue` only. Stops the timer until the next write (or setting change)
+    /// arms it again; the round trip estimate is kept.
+    private func parkKeepWarm() {
+        keepWarmTimer?.cancel()
+        keepWarmTimer = nil
+        keepWarmDueAt = nil
+    }
+
+    /// `queue` only. A video receipt measured the path. The first frame on a
+    /// connection goes out before any round trip is known: once one shows a
+    /// slow path, keep-warm starts without waiting for another frame (a
+    /// still screen may send none).
+    private func keepWarmLearnedRoundTrip(_ seconds: TimeInterval) {
+        keepWarm.noteRoundTrip(seconds)
+        guard experimental.remoteKeepWarm else { return }
+        guard keepWarmTimer != nil else { return armKeepWarm() }
+        // A shorter interval brings the next message forward.
+        if let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }), let current = keepWarmDueAt,
+           due < current {
+            scheduleKeepWarm(at: due)
+        }
+    }
+
+    /// `queue` only. A media frame is going out: keep-warm waits from now,
+    /// and a video frame starts it again after it parked.
+    private func noteMediaWritten(kind: String) {
+        let writtenAt = ProcessInfo.processInfo.systemUptime
+        lastWriteUptime.withLock { $0 = writtenAt }
+        guard kind == "video" else { return }
+        // Only video re-arms a parked keep-warm: steady sound would re-arm it 50 times a second.
+        if keepWarmTimer == nil, experimental.remoteKeepWarm { armKeepWarm() }
+    }
+
+    /// `queue` only.
+    private func keepWarmFired() {
+        guard !stopped, experimental.remoteKeepWarm, dialThroughTailnetNode, transportController.isReady,
+              sessionAuthorization.isAdmitted else {
+            parkKeepWarm()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch keepWarm.step(now: now, lastWrite: lastWriteUptime.withLock { $0 }) {
+        case .stop:
+            parkKeepWarm()
+        case .wait(let until):
+            scheduleKeepWarm(at: until)
+        case .send(let next):
+            // Not through `sendJSONFrame`: this write must not count as the
+            // connection's own traffic, or it would never go idle.
+            #if DEBUG
+            sentControlObserverForTesting?(Self.keepWarmMessage)
+            #endif
+            transportController.sendFromAnyContext(
+                channel: .control, content: QUICFrameAssembler.frame(Data(Self.keepWarmMessage.utf8))) { _ in }
+            scheduleKeepWarm(at: next)
+        }
     }
 
     /// `queue` only. Re-encodes the last frame through the same path as the
@@ -8672,6 +8773,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         #if DEBUG
         sentControlObserverForTesting?(json)
         #endif
+        lastWriteUptime.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         let frame = QUICFrameAssembler.frame(Data(json.utf8))
         transportController.sendFromAnyContext(channel: channel, content: frame) { _ in }
     }
@@ -8704,6 +8806,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // only the lock screen view's video, which the encoder output vetted (`LockScreenFrameGate`).
         guard privacyGate.allowsContent
               || (kind == "video" && lockScreenFrame && lockScreenLive) else { return }
+        noteMediaWritten(kind: kind)
         // Media rides its own channel: over QUIC, Video and Audio are
         // independent streams, and the in-flight accounting is per channel
         // (video backpressure never gates audio) and per transport epoch (a
@@ -8905,6 +9008,9 @@ extension MacSender: MacSenderTransportDelegate {
         // display, and the watchdog needs them to force the reconnect IDR.
         cancelDropReplayTimer()
         cancelStillScreenRefinement()
+        // A new connection may take another path: its round trip is learned again.
+        parkKeepWarm()
+        keepWarm.reset()
         // A reconnect can recreate the phone's video view with no cursor
         // sprite; the sprite is otherwise only sent on shape change, so the
         // cursor would stay invisible until the user hovers something that
@@ -10299,6 +10405,42 @@ extension MacSender {
 
     private struct SendablePixelBufferForTesting: @unchecked Sendable {
         let buffer: CVPixelBuffer?
+    }
+
+    struct KeepWarmStateForTesting: Equatable, Sendable {
+        let keepWarm: RemoteKeepWarm
+        let timerArmed: Bool
+        let throughTailnetNode: Bool
+    }
+
+    func keepWarmStateForTesting() async throws -> KeepWarmStateForTesting {
+        try await onQueue { sender in
+            KeepWarmStateForTesting(keepWarm: sender.keepWarm, timerArmed: sender.keepWarmTimer != nil,
+                                    throughTailnetNode: sender.dialThroughTailnetNode)
+        }
+    }
+
+    /// What a dial and the receiver's video receipts tell keep-warm: whether
+    /// the dial went through the integrated Tailscale node, then one round
+    /// trip (seconds) per receipt.
+    func noteRouteForTesting(throughTailnetNode: Bool, roundTrips: [TimeInterval]) async throws {
+        try await onQueue { sender in
+            sender.dialThroughTailnetNode = throughTailnetNode
+            for sample in roundTrips { sender.keepWarmLearnedRoundTrip(sample) }
+        }
+    }
+
+    /// What `sendWireFrame` does for keep-warm when it writes a frame of `kind`.
+    func noteMediaWrittenForTesting(kind: String) async throws {
+        try await onQueue { sender in sender.noteMediaWritten(kind: kind) }
+    }
+
+    /// Runs the keep-warm timer's handler now; `sent` sees any control message it writes.
+    func fireKeepWarmForTesting(sent: @escaping @Sendable (String) -> Void) async throws {
+        try await onQueue { sender in
+            sender.sentControlObserverForTesting = sent
+            sender.keepWarmFired()
+        }
     }
 }
 #endif

@@ -943,6 +943,14 @@ section 4.
 `mt`: milliseconds since the Unix epoch on the sender's clock at the moment
 of the reply. See section 8.1.
 
+A `pong` without `t` or `mt` carries nothing: receivers MUST ignore it, as
+every shipped receiver does (iOS and Mac 2.0 to 2.2.1, Android 2.0). The
+official Mac sender sends a bare `{"type":"pong"}` on a Built-In Tailscale
+connection while its screen is still, when Keep Remote Connections Ready is
+on (Settings > Streaming > Experimental, off by default), to keep that TCP
+connection's send window open. It is not a new message and needs no
+protocol version.
+
 **`ping`** (sender-to-receiver) is primarily a liveness beat (section
 8.2). The official sender piggybacks send-side health counters on it for
 the receiver's performance overlay: `encDrops`/`netDrops` (frames dropped

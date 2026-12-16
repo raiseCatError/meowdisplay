@@ -13,6 +13,9 @@ struct ExperimentalStreamingSettings: Equatable, Sendable {
     /// Re-encode a still screen's last frame a few times so text and fine
     /// detail sharpen (`IdleRefinement`).
     var stillScreenRefinement = false
+    /// On a Built-In Tailscale connection, a tiny message while nothing else
+    /// is sent, so the next change arrives at full speed (`RemoteKeepWarm`).
+    var remoteKeepWarm = false
 
     /// Every experiment off.
     static let standard = ExperimentalStreamingSettings()
@@ -21,18 +24,21 @@ struct ExperimentalStreamingSettings: Equatable, Sendable {
 
     enum Key {
         static let stillScreenRefinement = "experimentalStillScreenRefinement"
+        static let remoteKeepWarm = "experimentalRemoteKeepWarm"
     }
 
     init() {}
 
     init(defaults: UserDefaults) {
         stillScreenRefinement = defaults.bool(forKey: Key.stillScreenRefinement)
+        remoteKeepWarm = defaults.bool(forKey: Key.remoteKeepWarm)
     }
 
     /// Stores each experiment. Off is stored as no value, so restoring
     /// standard behaviour leaves nothing behind.
     func save(to defaults: UserDefaults) {
         Self.store(stillScreenRefinement, forKey: Key.stillScreenRefinement, in: defaults)
+        Self.store(remoteKeepWarm, forKey: Key.remoteKeepWarm, in: defaults)
     }
 
     private static func store(_ isOn: Bool, forKey key: String, in defaults: UserDefaults) {
