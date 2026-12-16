@@ -21,6 +21,8 @@ struct RemoteAccessSettingsView: View {
 
     @State private var showsManualAddress = false
     @State private var showsPrerequisites: Bool
+    /// Show Network Details (`NetworkDetails`): hidden by default, again whenever this page closes.
+    @State private var revealsNetworkDetails = false
     @Environment(\.settingsHighlight) private var highlight
 
     init(receiver: StreamReceiver, initialPeerID: String? = nil) {
@@ -123,6 +125,7 @@ struct RemoteAccessSettingsView: View {
                 .settingsAnchor("remoteAccessHelp")
             }
         }
+        .environment(\.networkDetailsRevealed, $revealsNetworkDetails)
         .navigationTitle(MobileSettingsCategory.remoteAccess.title)
         // A search result for Before You Start opens it, even after setup closed it.
         .onAppear { if highlight == "remoteAccessPrerequisites" { showsPrerequisites = true } }
@@ -154,6 +157,7 @@ struct RemoteEndpointEditorView: View {
     @State private var savedConfirmation = false
     /// Bumped when the saved address changes, so the (non-observable) store is re-read.
     @State private var storeRevision = 0
+    @Environment(\.networkDetailsRevealed) private var revealed
 
     private var pairedMacs: [(peerID: String, displayName: String)] {
         TrustStore.shared.pinnedPeers()
@@ -213,6 +217,7 @@ struct RemoteEndpointEditorView: View {
                         ForEach(candidates) { candidate in
                             sharedAddressRow(candidate)
                         }
+                        NetworkDetailsToggle()
                         Text("Last shared \(entry.updatedAt, format: .relative(presentation: .named)). An address only finds your Mac; whether it answers shows when you connect.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -252,12 +257,23 @@ struct RemoteEndpointEditorView: View {
         }
     }
 
-    /// One shared address: where it comes from, and a tap that fills it in (never saves it).
-    @ViewBuilder
+    /// One shared address: where it comes from, and a tap that fills it in (never saves it). The
+    /// address itself shows, with Copy, only while the page reveals network details.
     private func sharedAddressRow(_ candidate: RemoteAddressCandidate) -> some View {
+        HStack {
+            sharedAddressFillIn(candidate)
+            if revealed.wrappedValue {
+                NetworkDetailsCopyButton(value: candidate.host)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sharedAddressFillIn(_ candidate: RemoteAddressCandidate) -> some View {
         let label = HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: candidate.host).textSelection(.enabled)
+                Text(verbatim: NetworkDetails.address(candidate.host, revealed: revealed.wrappedValue))
+                    .textSelection(.enabled)
                 Text(candidate.source.label).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()

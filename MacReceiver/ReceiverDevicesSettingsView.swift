@@ -123,6 +123,8 @@ struct ReceiverRemoteAccessSettingsView: View {
 
 private struct ReceiverRemoteAccessPage: View {
     @ObservedObject var receiver: StreamReceiver
+    /// Show Network Details (`NetworkDetails`): hidden by default, again when Settings closes.
+    @State private var revealsNetworkDetails = false
 
     var body: some View {
         ReceiverSettingsForm {
@@ -142,6 +144,9 @@ private struct ReceiverRemoteAccessPage: View {
                 }
             }
         }
+        .environment(\.networkDetailsRevealed, $revealsNetworkDetails)
+        // The Settings window is kept when closed: hide the details for the next time it opens.
+        .onHostingWindowClose { revealsNetworkDetails = false }
     }
 }
 
