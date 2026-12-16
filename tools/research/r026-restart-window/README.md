@@ -74,3 +74,26 @@ gVisor by a patched copy. Paths are at the top of each script. Edit `E` and `W` 
   Both nodes run in one process, so the timings only show that the path works without overhead. They
   say nothing about the WAN. QUIC would still need a datagram path through libtailscale's C API,
   which today bridges every connection through a SOCK_STREAM socketpair.
+
+## Keep-warm strategies (2026-12-16)
+
+`idle_test.go` gained `KEEPWARM_MODE`: `fixed` (every `KEEPWARM_MS`), `rto` (`KEEPWARM_RTO_FACTOR` × the
+RTO estimated from receipts, nothing below `KEEPWARM_SKIP_RTT_MS` of smoothed RTT), and `receiver` (the
+receiver writes every `KEEPWARM_MS`). `KEEPWARM_FOR_S` stops it after that long. Each run also prints
+wire bytes, socket reads and CPU while idle. `run-keepwarm.sh` (12 s idle, `keepwarm.log`) and
+`run-keepwarm2.sh` (45 s idle, `keepwarm2.log`) each ran every variant 3 times.
+
+First frame after the idle period (ms, 3 runs):
+
+| Path | Idle | None | Keep-warm |
+| --- | --- | --- | --- |
+| WAN, DERP, srtt ~630 ms | 12 s | 1648 / 1592 / 1588 | fixed 100 ms: 418 / 969 / 417; 0.8×RTO: 977 / 417 / 416; receiver 100 ms: 425 / 972 / 412 |
+| WAN | 45 s | 1601 / 1635 / 1684 | fixed 100 ms the whole time: 409 / 417 / 980; 0.5×RTO for the first 30 s only: 3459 / 3420 / 3404 |
+| Mid, srtt ~240 ms | 12 s | 575 / 600 / 596 | 0.5×RTO (~120 ms): 216 / 220 / 220 |
+| Mid | 45 s | 587 / 587 / 597 | 0.5×RTO: 213 / 217 / 372 |
+| LAN, srtt ~13 ms | 12 s | 46 / 32 / 33 | skipped below 20 ms srtt (0 sent): 33 / 36 / 32 |
+
+Traffic in either direction resets the restart window. A keep-warm must run until the stream resumes:
+stopping it partway was worse than never starting. CPU is for this process, which hosts both nodes:
+0.4–0.8 % idle, 1.2–1.6 % at 0.8×RTO on WAN, 2.5–3.6 % at 100–120 ms. Idle wire bytes vary too much
+between runs (the previous stream's tail drains into the idle window) to give a per-keep-warm cost.

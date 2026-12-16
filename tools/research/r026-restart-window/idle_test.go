@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +32,9 @@ func envF(k string, d float64) float64 {
 	}
 	return d
 }
+
+// Bytes and reads through the shaped DERP link, both directions, both nodes.
+var wireBytes, wireReads atomic.Int64
 
 type link struct {
 	bps   float64
@@ -67,6 +72,8 @@ func (l link) pipe(src, dst net.Conn) {
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
+			wireBytes.Add(int64(n))
+			wireReads.Add(1)
 			mu.Lock()
 			for queued+n > l.queue && queued > 0 {
 				cond.Wait()
@@ -120,6 +127,8 @@ func pct(xs []float64, p float64) float64 {
 	return s[int(p*float64(len(s)-1)+0.5)]
 }
 
+var phoneConn atomic.Pointer[net.Conn]
+
 func TestIdleResume(t *testing.T) {
 	netns.SetEnabled(false)
 	l := link{bps: envF("KBPS", 6000) * 1000, delay: time.Duration(envF("DELAY_MS", 150)) * time.Millisecond, queue: int(envF("QUEUE_KB", 96)) << 10}
@@ -159,6 +168,7 @@ func TestIdleResume(t *testing.T) {
 		if err != nil {
 			return
 		}
+		phoneConn.Store(&c)
 		hdr := make([]byte, 12)
 		for {
 			if _, err := io.ReadFull(c, hdr); err != nil {
@@ -186,6 +196,19 @@ func TestIdleResume(t *testing.T) {
 	window := int(envF("WINDOW", 0))
 	var wmu sync.Mutex
 	inflight := map[uint64]bool{}
+	var srtt, rttvar float64 // ms
+	rto := func() float64 {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if srtt == 0 {
+			return 1000
+		}
+		r := srtt + 4*rttvar
+		if r < 200 {
+			r = 200
+		}
+		return r
+	}
 	skipped, skippedResume := 0, 0
 	inResume := false
 	go func() {
@@ -194,8 +217,23 @@ func TestIdleResume(t *testing.T) {
 			if _, err := io.ReadFull(c, r); err != nil {
 				return
 			}
+			id := binary.BigEndian.Uint64(r)
+			if id == 0 {
+				continue // the receiver-side keep-warm control
+			}
+			rtt := float64(time.Since(t0).Nanoseconds()-int64(id)) / 1e6
 			wmu.Lock()
-			delete(inflight, binary.BigEndian.Uint64(r))
+			delete(inflight, id)
+			if srtt == 0 {
+				srtt, rttvar = rtt, rtt/2
+			} else {
+				d := srtt - rtt
+				if d < 0 {
+					d = -d
+				}
+				rttvar = 0.75*rttvar + 0.25*d
+				srtt = 0.875*srtt + 0.125*rtt
+			}
 			wmu.Unlock()
 		}
 	}()
@@ -238,15 +276,54 @@ func TestIdleResume(t *testing.T) {
 	}
 	stream(10 * time.Second)
 	idleStart := time.Since(t0).Seconds() * 1000
-	if keepWarm > 0 {
-		end := time.Now().Add(idle)
-		for time.Now().Before(end) {
-			time.Sleep(keepWarm)
-			send(0)
+	// KEEPWARM_MODE: fixed (KEEPWARM_MS), rto (KEEPWARM_RTO_FACTOR x the RTO estimated from receipts;
+	// none below KEEPWARM_SKIP_RTT_MS of smoothed RTT), receiver (the phone writes every KEEPWARM_MS:
+	// a control, the restart window is the sender's). KEEPWARM_FOR_S bounds it after the last frame.
+	mode := os.Getenv("KEEPWARM_MODE")
+	if mode == "" && keepWarm > 0 {
+		mode = "fixed"
+	}
+	bound := time.Duration(envF("KEEPWARM_FOR_S", 1e6) * float64(time.Second))
+	var ru0 syscall.Rusage
+	syscall.Getrusage(syscall.RUSAGE_SELF, &ru0)
+	b0, r0 := wireBytes.Load(), wireReads.Load()
+	warmSent := 0
+	interval := keepWarm
+	if mode == "rto" {
+		interval = time.Duration(envF("KEEPWARM_RTO_FACTOR", 0.5) * rto() * float64(time.Millisecond))
+		wmu.Lock()
+		if srtt < envF("KEEPWARM_SKIP_RTT_MS", 0) {
+			mode = "rto-skipped"
 		}
-	} else {
+		wmu.Unlock()
+	}
+	idleT0 := time.Now()
+	end := idleT0.Add(idle)
+	switch mode {
+	case "fixed", "rto":
+		for time.Now().Before(end) {
+			time.Sleep(interval)
+			if time.Since(idleT0) < bound && time.Now().Before(end) {
+				send(0)
+				warmSent++
+			}
+		}
+	case "receiver":
+		pc := phoneConn.Load()
+		for time.Now().Before(end) {
+			time.Sleep(interval)
+			if pc != nil {
+				(*pc).Write(make([]byte, 8))
+				warmSent++
+			}
+		}
+	default:
 		time.Sleep(idle)
 	}
+	var ru1 syscall.Rusage
+	syscall.Getrusage(syscall.RUSAGE_SELF, &ru1)
+	cpu := float64(ru1.Utime.Nano()+ru1.Stime.Nano()-ru0.Utime.Nano()-ru0.Stime.Nano()) / float64(idle.Nanoseconds()) * 100
+	idleBytes, idleReads := wireBytes.Load()-b0, wireReads.Load()-r0
 	resume := time.Since(t0).Seconds() * 1000
 	inResume = true
 	stream(2 * time.Second)
@@ -272,6 +349,8 @@ func TestIdleResume(t *testing.T) {
 		}
 	}
 	fmt.Printf("RESULT window=%d skipped=%d skipped-first-2s=%d ", window, skipped, skippedResume)
+	fmt.Printf("RESULT mode=%s interval=%v sent=%d srtt=%.0f rto=%.0f idle wire %.0f B/s %.1f reads/s cpu %.2f%% ", mode, interval, warmSent,
+		srtt, rto(), float64(idleBytes)/idle.Seconds(), float64(idleReads)/idle.Seconds(), cpu)
 	fmt.Printf("RESULT variant=%s idle=%v keepwarm=%v steady p50=%.0f p95=%.0f | resume first frame age=%.0f (arrived %.0f ms after resume) | first 2 s p50=%.0f p95=%.0f max=%.0f n=%d | after 5 s p95=%.0f\n",
 		os.Getenv("VARIANT"), idle, keepWarm, pct(steady, .5), pct(steady, .95), firstAge, firstAt,
 		pct(first2, .5), pct(first2, .95), pct(first2, 1), len(first2), pct(after5, .95))
