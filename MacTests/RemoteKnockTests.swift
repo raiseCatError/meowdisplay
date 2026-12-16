@@ -133,6 +133,36 @@ final class RemoteKnockLoopbackTests: XCTestCase {
         XCTAssertTrue(frames.all.isEmpty)
     }
 
+    func testAvailabilityDoesNotSendAnIntentToALegacyListener() throws {
+        let phone = try keychain.makeIdentity(), macA = try keychain.makeIdentity()
+        let frames = Frames()
+        let listener = try mac(macA, trusting: [phone.spki], frames: frames)
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        XCTAssertNotEqual(knock(port: port, phone: phone, expecting: macA.spki, availabilityOnly: true), .delivered)
+        XCTAssertTrue(frames.all.isEmpty)
+    }
+
+    func testAvailabilityRequiresTheMacToAcceptTheReceiver() throws {
+        let phone = try keychain.makeIdentity(), macA = try keychain.makeIdentity()
+        let frames = Frames()
+        let listener = try mac(macA, trusting: [], frames: frames, offersAvailability: true)
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        XCTAssertEqual(knock(port: port, phone: phone, expecting: macA.spki, availabilityOnly: true), .notAccepted)
+        XCTAssertTrue(frames.all.isEmpty)
+    }
+
+    func testOrdinaryKnockStillWorksWhenTheListenerOffersAvailability() throws {
+        let phone = try keychain.makeIdentity(), macA = try keychain.makeIdentity()
+        let frames = Frames()
+        let listener = try mac(macA, trusting: [phone.spki], frames: frames, offersAvailability: true)
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        XCTAssertEqual(knock(port: port, phone: phone, expecting: macA.spki), .delivered)
+        XCTAssertEqual(frames.all, [Data(#"{"intent":"manual"}"#.utf8)])
+    }
+
     func testThePinnedMacTakesTheFrame() throws {
         let phone = try keychain.makeIdentity(), macA = try keychain.makeIdentity()
         let frames = Frames()
