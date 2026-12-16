@@ -100,7 +100,7 @@ final class FrameAdmissionTests: XCTestCase {
         // (offered again without an age, as `MacSender` does).
         var admission = FrameAdmission(fps: fps)
         guard case .hold(let retryAt?) = admission.late(now: 0) else { return XCTFail("expected a retry") }
-        XCTAssertEqual(retryAt, interval, accuracy: 1e-9)
+        XCTAssertEqual(retryAt, 0, "nothing limits it: at once, after what is already queued")
         XCTAssertTrue(admission.retryFired())
         XCTAssertEqual(admission.offer(now: retryAt), .send)
         XCTAssertFalse(admission.isHolding)
@@ -108,7 +108,7 @@ final class FrameAdmissionTests: XCTestCase {
 
     func testANewerFrameReplacesALateOne() {
         var admission = FrameAdmission(fps: fps)
-        XCTAssertEqual(admission.late(now: 0), .hold(retryAt: interval))
+        XCTAssertEqual(admission.late(now: 0), .hold(retryAt: 0))
         XCTAssertEqual(admission.offer(now: 0.001), .send)
         XCTAssertFalse(admission.isHolding)
         XCTAssertFalse(admission.retryFired(), "the late frame's retry sends nothing")
@@ -117,8 +117,23 @@ final class FrameAdmissionTests: XCTestCase {
     func testALateFrameDoesNotUseUpTheRateLimit() {
         var admission = FrameAdmission(fps: fps)
         XCTAssertEqual(admission.offer(now: 0), .send)
-        XCTAssertEqual(admission.late(now: 0.010), .hold(retryAt: interval * 2))
+        XCTAssertEqual(admission.late(now: 0.010), .hold(retryAt: interval), "retried at the limit's deadline")
         XCTAssertEqual(admission.offer(now: interval + 0.001), .send, "admitted at the limit's own deadline")
+    }
+
+    func testFramesThatAreAllLateStillGoOutAtTheFullRate() {
+        // Capture's own delay alone can make every frame late while the encoder
+        // is idle. Each then goes out on its retry: as many frames, at most an
+        // interval after each arrived.
+        for sourceHz in [60.0, 72.0] {
+            let arrivals = jittered(start: 0, count: Int(sourceHz) * 5, sourceHz: sourceHz, seed: 5)
+            let late = simulate(arrivals, trailing: true, late: true)
+            let onTime = simulate(arrivals, trailing: true)
+            XCTAssertGreaterThanOrEqual(Double(late.count), Double(onTime.count) * 0.95, "\(Int(sourceHz)) Hz source")
+            for send in late {
+                XCTAssertLessThanOrEqual(send.at - send.content, interval + 1e-9, "\(Int(sourceHz)) Hz: sent late")
+            }
+        }
     }
 
     func testCaptureAgeIsHostNowMinusThePresentationTime() {
@@ -187,9 +202,9 @@ final class FrameAdmissionTests: XCTestCase {
     private struct Send { let at: Double; let content: Double }
 
     /// Drives `FrameAdmission` the way `MacSender` does: every arrival is
-    /// offered; a held frame's retry fires at its time, before any later
-    /// arrival, and offers the newest held frame again.
-    private func simulate(_ arrivals: [Double], trailing: Bool) -> [Send] {
+    /// offered (`late`: held as late); a held frame's retry fires at its time,
+    /// before any later arrival, and offers the newest held frame again.
+    private func simulate(_ arrivals: [Double], trailing: Bool, late: Bool = false) -> [Send] {
         var admission = FrameAdmission(fps: fps)
         var sends: [Send] = []
         var held: Double?
@@ -215,7 +230,7 @@ final class FrameAdmissionTests: XCTestCase {
         }
         for time in arrivals {
             fireRetries(before: time)
-            handle(admission.offer(now: time), content: time, at: time)
+            handle(late ? admission.late(now: time) : admission.offer(now: time), content: time, at: time)
         }
         fireRetries(before: .infinity)
         return sends

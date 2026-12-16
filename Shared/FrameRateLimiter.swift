@@ -158,10 +158,16 @@ struct FrameAdmission {
         return captureAge > max(Self.lateAfterIntervals * limiter.frameInterval, Self.minimumLateAge)
     }
 
-    /// A late frame (`isLate`): hold it like one the limit turned away, without
-    /// using up the limit, so a newer frame can replace it.
+    /// A late frame (`isLate`): hold it without using up the limit, so a newer
+    /// frame already queued behind it can replace it. Its retry comes at the
+    /// limit's next deadline, or at once, not an interval after it as for a
+    /// frame the limit turned away: when capture alone makes every frame late,
+    /// each still goes out at the full rate.
     mutating func late(now: TimeInterval) -> Decision {
-        hold(now: now)
+        guard retryAt == nil else { return .hold(retryAt: nil) }
+        let at = max(limiter.nextAdmission ?? now, now)
+        retryAt = at
+        return .hold(retryAt: at)
     }
 
     /// A retry fired: whether a frame is still held. Either way nothing is
