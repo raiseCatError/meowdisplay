@@ -275,7 +275,8 @@ final class IntegratedTailnetTests: XCTestCase {
 
         let peerEnd = try XCTUnwrap(node.listeners.first?.deliver(from: "100.64.0.2"))
         defer { close(peerEnd) }
-        XCTAssertTrue(closesSoon(peerEnd), "the tailnet peer's connection is refused")
+        let refused = await closesSoon(peerEnd)
+        XCTAssertTrue(refused, "the tailnet peer's connection is refused")
         XCTAssertFalse(other.hasPendingConnection(), "and nothing connected to the port")
         await tailnet.setEnabled(false)
     }
@@ -297,7 +298,8 @@ final class IntegratedTailnetTests: XCTestCase {
         }
         let fifth = try listener.deliver(from: "fd7a:115c:a1e0::2")
         defer { close(fifth) }
-        XCTAssertTrue(closesSoon(fifth), "its IPv6 address doesn't get the device a second set of slots")
+        let refused = await closesSoon(fifth)
+        XCTAssertTrue(refused, "its IPv6 address doesn't get the device a second set of slots")
         await tailnet.setEnabled(false)
     }
 
@@ -646,12 +648,20 @@ final class IntegratedTailnetTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// Whether the far end closes `fd` within a second.
-    private func closesSoon(_ fd: Int32) -> Bool {
-        var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        guard poll(&poller, 1, 1000) > 0 else { return false }
-        var byte: UInt8 = 0
-        return read(fd, &byte, 1) == 0
+    /// Whether the far end closes `fd` within five seconds, as long as `eventually` waits.
+    /// Polls without blocking: the refusal runs on a cooperative thread too, and a
+    /// busy runner can take longer than a second to get to it.
+    private func closesSoon(_ fd: Int32) async -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while true {
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            if poll(&poller, 1, 0) > 0 {
+                var byte: UInt8 = 0
+                return read(fd, &byte, 1) == 0
+            }
+            guard Date() < deadline else { return false }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
     }
 
     private func connectLoopback(_ port: UInt16) -> Int32 {
