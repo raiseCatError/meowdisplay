@@ -358,6 +358,14 @@
       "unit" : "frames"
     },
     {
+      "caveat" : "Experimental setting, off by default. Repeats of the last capture.",
+      "id" : "sender.submit.still_refinement",
+      "side" : "sender",
+      "source" : "Re-encode of the last frame on a still screen (Sharpen Still Screens)",
+      "timebase" : "none",
+      "unit" : "frames"
+    },
+    {
       "caveat" : "Uniqueness comes from the compose counters, not the PTS.",
       "id" : "sender.submit.window_composite",
       "side" : "sender",
