@@ -23,6 +23,10 @@ import (
 // liveKbps, when set (>0), overrides rateBps: /meow/rate changes it mid-run.
 var liveKbps atomic.Int64
 
+// liveDelayMs, when set (>0), overrides each link's one-way delay: /meow/delay changes it mid-run
+// (a route change). Bytes already queued keep their delivery time.
+var liveDelayMs atomic.Int64
+
 // pauseUntil (Unix ns): no shaped link delivers anything before it.
 var pauseUntil atomic.Int64
 
@@ -130,7 +134,11 @@ func (s shaper) pipe(src, dst net.Conn) {
 			}
 			next = next.Add(time.Duration(float64(n) * 8 / rate * float64(time.Second)))
 			b := append([]byte(nil), buf[:n]...)
-			q <- chunk{b, next.Add(s.delay)}
+			delay := s.delay
+			if ms := liveDelayMs.Load(); ms > 0 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+			q <- chunk{b, next.Add(delay)}
 		}
 		if err != nil {
 			close(q)
