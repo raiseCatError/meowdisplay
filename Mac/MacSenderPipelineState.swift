@@ -325,7 +325,7 @@ final class MacSenderPipelineState: @unchecked Sendable {
     var deliverySnapshot: (active: Bool, baseRoundTripMs: Double?, oldestAgeMs: Double?, outstanding: Int, holds: Int) {
         let now = nowMs()
         lock.lock(); defer { lock.unlock() }
-        return (deliveryWindow.isActive(nowMs: now), deliveryWindow.baseRoundTripMs,
+        return (deliveryWindow.isActive(nowMs: now), deliveryWindow.baseRoundTripMs(at: now),
                 deliveryWindow.oldestAgeMs(nowMs: now), deliveryWindow.outstandingCount, deliveryWindow.holds)
     }
 

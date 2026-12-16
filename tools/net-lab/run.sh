@@ -27,6 +27,10 @@ for f in StreamingPriority VideoDeliveryWindow; do git -C "$repo" show "$ref:Sha
 for f in TailnetNode TailnetRelay TailnetLibrary LibTailscaleNode; do
   git -C "$repo" show "$tailnet_ref:Shared/$f.swift" >"$work/src/$f.swift"
 done
+# TailnetNode uses TailnetEndpointFilter from #399 on; older refs have neither.
+if git -C "$repo" cat-file -e "$tailnet_ref:Shared/TailnetEndpointFilter.swift" 2>/dev/null; then
+  git -C "$repo" show "$tailnet_ref:Shared/TailnetEndpointFilter.swift" >"$work/src/TailnetEndpointFilter.swift"
+fi
 # The one change to production code: keep TS_DEBUG_ALWAYS_USE_DERP (the library strips TS_ variables),
 # so every byte goes through the shaped DERP relay. Fails loudly if that line ever changes.
 python3 -I - "$work/src/TailnetLibrary.swift" <<'PY'
@@ -51,7 +55,8 @@ echo "# window $(git -C "$repo" rev-parse --short "$ref") tailnet $(git -C "$rep
 while read -r route gate prio secs streams offered; do
   [[ -z "$route" || "$route" == \#* ]] && continue
   rm -rf "$work/state"; mkdir -p "$work/state"
-  TS_DEBUG_ALWAYS_USE_DERP=1 timeout 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
+  # perl's alarm, not GNU timeout: stock macOS (the hosted runners) has no `timeout`.
+  TS_DEBUG_ALWAYS_USE_DERP=1 perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' 600 "$work/probe" "$url" "$work/state" "$NETLAB_FRAMEWORK" \
     "$route" "$gate" "$prio" "$secs" "$streams" "$offered" 2>>"$work/probe.stderr" | grep -v '/auth/' ||
     echo "probe failed: $route $gate $prio"
 done
