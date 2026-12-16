@@ -162,6 +162,12 @@ final class IntegratedTailnetTests: XCTestCase {
         defer { close(peerEnd) }
         let (accepted, sourcePort) = try server.accept()
         defer { close(accepted) }
+        // The service can accept before the bridge records the peer (its connect returns first). No
+        // production lookup sees that gap: each runs once TLS bytes have come through the relay, which
+        // starts after the record (R-020). So look it up the same way, after a byte arrives.
+        XCTAssertEqual(write(peerEnd, "m", 1), 1)
+        var byte: UInt8 = 0
+        XCTAssertEqual(read(accepted, &byte, 1), 1, "the relay carries the peer's bytes")
         XCTAssertEqual(tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort, appPort: server.port), "100.64.0.2")
         XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: sourcePort &+ 1, appPort: server.port),
                      "an unknown loopback source is never a tailnet peer")
