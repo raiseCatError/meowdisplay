@@ -35,8 +35,31 @@ encodes change every number.
 | `run-refine3.sh` | Refinement round 3: 600 ms quiet, 1–2 repeats, refine thread, slow links | `results/refine3.log`, `results/refine3-table.txt` |
 | `run-contention3.sh` | Concurrent streams with SCK's queue depth 8 | `results/contention3.log` |
 | `run-contention4.sh` | `stale` and `completion` policies under contention | `results/contention4.log` |
+| `run-stale-loss.sh` | 2.3 check: does `stale` starve one of two displays when each one's link loses packets? | `results/stale-loss.log` |
 
 `table.py <log>` tabulates the refinement runs.
+
+### Loss model (`--link-loss`, `--loss-stall-ms`)
+
+With `--link-kbps`, each stream sends over its own serialized link (in
+`contention` too). `--link-loss PCT` loses a send with that probability. TCP
+then retransmits, so the whole link stalls for `--loss-stall-ms` (default 200,
+the minimum retransmission timeout) and everything behind the lost send waits.
+The losses come from a generator seeded by the stream's name, so every run
+gets the same ones. This is a crude model: no congestion window and no partial
+loss inside a frame.
+
+### Stale hold under loss (2.3 check)
+
+Two 2560x1600@60 streams (scroll and drag) at 18 Mbit/s each, each on its own
+20 Mbit/s link, with 0, 1 and 3 % loss, and cap 2 and cap 1. Also a 2732 and
+a 1920 stream at 1 % loss. With `stale`, every stream kept its fps within
+0.5 fps of the run without it, and its longest gap between delivered frames
+did not change (about 220 ms at 1 and 3 % loss: the 200 ms loss stall plus a
+frame). So `stale` does not starve either display under loss. Here the link
+is the bottleneck, so `stale` changes p95 little: at cap 2, without loss
+scroll 110 → 100 ms and drag 91 → 65 ms; at 1 % loss scroll 200 → 172 ms and
+drag 226 → 230 ms.
 
 The conclusions are in `docs/research/PERFORMANCE_ROADMAP_2026-12.md` on
 `research/performance-roadmap-2026-12`.

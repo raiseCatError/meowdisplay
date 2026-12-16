@@ -19,6 +19,7 @@
 // --quiet MS, --repeats N: IdleRefinement's quiet period and repeat count (default 150, 8).
 // --policy LIST (comma-separated experiments, default none): liveslot, guard, completion, refinethread, linkidle,
 //   stale; see SenderLab.
+// --link-kbps K (contention too: each stream its own link), --link-loss PCT, --loss-stall-ms MS: see linkLoss.
 //
 //   streamlab refine --pattern type:GAP_MS | burst:MOTION_MS:STILL_MS [--refine 0|1] [--cap N]
 //       [--size WxH] [--bitrate B] [--link-kbps K] [--seconds S] [--quality 0|1]
@@ -46,6 +47,9 @@ var policies: Set<String> = []
 var refineQuietMs: Double?, refineRepeats: Int?
 let traceOn = ProcessInfo.processInfo.environment["STREAMLAB_TRACE"] == "1"
 var queueDepth = 0
+/// --link-loss PCT: each send is lost with this probability, and TCP's retransmission stalls the whole link
+/// (head-of-line) for --loss-stall-ms (default 200, the minimum retransmission timeout). Seeded per stream.
+var linkLoss = 0.0, lossStallMs = 200.0
 var mode = "", streamSpecs: [String] = [], cap = 2, seconds = 10.0, pattern = "type:180", refineOn = false
 var size = (2560, 1600), bitrate = 18_000_000, linkKbps = 0.0, label = "run", codeFile = "", docFile = "", wantQuality = false
 do {
@@ -58,6 +62,8 @@ do {
         case "--stream": streamSpecs.append(next())
         case "--cap": cap = Int(next())!
         case "--queue-depth": queueDepth = Int(next())!
+        case "--link-loss": linkLoss = Double(next())!
+        case "--loss-stall-ms": lossStallMs = Double(next())!
         case "--seconds": seconds = Double(next())!
         case "--pattern": pattern = next()
         case "--refine": refineOn = next() == "1"
@@ -111,6 +117,7 @@ final class SenderLab: @unchecked Sendable {
     let inFlight = OSAllocatedUnfairLock(initialState: 0)
     var pendingEncodes: Int { inFlight.withLock { $0 } }
     var pendingSends = 0, linkFreeAt = 0.0, lastAdmit = -1.0, lastCapture = -1.0
+    var lossStalls = 0, lossState: UInt64 = 0x9E3779B97F4A7C15
     /// Refine encodes in flight (a subset of `inFlight`), for the policies below.
     let refineInFlight = OSAllocatedUnfairLock(initialState: 0)
     /// Live captures that found a refine encode still in flight.
@@ -339,7 +346,15 @@ final class SenderLab: @unchecked Sendable {
                 outs.append(o)
                 guard linkBps > 0 else { outs[slot].delivered = done; return }
                 pendingSends += 1
-                let start = max(linkFreeAt, done)
+                var start = max(linkFreeAt, done)
+                if linkLoss > 0 {
+                    // SplitMix64, seeded from the stream's name: the same losses on every run.
+                    if lossState == 0x9E3779B97F4A7C15 { lossState &+= name.utf8.reduce(0) { $0 &* 31 &+ UInt64($1) } }
+                    lossState &+= 0x9E3779B97F4A7C15
+                    var z = lossState
+                    z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB; z ^= z >> 31
+                    if Double(z >> 11) / Double(1 << 53) < linkLoss / 100 { start += lossStallMs / 1000; lossStalls += 1 }
+                }
                 let finish = start + Double(o.bytes) * 8 / linkBps
                 linkFreeAt = finish
                 q.asyncAfter(deadline: .now() + max(finish - uptime(), 0)) { [self] in
@@ -368,6 +383,8 @@ final class SenderLab: @unchecked Sendable {
     func summary(seconds: Double) -> String {
         q.sync {
             let live = outs.filter { $0.origin == "live" && !$0.dropped }
+            let deliveredAt = live.map(\.delivered).filter { !$0.isNaN }.sorted()
+            let maxGap = zip(deliveredAt.dropFirst(), deliveredAt).map { ($0 - $1) * 1000 }.max() ?? .nan
             let refine = outs.filter { $0.origin == "refine" && !$0.dropped }
             let total = live.map { ($0.delivered - $0.captured) * 1000 }.filter { !$0.isNaN }
             let wait = live.map { ($0.submitted - $0.captured) * 1000 }
@@ -377,11 +394,12 @@ final class SenderLab: @unchecked Sendable {
             let liveKB = Double(live.reduce(0) { $0 + $1.bytes }) / 1024, refKB = Double(refine.reduce(0) { $0 + $1.bytes }) / 1024
             return String(format: "%@ captured=%d skipped=%d live=%d (%.1f fps) held=%d netDrops=%d encDrops=%d refine=%d (%.0f KB, deferred %d) collisions=%d liveKB=%.0f | "
                           + "capture->delivered p50 %.1f p95 %.1f max %.1f ms; admission wait p95 %.1f max %.1f; encode p50 %.1f p95 %.1f; "
-                          + "first frame after stillness (n=%d) p50 %.1f p95 %.1f max %.1f ms; queue wait p95 %.1f max %.1f",
+                          + "first frame after stillness (n=%d) p50 %.1f p95 %.1f max %.1f ms; queue wait p95 %.1f max %.1f; "
+                          + "longest gap between delivered frames %.0f ms; loss stalls %d",
                           name, captures, skipped.withLock { $0 }, live.count, Double(live.count) / seconds, holds, netDrops, encDrops, refine.count, refKB,
                           refineDeferrals, collisions, liveKB, pct(total, 0.5), pct(total, 0.95), total.max() ?? .nan, pct(wait, 0.95),
                           wait.max() ?? .nan, pct(encMs, 0.5), pct(encMs, 0.95), still.count, pct(still, 0.5), pct(still, 0.95),
-                          still.max() ?? .nan, pct(queueDelays, 0.95), queueDelays.max() ?? .nan)
+                          still.max() ?? .nan, pct(queueDelays, 0.95), queueDelays.max() ?? .nan, maxGap, lossStalls)
         }
     }
 }
@@ -432,7 +450,7 @@ case "contention":
         let senders = which.map { k -> SenderLab in
             let sp = specs[k]
             return SenderLab(name: "\(tag)#\(k) \(sp.w)x\(sp.h)@\(sp.fps) \(sp.scene)", w: sp.w, h: sp.h, fps: sp.fps,
-                             bitrate: sp.bitrate, cap: cap, linkKbps: 0, refine: false, keepSamples: false)
+                             bitrate: sp.bitrate, cap: cap, linkKbps: linkKbps, refine: false, keepSamples: false)
         }
         let start = uptime() + 0.3
         for (j, k) in which.enumerated() {
