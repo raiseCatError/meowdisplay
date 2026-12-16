@@ -1,0 +1,2 @@
+tailnet window latency 40 1 3000
+tailnet window balanced 40 1 3000
