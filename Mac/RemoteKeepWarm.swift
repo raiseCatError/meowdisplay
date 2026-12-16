@@ -71,13 +71,19 @@ struct RemoteKeepWarm: Equatable, Sendable {
         return min(max(Self.timeoutFraction * timeout, Self.intervalRange.lowerBound), Self.intervalRange.upperBound)
     }
 
-    /// The timer fired at `now`. The connection last wrote something other
-    /// than a keep-warm message (a frame, sound, a ping, the cursor) at
-    /// `lastWrite`.
+    /// When the next message is due: one interval after the connection's
+    /// last write, its own messages included. `lastWrite` is the last write
+    /// other than a keep-warm message (a frame, sound, a ping, the cursor).
+    /// nil when nothing should be sent.
+    func nextDue(lastWrite: TimeInterval) -> TimeInterval? {
+        guard let interval else { return nil }
+        return max(lastWrite, lastSentAt ?? lastWrite) + interval
+    }
+
+    /// The timer fired at `now`; `lastWrite` as for `nextDue`.
     mutating func step(now: TimeInterval, lastWrite: TimeInterval) -> Step {
-        guard let interval else { return .stop }
-        let lastAny = max(lastWrite, lastSentAt ?? lastWrite)
-        guard now - lastAny >= interval else { return .wait(until: lastAny + interval) }
+        guard let interval, let due = nextDue(lastWrite: lastWrite) else { return .stop }
+        guard now >= due else { return .wait(until: due) }
         lastSentAt = now
         return .send(next: now + interval)
     }

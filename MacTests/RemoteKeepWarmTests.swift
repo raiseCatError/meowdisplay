@@ -78,6 +78,24 @@ final class RemoteKeepWarmTests: XCTestCase {
         XCTAssertEqual(next, 11 + 2 * interval, accuracy: 1e-9)
     }
 
+    func testTheNextMessageIsDueOneIntervalAfterTheLastWrite() throws {
+        var keepWarm = estimator([0.3])
+        let interval = try XCTUnwrap(keepWarm.interval)
+        // Armed by a receipt a round trip after the frame: still timed from the frame.
+        XCTAssertEqual(try XCTUnwrap(keepWarm.nextDue(lastWrite: 10)), 10 + interval, accuracy: 1e-9)
+        _ = keepWarm.step(now: 11, lastWrite: 10)
+        XCTAssertEqual(try XCTUnwrap(keepWarm.nextDue(lastWrite: 10)), 11 + interval, accuracy: 1e-9,
+                       "its own message counts for the spacing")
+        XCTAssertNil(RemoteKeepWarm().nextDue(lastWrite: 10), "no round trip: nothing due")
+    }
+
+    func testAShorterRoundTripBringsTheNextMessageForward() throws {
+        var keepWarm = estimator([0.9])
+        let before = try XCTUnwrap(keepWarm.nextDue(lastWrite: 10))
+        for _ in 0..<20 { keepWarm.noteRoundTrip(0.1) }
+        XCTAssertLessThan(try XCTUnwrap(keepWarm.nextDue(lastWrite: 10)), before)
+    }
+
     func testItGoesOnWhileTheConnectionLasts() {
         // Stopping after 30 s left the first frame after 45 s idle twice as
         // slow as no keep-warm: there is no time limit.

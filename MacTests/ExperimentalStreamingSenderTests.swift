@@ -143,8 +143,8 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
         XCTAssertFalse(state.timerArmed, "no receipt round trip yet (receiver before 2.3)")
 
         let relayed = try sender(experimental: keepWarmOn)
-        try await relayed.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
         try await relayed.noteMediaWrittenForTesting(kind: "video")
+        try await relayed.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
         state = try await relayed.keepWarmStateForTesting()
         XCTAssertTrue(state.timerArmed)
     }
@@ -165,6 +165,7 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
 
     func testOnlyAVideoFrameRestartsAParkedKeepWarm() async throws {
         let sender = try sender(experimental: keepWarmOn)
+        try await sender.noteMediaWrittenForTesting(kind: "video")
         try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
         var state = try await sender.keepWarmStateForTesting()
         XCTAssertTrue(state.timerArmed)
@@ -202,8 +203,8 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
 
     func testKeepWarmSendsNothingWithoutAReadyAdmittedConnection() async throws {
         let sender = try sender(experimental: keepWarmOn)
-        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
         try await sender.noteMediaWrittenForTesting(kind: "video")
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
         let sent = SentControlMessages()
         try await sender.fireKeepWarmForTesting { sent.append($0) }
         let state = try await sender.keepWarmStateForTesting()

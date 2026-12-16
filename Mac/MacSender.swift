@@ -1239,6 +1239,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Keep Remote Connections Ready (`RemoteKeepWarm`). `queue` only.
     private var keepWarm = RemoteKeepWarm()
     private var keepWarmTimer: DispatchSourceTimer?
+    /// When `keepWarmTimer` fires next. `queue` only.
+    private var keepWarmDueAt: TimeInterval?
     /// The current dial goes through the integrated Tailscale node, whose own
     /// TCP stack shrinks its window after idle. `queue` only.
     private var dialThroughTailnetNode = false
@@ -7919,19 +7921,21 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// it. The next video frame re-arms it after it parks.
     private func armKeepWarm() {
         guard keepWarmTimer == nil, experimental.remoteKeepWarm, dialThroughTailnetNode,
-              let interval = keepWarm.interval else { return }
+              let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }) else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.setEventHandler { [weak self] in self?.keepWarmFired() }
         timer.resume()
         keepWarmTimer = timer
-        // Armed right after a write (or a setting change): nothing is due for one interval.
-        scheduleKeepWarm(at: ProcessInfo.processInfo.systemUptime + interval)
+        // From the last write, not from now: armed by a receipt, a round trip after the frame.
+        scheduleKeepWarm(at: due)
     }
 
     /// `queue` only.
     private func scheduleKeepWarm(at uptime: TimeInterval) {
+        guard let timer = keepWarmTimer else { return }
         let delay = max(0, uptime - ProcessInfo.processInfo.systemUptime)
-        keepWarmTimer?.schedule(deadline: .now() + delay, leeway: .milliseconds(5))
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(5))
+        keepWarmDueAt = uptime
     }
 
     /// `queue` only. Stops the timer until the next write (or setting change)
@@ -7939,6 +7943,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func parkKeepWarm() {
         keepWarmTimer?.cancel()
         keepWarmTimer = nil
+        keepWarmDueAt = nil
     }
 
     /// `queue` only. A video receipt measured the path. The first frame on a
@@ -7947,7 +7952,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// still screen may send none).
     private func keepWarmLearnedRoundTrip(_ seconds: TimeInterval) {
         keepWarm.noteRoundTrip(seconds)
-        if keepWarmTimer == nil, experimental.remoteKeepWarm { armKeepWarm() }
+        guard experimental.remoteKeepWarm else { return }
+        guard keepWarmTimer != nil else { return armKeepWarm() }
+        // A shorter interval brings the next message forward.
+        if let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }), let current = keepWarmDueAt,
+           due < current {
+            scheduleKeepWarm(at: due)
+        }
     }
 
     /// `queue` only. A media frame is going out: keep-warm waits from now,
