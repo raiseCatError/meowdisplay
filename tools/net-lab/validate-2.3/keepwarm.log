@@ -1,0 +1,29 @@
+== derp jitter keepwarm=0
+tailnet window balanced s0 offered=3000kbps delivered=7.6fps 0.39Mbps age p50=3691 p95=8304 max=9616 (after 5s p50=4927 p95=8518) sent=229 held=851 (79%) legacyDrops=0 windowOffTicks=125 resume first age=1871 arrived=1873 resume2s held=101 delivered=6 p50=1817 p95=1853 max=1871 keepWarm=0 per2s=[1747 2994 4217 5620 7255 8318 5184 - - - - 1817 2378 454 398]
+tailnet window balanced s0 offered=3000kbps delivered=8.7fps 0.46Mbps age p50=6867 p95=14155 max=14801 (after 5s p50=8092 p95=14172) sent=265 held=814 (75%) legacyDrops=0 windowOffTicks=173 resume first age=1878 arrived=1890 resume2s held=100 delivered=6 p50=1823 p95=1856 max=1878 keepWarm=0 per2s=[- 2450 4359 6251 7507 9283 10677 12872 14155 11763 - 1823 2487 839 356]
+tailnet window balanced s0 offered=3000kbps delivered=7.4fps 0.39Mbps age p50=3174 p95=7894 max=9334 (after 5s p50=4452 p95=7927) sent=225 held=854 (79%) legacyDrops=0 windowOffTicks=132 resume first age=1882 arrived=1895 resume2s held=101 delivered=6 p50=1846 p95=1864 max=1882 keepWarm=0 per2s=[1797 2955 4434 6132 7318 6768 2446 - - - - 1846 2484 941 397]
+== direct loss jitter keepwarm=0
+tailnet window balanced s0 offered=3000kbps delivered=21.1fps 1.08Mbps age p50=106 p95=483 max=684 (after 5s p50=109 p95=424) sent=632 held=447 (41%) legacyDrops=0 windowOffTicks=34 resume first age=102 arrived=119 resume2s held=79 delivered=40 p50=327 p95=420 max=451 keepWarm=0 per2s=[433 102 101 100 107 273 - - - - - 327 248 257 271]
+#   meowlab link 0: sent 3578, lost 25, overflowed 0
+#   meowlab link 1: sent 2619, lost 39, overflowed 0
+tailnet window balanced s0 offered=3000kbps delivered=19.3fps 0.95Mbps age p50=160 p95=548 max=909 (after 5s p50=176 p95=553) sent=579 held=500 (46%) legacyDrops=0 windowOffTicks=34 resume first age=665 arrived=678 resume2s held=75 delivered=38 p50=431 p95=667 max=909 keepWarm=0 per2s=[421 101 133 136 176 220 - - - - - 431 313 294 295]
+#   meowlab link 0: sent 3113, lost 23, overflowed 0
+#   meowlab link 1: sent 2337, lost 39, overflowed 0
+tailnet window balanced s0 offered=3000kbps delivered=19.9fps 1.03Mbps age p50=168 p95=559 max=727 (after 5s p50=183 p95=561) sent=597 held=483 (45%) legacyDrops=0 windowOffTicks=33 resume first age=644 arrived=644 resume2s held=73 delivered=47 p50=391 p95=657 max=727 keepWarm=0 per2s=[422 101 141 153 164 157 - - - - - 391 205 271 335]
+#   meowlab link 0: sent 3425, lost 23, overflowed 0
+#   meowlab link 1: sent 2556, lost 39, overflowed 0
+== derp jitter keepwarm=1
+tailnet window balanced s0 offered=3000kbps delivered=12.1fps 0.59Mbps age p50=2420 p95=14293 max=15313 (after 5s p50=425 p95=14659) sent=363 held=716 (66%) legacyDrops=0 windowOffTicks=174 resume first age=354 arrived=373 resume2s held=83 delivered=37 p50=348 p95=908 max=946 keepWarm=12 per2s=[- 2475 5063 6366 8259 9586 11376 13011 14659 11801 - 348 320 318 319]
+tailnet window balanced s0 offered=3000kbps delivered=10.4fps 0.54Mbps age p50=933 p95=10999 max=12929 (after 5s p50=368 p95=11029) sent=311 held=769 (71%) legacyDrops=0 windowOffTicks=128 resume first age=412 arrived=413 resume2s held=96 delivered=24 p50=933 p95=1002 max=1028 keepWarm=12 per2s=[1772 2964 4304 6651 7844 9787 10970 10907 - - - 933 322 321 321]
+tailnet window balanced s0 offered=3000kbps delivered=10.3fps 0.53Mbps age p50=1540 p95=6437 max=6680 (after 5s p50=369 p95=6471) sent=309 held=771 (71%) legacyDrops=0 windowOffTicks=130 resume first age=1559 arrived=1564 resume2s held=98 delivered=6 p50=1540 p95=1554 max=1559 keepWarm=13 per2s=[1784 2949 4551 5470 6294 315 - - - - - 1540 325 325 317]
+== direct loss jitter keepwarm=1
+tailnet window balanced s0 offered=3000kbps delivered=21.9fps 1.12Mbps age p50=104 p95=497 max=975 (after 5s p50=131 p95=398) sent=658 held=422 (39%) legacyDrops=0 windowOffTicks=34 resume first age=464 arrived=465 resume2s held=75 delivered=39 p50=339 p95=963 max=975 keepWarm=30 per2s=[427 101 99 101 160 96 - - - - - 339 258 244 232]
+#   meowlab link 0: sent 3723, lost 25, overflowed 0
+#   meowlab link 1: sent 2770, lost 39, overflowed 0
+tailnet window balanced s0 offered=3000kbps delivered=17.1fps 0.90Mbps age p50=217 p95=537 max=813 (after 5s p50=248 p95=528) sent=514 held=566 (52%) legacyDrops=0 windowOffTicks=34 resume first age=445 arrived=447 resume2s held=64 delivered=47 p50=344 p95=584 max=594 keepWarm=31 per2s=[436 101 196 181 220 112 - - - - - 344 322 403 280]
+#   meowlab link 0: sent 2975, lost 23, overflowed 0
+#   meowlab link 1: sent 2210, lost 39, overflowed 0
+tailnet window balanced s0 offered=3000kbps delivered=21.2fps 1.08Mbps age p50=124 p95=489 max=688 (after 5s p50=168 p95=450) sent=635 held=445 (41%) legacyDrops=0 windowOffTicks=34 resume first age=479 arrived=479 resume2s held=68 delivered=47 p50=370 p95=602 max=622 keepWarm=31 per2s=[438 101 100 101 187 203 - - - - - 370 179 242 249]
+#   meowlab link 0: sent 3616, lost 25, overflowed 0
+#   meowlab link 1: sent 2675, lost 39, overflowed 0
+exit 0

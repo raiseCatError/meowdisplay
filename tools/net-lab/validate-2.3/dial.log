@@ -1,0 +1,9 @@
+== with-0005 outage 20000 ms
+RESULT dialtest outage=20000ms baselineDial=263ms reconnect=6234ms (receiver back 23915ms after it left, IP 100.64.0.2 -> 100.64.0.2) dials started=22 failed=16 (each failed after p50 10002 max 10002 ms) succeeded=6 inFlightMax=8 inFlightEnded=3093ms after reconnect leftInFlight=0 threads base=18 max=25 end=18 fds base=23 max=24 end=23
+== with-0005 outage 90000 ms
+RESULT dialtest outage=90000ms baselineDial=259ms reconnect=2655ms (receiver back 94324ms after it left, IP 100.64.0.2 -> 100.64.0.2) dials started=75 failed=71 (each failed after p50 10002 max 10003 ms) succeeded=4 inFlightMax=8 inFlightEnded=2131ms after reconnect leftInFlight=0 threads base=20 max=26 end=18 fds base=23 max=23 end=22
+== without-0005 outage 20000 ms
+RESULT dialtest outage=20000ms baselineDial=274ms reconnect=6817ms (receiver back 24333ms after it left, IP 100.64.0.2 -> 100.64.0.2) dials started=8 failed=0 (each failed after p50 nan max nan ms) succeeded=8 inFlightMax=8 inFlightEnded=7383ms after reconnect leftInFlight=0 threads base=18 max=27 end=18 fds base=23 max=24 end=23
+== without-0005 outage 90000 ms
+RESULT dialtest outage=90000ms baselineDial=277ms reconnect=34594ms (receiver back 93554ms after it left, IP 100.64.0.2 -> 100.64.0.2) dials started=9 failed=8 (each failed after p50 127011 max 127015 ms) succeeded=1 inFlightMax=8 inFlightEnded=5227ms after reconnect leftInFlight=0 threads base=17 max=26 end=17 fds base=23 max=23 end=22
+exit 0

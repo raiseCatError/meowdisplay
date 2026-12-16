@@ -17,6 +17,9 @@
 # shape that path ("kbps:delayMs:jitterMs:lossPct:burstLen:queueKB"), and MEOW_STEPS reach it too;
 # each case then prints the links' packet counts. MEOW_SLOW_RX="INDEX:KBPS": that stream's receiver reads
 # no faster than KBPS (a receiver that cannot keep up), to see whether it slows the other streams.
+# MEOW_DIALTEST=OUTAGE_MS: instead of streaming, the receiver's node goes away for OUTAGE_MS (closed, as
+# when a device sleeps) and comes back with the same state, while the Mac redials as the app's knocks do
+# (one a second, at most 8 at once). Prints the reconnect time and threads, descriptors and dials in flight.
 set -euo pipefail
 ref=$1 label=$2
 export MEOW_SHAPE_KBPS=$3 MEOW_SHAPE_DELAY_MS=$4 MEOW_SHAPE_QUEUE_KB=$5
@@ -47,6 +50,12 @@ open(p, "w").write(s.replace(old, 'if pair.hasPrefix("TS_"), !pair.hasPrefix("TS
 PY
 # NETLAB_ARMED=1: the window is armed from the first frame, as by a receiver hello carrying "vr".
 armed=(); [[ "${NETLAB_ARMED:-}" == 1 ]] && armed=(-D NETLAB_ARMED)
+# NETLAB_KEEPWARM_REF: the Mac's Keep Remote Connections Ready policy (Mac/RemoteKeepWarm.swift) from that ref
+# drives keep-warm messages while the stream is idle; MEOW_KEEPWARM=1 at run time turns it on.
+if [[ -n "${NETLAB_KEEPWARM_REF:-}" ]]; then
+  git -C "$repo" show "$NETLAB_KEEPWARM_REF:Mac/RemoteKeepWarm.swift" >"$work/src/RemoteKeepWarm.swift"
+  armed+=(-D NETLAB_KEEPWARM)
+fi
 xcrun swiftc -O -swift-version 6 -parse-as-library -module-cache-path "$NETLAB_WORK/modcache" ${armed[@]+"${armed[@]}"} \
   "$work"/src/*.swift "$repo/tools/net-lab/probe/main.swift" -o "$work/probe" 2>"$work/build.log" ||
   { grep error "$work/build.log" >&2; exit 1; }
