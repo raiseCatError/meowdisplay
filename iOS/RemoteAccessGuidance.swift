@@ -122,22 +122,22 @@ enum RemoteConnectRowStatus {
 enum RemoteAccessSetup: Equatable {
     /// No Mac is paired yet: pair first (locally, or with Pair over Remote).
     case needsPairing
-    /// A Mac is paired, but none has an address saved.
+    /// A Mac is paired, but none has a usable built-in route or saved address.
     case needsAddress
-    /// At least one paired Mac has an address saved.
+    /// At least one paired Mac has a built-in route or saved address.
     case ready
 
-    init(pairedPeerIDs: [String], savedAddressPeerIDs: Set<String>) {
+    init(pairedPeerIDs: [String], savedAddressPeerIDs: Set<String>, hasBuiltInRoute: (String) -> Bool = { _ in false }) {
         if pairedPeerIDs.isEmpty {
             self = .needsPairing
-        } else if pairedPeerIDs.contains(where: savedAddressPeerIDs.contains) {
+        } else if pairedPeerIDs.contains(where: { savedAddressPeerIDs.contains($0) || hasBuiltInRoute($0) }) {
             self = .ready
         } else {
             self = .needsAddress
         }
     }
 
-    /// Before You Start opens by itself until an address is saved; afterwards it stays one tap away.
+    /// Before You Start opens by itself until a paired Mac has a route.
     var showsPrerequisitesExpanded: Bool { self != .ready }
 }
 
