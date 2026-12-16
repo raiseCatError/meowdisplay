@@ -183,30 +183,60 @@ package() {
 }
 
 # Third-party notices for everything linked into the framework: the Go runtime and standard
-# library, libtailscale, and each module in the build graph of any of the slice's architectures
-# (license, plus NOTICE where a module has one). A linked module without a license file, or with
-# an empty one, stops the build. verify-framework.sh checks the result against the modules each
-# built binary records in its Go build info.
+# library, libtailscale, and each module in the build graph of any of the slice's architectures.
+# A section holds every license file (LICENSE*, LICENCE*, COPYING*, NOTICE*, PATENTS*) at the
+# module's root and in each directory between a linked package and that root (code a module
+# vendors under its own license, such as klauspost/compress's internal/snapref), each under a
+# "---- path" line. A linked module without a root license, or with an empty file, stops the build.
+# verify-framework.sh checks the result against the modules each built binary records in its Go
+# build info; check-notices.sh rebuilds it independently from the verified module sources and
+# requires it byte for byte. NOTICES.txt's SHA-256 goes into BUILD-INFO.txt.
+license_files() {   # DIR -> names, sorted
+  find "$1" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \
+    -o -iname 'PATENTS*' \) ! -name '*.go' -exec basename {} \; | LC_ALL=C sort
+}
+notice_section() {   # TITLE ROOT RELATIVE_PATH...
+  local title=$1 root=$2 file; shift 2
+  printf '\n==== %s\n' "$title"
+  for file in "$@"; do
+    grep -q '[^[:space:]]' "$root/$file" || { echo "empty license file for $title: $file" >&2; return 1; }
+    printf '\n---- %s\n\n' "$file"
+    cat "$root/$file"
+    [[ -z "$(tail -c 1 "$root/$file")" ]] || printf '\n'
+  done
+}
 notices() {   # GOOS ARCH... -> stdout
-  local goos=$1 a path version dir lic; shift
-  printf 'MeowTailnet third-party notices (libtailscale %s, Go %s)\n\n' "$LIBTAILSCALE_COMMIT" "$GO_VERSION"
-  printf '==== Go (runtime and standard library) %s\n\n' "$GO_VERSION"
-  cat "$(go env GOROOT)/LICENSE"
-  printf '\n==== github.com/tailscale/libtailscale %s\n\n' "$LIBTAILSCALE_COMMIT"
-  cat "$patched/LICENSE"
+  local goos=$1 a path version dir; shift
+  printf 'MeowTailnet third-party notices (libtailscale %s, Go %s)\n' "$LIBTAILSCALE_COMMIT" "$GO_VERSION"
+  notice_section "Go (runtime and standard library) $GO_VERSION" "$(go env GOROOT)" LICENSE PATENTS
+  # shellcheck disable=SC2046 # one name per line, none with spaces
+  notice_section "github.com/tailscale/libtailscale $LIBTAILSCALE_COMMIT" "$src" $(license_files "$src")
   for a in "$@"; do
     [[ "$a" == x86_64 ]] && a=amd64
-    (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -deps \
-        -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .)
-  done | sort -u |
+    (cd "$patched" && GOOS=$goos GOARCH=$a CGO_ENABLED=1 go list -overlay "$overlay" -deps \
+        -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}} {{end}}{{end}}{{.Dir}}' .)
+  done | awk 'NF == 4' | LC_ALL=C sort -u >"$work/notice-packages"
+  # The directories that can hold a module's notices: its root, and each directory between one of its
+  # linked packages and that root. MODULE VERSION ROOT DIRECTORY.
+  awk '{ print $1, $2, $3, $3
+         for (d = $4; substr(d, 1, length($3) + 1) == $3 "/"; sub(/\/[^\/]*$/, "", d)) print $1, $2, $3, d }' \
+    "$work/notice-packages" | LC_ALL=C sort -u >"$work/notice-dirs"
+  # Their license files, found by find(1) and awk rather than by a shell loop: walking hundreds of
+  # packages a fork at a time corrupts the heap of the bash 3.2 macOS ships (it dies with SIGTRAP,
+  # "memory corruption of free block", on the child side of fork). MODULE VERSION ROOT RELATIVE_PATH.
+  cut -d' ' -f4 "$work/notice-dirs" | LC_ALL=C sort -u | tr '\n' '\0' |
+    xargs -0 sh -c 'exec find "$@" -maxdepth 1 -type f \( -iname "LICENSE*" -o -iname "LICENCE*" -o -iname "COPYING*" \
+      -o -iname "NOTICE*" -o -iname "PATENTS*" \) ! -name "*.go"' sh >"$work/notice-license-paths"
+  awk 'NR == FNR { d = $0; sub(/\/[^\/]*$/, "", d); found[d] = found[d] SUBSEP $0; next }
+       $4 in found { n = split(substr(found[$4], 2), f, SUBSEP)
+                     for (i = 1; i <= n; i++) print $1, $2, $3, substr(f[i], length($3) + 2) }' \
+    "$work/notice-license-paths" "$work/notice-dirs" | LC_ALL=C sort -u >"$work/notice-files"
   while read -r path version dir; do
-    lic=$(find "$dir" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) | sort | head -1)
-    [[ -n "$lic" ]] || { echo "no license file for $path $version" >&2; return 1; }
-    grep -q '[^[:space:]]' "$lic" || { echo "empty license file for $path $version: $lic" >&2; return 1; }
-    printf '\n==== %s %s\n\n' "$path" "$version"
-    cat "$lic"
-    [[ ! -f "$dir/NOTICE" ]] || { printf '\n---- NOTICE\n\n'; cat "$dir/NOTICE"; }
-  done
+    awk -v p="$path" -v v="$version" '$1 == p && $2 == v { print $4 }' "$work/notice-files" >"$work/notice-module"
+    grep -qiE '^(LICEN[CS]E|COPYING)' "$work/notice-module" || { echo "no license file for $path $version" >&2; return 1; }
+    # shellcheck disable=SC2046
+    notice_section "$path $version" "$dir" $(cat "$work/notice-module")
+  done < <(cut -d' ' -f1-3 "$work/notice-packages" | LC_ALL=C sort -u -k1,1 -k2,2)
 }
 
 frameworks=() made_xcframework=false
@@ -255,6 +285,13 @@ fi
     ios-arm64/MeowTailnet.framework/MeowTailnet ios-arm64-simulator/MeowTailnet.framework/MeowTailnet; do
     [[ ! -f "$out/MeowTailnet.xcframework/$slice" ]] ||
       echo "slice ${slice%%/*} $(shasum -a 256 "$out/MeowTailnet.xcframework/$slice" | cut -d' ' -f1)"
+  done
+  # Each slice's notices, bound the same way: check-notices.sh compares this text with the module
+  # sources where they are, and verify-framework.sh holds every later copy to it.
+  for notices in macos-arm64_x86_64/MeowTailnet.framework/Versions/A/Resources/NOTICES.txt \
+    ios-arm64/MeowTailnet.framework/NOTICES.txt ios-arm64-simulator/MeowTailnet.framework/NOTICES.txt; do
+    [[ ! -f "$out/MeowTailnet.xcframework/$notices" ]] ||
+      echo "notices ${notices%%/*} $(shasum -a 256 "$out/MeowTailnet.xcframework/$notices" | cut -d' ' -f1)"
   done
 } > "$out/BUILD-INFO.txt"
 echo "built into $out"

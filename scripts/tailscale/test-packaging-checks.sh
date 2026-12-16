@@ -36,11 +36,13 @@ mac_fw="$xcf/macos-arm64_x86_64/MeowTailnet.framework/Versions/A"
 # Records the copy's current binaries in its BUILD-INFO.txt, as a build that made them would: a
 # case that changes a binary then reaches the check it is for, not the digest check.
 redigest() {
-  local id binary
+  local id binary notices
   for id in macos-arm64_x86_64 ios-arm64 ios-arm64-simulator; do
-    binary="$xcf/$id/MeowTailnet.framework/MeowTailnet"
-    [[ "$id" != macos-* ]] || binary="$xcf/$id/MeowTailnet.framework/Versions/A/MeowTailnet"
+    binary="$xcf/$id/MeowTailnet.framework/MeowTailnet" notices="$xcf/$id/MeowTailnet.framework/NOTICES.txt"
+    [[ "$id" != macos-* ]] || binary="$xcf/$id/MeowTailnet.framework/Versions/A/MeowTailnet" \
+      notices="$xcf/$id/MeowTailnet.framework/Versions/A/Resources/NOTICES.txt"
     sed -i '' "s|^slice $id .*|slice $id $(shasum -a 256 "$binary" | cut -d' ' -f1)|" "$work/b/BUILD-INFO.txt"
+    sed -i '' "s|^notices $id .*|notices $id $(shasum -a 256 "$notices" | cut -d' ' -f1)|" "$work/b/BUILD-INFO.txt"
   done
 }
 
@@ -58,8 +60,11 @@ fresh; sed -i '' 's/ts_omit_logtail,//' "$work/b/BUILD-INFO.txt"
 caught "a build with log upload" "$here/verify-framework.sh" "$work/b"
 fresh; printf '\n' >> "$xcf/ios-arm64/MeowTailnet.framework/PrivacyInfo.xcprivacy"
 caught "a changed privacy manifest" "$here/verify-framework.sh" "$work/b"
-fresh; printf '\n==== example.com/unlisted v1.0.0\n\nlicense\n' >> "$mac_fw/Resources/NOTICES.txt"
-caught "notices for a module outside the build" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\n==== example.com/unlisted v1.0.0\n\n---- LICENSE\n\nlicense\n' >> "$mac_fw/Resources/NOTICES.txt"; redigest
+caught_with "notices for a module outside the build" "which BUILD-INFO.txt doesn't" "$here/verify-framework.sh" "$work/b"
+fresh; printf '\n' >> "$xcf/ios-arm64/MeowTailnet.framework/NOTICES.txt"
+caught_with "notices changed after BUILD-INFO.txt was written" "ios-arm64: NOTICES.txt is not the one BUILD-INFO.txt records" \
+  "$here/verify-framework.sh" "$work/b"
 fresh; lipo -thin arm64 "$mac_fw/MeowTailnet" -output "$work/thin" && cp "$work/thin" "$mac_fw/MeowTailnet"; redigest
 caught "a macOS slice without x86_64" "$here/verify-framework.sh" "$work/b"
 # BUILD-INFO.txt from one run beside a slice from another (a platform-only rebuild, a stale cache).
@@ -69,10 +74,34 @@ fresh; sed -i '' '/^slice ios-arm64 /d' "$work/b/BUILD-INFO.txt"
 caught_with "a BUILD-INFO.txt without a slice's digest" "ios-arm64: the binary is not the one" "$here/verify-framework.sh" "$work/b"
 fresh; printf '\377 Go buildinf:\010\002' >> "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet"; redigest
 caught_with "a slice with a second Go build info header" "2 Go build info headers" "$here/verify-framework.sh" "$work/b"
-fresh; perl -0777 -pi -e 's/\n==== filippo\.io\/edwards25519 .*?(?=\n==== )//s' "$mac_fw/Resources/NOTICES.txt"
+fresh; perl -0777 -pi -e 's/\n==== filippo\.io\/edwards25519 .*?(?=\n==== )//s' "$mac_fw/Resources/NOTICES.txt"; redigest
 caught_with "notices without a module the binary links" "links filippo.io/edwards25519 v1.2.0, which NOTICES.txt doesn't cover" "$here/verify-framework.sh" "$work/b"
-fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"
-caught_with "notices with an empty license" "NOTICES.txt has an empty section" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"; redigest
+caught_with "notices with a module but no license file" "NOTICES.txt has an empty section" "$here/verify-framework.sh" "$work/b"
+fresh; perl -0777 -pi -e 's/(\n==== filippo\.io\/edwards25519 [^\n]*\n\n---- LICENSE\n).*?(?=\n==== )/$1\n/s' "$mac_fw/Resources/NOTICES.txt"; redigest
+caught_with "notices with an empty license" "NOTICES.txt has an empty section: ---- LICENSE" "$here/verify-framework.sh" "$work/b"
+# The text itself, against the sources where the framework was built (check-notices.sh). A copy
+# that verify-framework.sh accepts, since its digests are re-recorded: only the comparison can tell.
+# CI's restored framework has no sources; release-framework.sh always does, and requires these cases.
+if [[ ! -d "$out/.work" ]]; then
+  [[ "${MEOW_REQUIRE_NOTICE_SOURCES:-}" != YES ]] || { echo "error: $out/.work is missing: run where the framework was built" >&2; exit 1; }
+  echo "skipped: the notice text cases (no build sources in $out; its notices were checked when it was built)"
+else
+fresh; ln -s "$out/.work" "$work/b/.work"
+"$here/check-notices.sh" "$work/b" >/dev/null || { echo "error: the intact copy's notices do not check" >&2; exit 1; }
+perl -0777 -pi -e 's/\n---- internal\/snapref\/LICENSE\n.*?(?=\n(---- |==== ))//s' "$mac_fw/Resources/NOTICES.txt"
+codesign --force --sign - --timestamp=none "$xcf/macos-arm64_x86_64/MeowTailnet.framework" >/dev/null 2>&1; redigest
+"$here/verify-framework.sh" "$work/b" >/dev/null || { echo "error: the copy without snapref's license must pass verify-framework.sh" >&2; exit 1; }
+caught_with "notices without a vendored package's own license" "missing \['github.com/klauspost/compress v[^:]*: internal/snapref/LICENSE'\]" "$here/check-notices.sh" "$work/b"
+fresh; ln -s "$out/.work" "$work/b/.work"
+perl -0777 -pi -e 's/(\n==== golang\.org\/x\/crypto [^\n]*\n\n---- LICENSE\n\n)Copyright/$1Copyleft/s' "$xcf/ios-arm64/MeowTailnet.framework/NOTICES.txt"; redigest
+caught_with "notices with a license text that is not the module's" "ios-arm64: NOTICES.txt is not the license text.*first difference in 'LICENSE'" \
+  "$here/check-notices.sh" "$work/b"
+fresh; ln -s "$out/.work" "$work/b/.work"
+perl -0777 -pi -e 's/\n---- PATENTS\n.*?(?=\n(---- |==== ))//s' "$xcf/ios-arm64-simulator/MeowTailnet.framework/NOTICES.txt"; redigest
+caught_with "notices without Go's patent grant" "ios-arm64-simulator: NOTICES.txt is not the license text.*missing \['Go \(runtime and standard library\) [0-9.]+: PATENTS'\]" \
+  "$here/check-notices.sh" "$work/b"
+fi
 
 # An app with the build embedded, as Xcode's build phase does it.
 fresh
