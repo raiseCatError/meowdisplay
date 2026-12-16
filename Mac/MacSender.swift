@@ -6364,7 +6364,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case VideoReceiptWire.type:
             // The receiver has the frame stamped `s` and everything before it (VideoDeliveryWindow).
             if let stamp = VideoReceiptWire.stamp(in: obj), let roundTripMs = pipelineState.noteVideoReceipt(stamp: stamp) {
-                keepWarm.noteRoundTrip(roundTripMs / 1_000)
+                keepWarmLearnedRoundTrip(roundTripMs / 1_000)
             }
         case "ping":
             // Echo with our clock so the phone can estimate the offset
@@ -7941,6 +7941,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func parkKeepWarm() {
         keepWarmTimer?.cancel()
         keepWarmTimer = nil
+    }
+
+    /// `queue` only. A video receipt measured the path. The first frame on a
+    /// connection goes out before any round trip is known: once one shows a
+    /// slow path, keep-warm starts without waiting for another frame (a
+    /// still screen may send none).
+    private func keepWarmLearnedRoundTrip(_ seconds: TimeInterval) {
+        keepWarm.noteRoundTrip(seconds)
+        if keepWarmTimer == nil, experimental.remoteKeepWarm { armKeepWarm() }
     }
 
     /// `queue` only. A media frame is going out: keep-warm waits from now,
@@ -10389,7 +10398,7 @@ extension MacSender {
     func noteRouteForTesting(throughTailnetNode: Bool, roundTrips: [TimeInterval]) async throws {
         try await onQueue { sender in
             sender.dialThroughTailnetNode = throughTailnetNode
-            for sample in roundTrips { sender.keepWarm.noteRoundTrip(sample) }
+            for sample in roundTrips { sender.keepWarmLearnedRoundTrip(sample) }
         }
     }
 

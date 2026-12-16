@@ -73,8 +73,10 @@ final class RemoteKeepWarmTests: XCTestCase {
         XCTAssertEqual(keepWarm.lastSentAt, 11)
         // Its own message counts as a write for the spacing, not for idleness.
         XCTAssertEqual(keepWarm.step(now: 11.1, lastWrite: 10, lastFrame: 10), .wait(until: 11 + interval))
-        XCTAssertEqual(keepWarm.step(now: 11 + interval, lastWrite: 10, lastFrame: 10),
-                       .send(next: 11 + 2 * interval))
+        guard case .send(let next) = keepWarm.step(now: 11 + interval, lastWrite: 10, lastFrame: 10) else {
+            return XCTFail("one interval after the last message: the next one")
+        }
+        XCTAssertEqual(next, 11 + 2 * interval, accuracy: 1e-9)
     }
 
     func testItStopsAfterMaximumIdleWithoutAFrame() throws {

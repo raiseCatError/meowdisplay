@@ -5,16 +5,16 @@ import XCTest
 /// frame is captured, a change reaches a running sender without a restart,
 /// and turning an experiment off stops it.
 final class ExperimentalStreamingSenderTests: XCTestCase {
-    private var keychain: TemporaryTestKeychain?
+    private var keychains: [TemporaryTestKeychain] = []
 
     override func tearDown() {
-        keychain?.delete()
-        keychain = nil
+        keychains.forEach { $0.delete() }
+        keychains = []
     }
 
     private func sender(experimental: ExperimentalStreamingSettings = .standard) throws -> MacSender {
         let keychain = try TemporaryTestKeychain(prefix: "meowdisplay-experimental-sender-tests")
-        self.keychain = keychain
+        keychains.append(keychain)
         let identity = try keychain.makeIdentity()
         let tls = TLSSessionConfig(identity: SendableSecIdentity(value: identity.identity),
                                    pinnedPeerSPKI: identity.spki, peerID: "experimental-sender-test-ipad")
@@ -149,12 +149,36 @@ final class ExperimentalStreamingSenderTests: XCTestCase {
         XCTAssertTrue(state.timerArmed)
     }
 
-    func testSoundAloneDoesNotStartKeepWarm() async throws {
+    func testKeepWarmStartsWhenTheFirstReceiptArrivesAfterTheFrame() async throws {
+        // A connection to a still screen: its one frame goes out before any
+        // round trip is known, then the receipt shows a slow path.
+        let sender = try sender(experimental: keepWarmOn)
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: [])
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        var state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "no round trip yet")
+
+        try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: [0.3])
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertTrue(state.timerArmed, "armed by the receipt, without another frame")
+    }
+
+    func testOnlyAVideoFrameRestartsAParkedKeepWarm() async throws {
         let sender = try sender(experimental: keepWarmOn)
         try await sender.noteRouteForTesting(throughTailnetNode: true, roundTrips: slowPath)
-        try await sender.noteMediaWrittenForTesting(kind: "audio")
-        let state = try await sender.keepWarmStateForTesting()
+        var state = try await sender.keepWarmStateForTesting()
+        XCTAssertTrue(state.timerArmed)
+        // Never dialed: the timer finds no ready connection and parks.
+        try await sender.fireKeepWarmForTesting { _ in }
+        state = try await sender.keepWarmStateForTesting()
         XCTAssertFalse(state.timerArmed)
+
+        try await sender.noteMediaWrittenForTesting(kind: "audio")
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertFalse(state.timerArmed, "sound alone does not restart it")
+        try await sender.noteMediaWrittenForTesting(kind: "video")
+        state = try await sender.keepWarmStateForTesting()
+        XCTAssertTrue(state.timerArmed, "the next video frame does")
     }
 
     func testTurningKeepWarmOnAndOffReachesARunningSender() async throws {
