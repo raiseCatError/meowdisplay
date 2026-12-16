@@ -49,6 +49,8 @@ final class IntegratedTailnet: ObservableObject {
 
     @Published private(set) var phase: Phase = .off
     @Published private(set) var peers: [TailnetPeer] = []
+    /// The signed-in account while running (`IntegratedTailscaleSection` shows it masked).
+    @Published private(set) var account: TailnetAccount?
     /// What the last sign-out could not finish, for the person; nil when it finished.
     @Published private(set) var signOutProblem: String?
 
@@ -220,6 +222,7 @@ final class IntegratedTailnet: ObservableObject {
             let status = await node.status()
             guard !Task.isCancelled else { return }
             peers = status.peers
+            account = status.account
             switch status.state {
             case .running(let addresses):
                 if listeners.isEmpty, routing.bridge == nil {
@@ -309,6 +312,7 @@ final class IntegratedTailnet: ObservableObject {
         routing.update(node: nil, status: TailnetStatus(state: .stopped))
         closeListeners()
         peers = []
+        account = nil
         let node = self.node
         self.node = nil
         if closingNode, let node { await retire { await node.close() } }
