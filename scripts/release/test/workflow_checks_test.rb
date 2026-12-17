@@ -77,13 +77,19 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught("#{where} must not set BUNDLE_GEMFILE",
                   "release-ios.yml" => ["          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n",
                                         "          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n          BUNDLE_GEMFILE: scripts/release/Gemfile\n"])
-    assert_caught("must not set FASTLANE_HIDE_TIMESTAMP for later steps",
+    assert_caught("must not mention FASTLANE_HIDE_TIMESTAMP",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
                                         "          echo FASTLANE_HIDE_TIMESTAMP=1 >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
-    assert_caught("#{where} must not set BUNDLE_GEMFILE",
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
                                         "          BUNDLE_GEMFILE=scripts/release/Gemfile bundle exec fastlane ios upload_verified_ipa\n"])
-    assert_caught("#{where} must not set BUNDLE_GEMFILE for later steps",
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          export BUNDLE_GEMFILE=scripts/release/Gemfile\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          BUNDLE_GEMFILE=scripts/release/Gemfile \\\n            bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
                                         "          {\n            echo BUNDLE_GEMFILE=scripts/release/Gemfile\n          } >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
     assert_caught("release-ios.yml: job upload: runs fastlane, so its workflow's environment must not set BUNDLE_GEMFILE",
