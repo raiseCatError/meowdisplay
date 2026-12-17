@@ -20,7 +20,7 @@
   ],
   "platforms": {
     "mac": {
-      "stage": "uploaded",
+      "stage": "approved",
       "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
       "build": "2.3.0",
       "runId": 50007783011,
@@ -45,7 +45,7 @@
       "blockers": [
 
       ],
-      "updatedAt": "2026-12-17T09:01:12Z"
+      "updatedAt": "2026-12-17T09:01:14Z"
     },
     "ios": {
       "stage": "failed",
@@ -95,6 +95,13 @@
       "platform": "mac",
       "from": "signed",
       "to": "uploaded"
+    },
+    {
+      "at": "2026-12-17T09:01:14Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "uploaded",
+      "to": "approved"
     }
   ]
 }
