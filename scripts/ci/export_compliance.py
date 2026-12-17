@@ -98,14 +98,17 @@ def _bundle_problems(plists: dict[str, bytes], app_root: str) -> list[str]:
 def ipa_problems(ipa: str) -> list[str]:
     with zipfile.ZipFile(ipa) as archive:
         names = archive.namelist()
-        duplicates = sorted({n for n in names if names.count(n) > 1})
+        # Two entries for one path (case ignored, as on a default macOS volume) could unpack differently
+        # from what is checked here.
+        folded = [n.casefold() for n in names]
+        duplicates = sorted({n for n, f in zip(names, folded) if folded.count(f) > 1})
         if duplicates:
-            return [f"{ipa}: entries appear more than once: {', '.join(duplicates)}"]
+            return [f"{ipa}: entries appear more than once (case ignored): {', '.join(duplicates)}"]
         apps = sorted({m.group(1) for n in names if (m := re.match(r"(Payload/[^/]+\.app)/", n))})
         if len(apps) != 1:
             return [f"{ipa}: expected one app under Payload/, found {len(apps)}"]
         plists = {n: archive.read(n) for n in names
-                  if n.startswith(apps[0] + "/") and os.path.basename(n) == "Info.plist"}
+                  if n.startswith(apps[0] + "/") and os.path.basename(n).casefold() == "info.plist"}
     return _bundle_problems(plists, apps[0])
 
 
@@ -113,10 +116,11 @@ def app_problems(app: str) -> list[str]:
     app = app.rstrip("/")
     plists = {}
     for directory, _, files in os.walk(app):
-        if "Info.plist" in files:
-            path = os.path.join(directory, "Info.plist")
-            with open(path, "rb") as handle:
-                plists[path] = handle.read()
+        for name in files:
+            if name.casefold() == "info.plist":
+                path = os.path.join(directory, name)
+                with open(path, "rb") as handle:
+                    plists[path] = handle.read()
     return _bundle_problems(plists, app)
 
 

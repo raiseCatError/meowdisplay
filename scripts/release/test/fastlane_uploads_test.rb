@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "fileutils"
+require "tmpdir"
 load File.expand_path("../check-fastlane-uploads.rb", __dir__)
 
 # check-fastlane-uploads.rb: no fastlane upload may answer export compliance, distribute or submit.
@@ -15,13 +17,63 @@ class FastlaneUploadsTest < Minitest::Test
     FASTFILE.sub(from) { to }
   end
 
+  # Caught by the rules alone, without the digest pin (which catches every code change anyway).
   def assert_caught(text, pattern)
-    found = FastlaneUploads.problems(text)
+    found = FastlaneUploads.problems(text, pinned: nil)
     assert found.any? { |p| p.match?(pattern) }, "not caught (#{pattern.inspect}); problems: #{found.inspect}"
+    assert FastlaneUploads.problems(text).any? { |p| p.include?("differs from the reviewed version") } unless text == FASTFILE
   end
 
   def test_the_real_fastfile_passes
     assert_equal [], FastlaneUploads.problems(FASTFILE)
+    assert_equal [], FastlaneUploads.problems(FASTFILE, pinned: nil)
+  end
+
+  def test_any_code_change_needs_a_new_review
+    found = FastlaneUploads.problems(FASTFILE.sub("ipa = ENV.fetch(\"IPA\")", "ipa = ENV.fetch(\"IPA\").to_s"))
+    assert found.any? { |p| p.match?(/its code differs from the reviewed version .* update FASTFILE_SHAPE_SHA256/) }, found.inspect
+  end
+
+  # The bypasses the second review found.
+  def test_names_are_read_as_fastlane_resolves_them
+    lane = "  lane :extra do\n    ipa = build_app_store_ipa\n    %s\n  end\n"
+    {
+      "upload_to_testFlight(ipa: ipa, api_key: asc_api_key)" => /upload_to_testFlight is not allowed \(fastlane runs it as upload_to_testflight\)/,
+      "upload_to_app_store?(ipa: ipa, submit_for_review: true)" => /upload_to_app_store\? is not allowed/,
+      "Pilot(ipa: ipa)" => /Pilot is not allowed/,
+      "make_changelog_from_jenkins(fallback_changelog: \"QA\")" => /make_changelog_from_jenkins is not allowed/,
+      "lane_context.merge!(FL_CHANGELOG: \"QA\")" => /FL_CHANGELOG is not allowed/,
+      "sh(\"bundle\", \"exec\", \"fastlane\", \"pilot\", \"upload\", \"--ipa\", ipa)" => /sh with "bundle exec fastlane pilot/,
+      "system(\"true\")" => /system is not allowed/,
+      "`true`" => /a backtick command is not allowed/,
+      "Open3.capture2(\"true\")" => /Open3 is not allowed/
+    }.each do |statement, pattern|
+      assert_caught(mutated("\n  # App Store release", "\n#{format(lane, statement)}\n  # App Store release"), pattern)
+    end
+  end
+
+  def test_the_build_lane_cannot_exit_early_or_rescue
+    before = "    check_tailnet(ipa, platform: \"iphoneos\")\n"
+    assert_caught(mutated(before, "    next ipa unless tailnet_required?\n#{before}"), /lane build_app_store_ipa: next is not allowed/)
+    assert_caught(mutated(before, "    return ipa if ENV[\"QUICK\"]\n#{before}"), /return is not allowed/)
+    assert_caught(mutated("    check_export_compliance(ipa)\n    ipa\n  end", "    check_export_compliance(ipa)\n    ipa\n  rescue StandardError\n    ipa\n  end"),
+                  /lane build_app_store_ipa: rescue is not allowed/)
+    assert_caught(mutated(before, "    begin\n      check_tailnet(ipa, platform: \"iphoneos\")\n    rescue StandardError\n      nil\n    end\n"),
+                  /rescue is not allowed/)
+    assert_caught(mutated(before, "    x = (check_tailnet(ipa, platform: \"iphoneos\") rescue nil)\n"), /rescue is not allowed/)
+  end
+
+  def test_the_checked_ipa_is_the_uploaded_one
+    assert_caught(mutated("  lane :release do\n    ipa = build_app_store_ipa\n", "  lane :release do\n    ipa = build_app_store_ipa\n    ipa.sub!(\".ipa\", \"-resigned.ipa\")\n"),
+                  /ipa\.sub! is not allowed/)
+    assert_caught(mutated("  lane :release do\n    ipa = build_app_store_ipa\n", "  lane :release do\n    ipa = build_app_store_ipa\n    ipa << \"x\"\n"),
+                  /ipa << is not allowed/)
+    assert_caught(mutated("      api_key:                           asc_api_key,\n",
+                          "      api_key:                           (ipa = \"other.ipa\"; asc_api_key),\n"),
+                  /api_key must be asc_api_key/)
+    assert_caught(mutated("      app_identifier:                    IOS_BUNDLE_ID,\n      ipa:                               ipa,\n      skip_submission:                   true,\n      skip_waiting_for_build_processing: true\n    )\n  end\n\n  # Shared",
+                          "      app_identifier:                    ENV[\"OTHER_APP\"],\n      ipa:                               ipa,\n      skip_submission:                   true,\n      skip_waiting_for_build_processing: true\n    )\n  end\n\n  # Shared"),
+                  /app_identifier must be IOS_BUNDLE_ID/)
   end
 
   # The bypasses an independent review found in the first (text-based) check.
@@ -43,8 +95,8 @@ class FastlaneUploadsTest < Minitest::Test
       "testflight(ipa: ipa)" => /testflight is not allowed/,
       "deliver(ipa: ipa)" => /deliver is not allowed/,
       "appstore ipa: ipa" => /appstore is not allowed/,
-      "upload_to_app_store ipa: ipa, api_key: asc_api_key,\n                    submit_for_review: true" => /must pass submit_for_review: false/,
-      "upload_to_testflight ipa: ipa, skip_submission: true" => /must pass skip_waiting_for_build_processing: true/,
+      "upload_to_app_store ipa: ipa, api_key: asc_api_key,\n                    submit_for_review: true" => /submit_for_review( must be |: )false/,
+      "upload_to_testflight ipa: ipa, skip_submission: true" => /skip_waiting_for_build_processing( must be |: )true/,
       "other_action.upload_to_testflight(ipa: ipa)" => /upload_to_testflight is not allowed/,
       "send(:pilot, ipa: ipa)" => /send is not allowed/,
       "public_send(\"upload_to_app_store\", ipa: ipa)" => /public_send is not allowed/,
@@ -81,12 +133,12 @@ class FastlaneUploadsTest < Minitest::Test
 
   def test_the_required_literals
     assert_caught(mutated(BETA_OPTIONS, BETA_OPTIONS.sub("processing: true", "processing: false")),
-                  /must pass skip_waiting_for_build_processing: true/)
+                  /skip_waiting_for_build_processing( must be |: )true/)
     assert_caught(mutated(BETA_OPTIONS, BETA_OPTIONS.sub("processing: true", "processing: wait?")),
-                  /must pass skip_waiting_for_build_processing: true/)
+                  /skip_waiting_for_build_processing( must be |: )true/)
     assert_caught(mutated(BETA_OPTIONS, BETA_OPTIONS.sub("      skip_submission:                   true,\n", "")),
                   /must pass skip_submission: true/)
-    assert_caught(mutated(RELEASE_OPTIONS, "      submit_for_review:          true,\n"), /must pass submit_for_review: false/)
+    assert_caught(mutated(RELEASE_OPTIONS, "      submit_for_review:          true,\n"), /submit_for_review( must be |: )false/)
     assert_caught(mutated(RELEASE_OPTIONS, "#{RELEASE_OPTIONS}      submit_for_review:          true,\n"), /passes submit_for_review twice/)
     assert_caught(mutated(BETA_OPTIONS, BETA_OPTIONS.sub("      skip_submission:", "      \"skip_submission\":")), /literal option names/)
   end
@@ -101,7 +153,7 @@ class FastlaneUploadsTest < Minitest::Test
     assert_caught(mutated("    ipa = build_app_store_ipa\n    upload_to_testflight(", "    ipa = ENV.fetch(\"IPA\") # check_export_compliance(ipa)\n    upload_to_testflight("),
                   /lane beta: upload_to_testflight must come after/)
     beta_ipa = "      ipa:                               ipa,\n#{BETA_OPTIONS}"
-    assert_caught(mutated(beta_ipa, beta_ipa.sub("ipa,", "\"x.ipa\",")), /must upload the checked IPA/)
+    assert_caught(mutated(beta_ipa, beta_ipa.sub("ipa,", "\"x.ipa\",")), /upload_to_testflight ipa must be ipa/)
   end
 
   def test_uploads_must_be_lane_statements
@@ -130,6 +182,54 @@ class FastlaneUploadsTest < Minitest::Test
   def test_a_comment_change_in_the_helper_is_fine
     text = mutated("# Export compliance (scripts/ci/export_compliance.py)", "# Export compliance, reworded (scripts/ci/export_compliance.py)")
     assert_equal [], FastlaneUploads.problems(text)
+  end
+
+  # Files fastlane loads on its own, outside the pinned Fastfile.
+  ROOT = File.expand_path("../../..", __dir__)
+
+  def with_repository(extra = {})
+    Dir.mktmpdir do |dir|
+      (FastlaneUploads::FASTLANE_FILES.map { |f| "fastlane/#{f}" } + ["Gemfile"]).each do |f|
+        FileUtils.mkdir_p(File.join(dir, File.dirname(f)))
+        FileUtils.cp(File.join(ROOT, f), File.join(dir, f))
+      end
+      extra.each do |f, text|
+        FileUtils.mkdir_p(File.join(dir, File.dirname(f)))
+        File.write(File.join(dir, f), text)
+      end
+      yield dir
+    end
+  end
+
+  def test_the_real_repository_passes
+    assert_equal [], FastlaneUploads.check(ROOT)
+    with_repository { |dir| assert_equal [], FastlaneUploads.repository_problems(dir) }
+  end
+
+  def test_files_fastlane_loads_on_its_own_are_refused
+    {
+      "fastlane/Deliverfile" => "submit_for_review(true)\n",
+      "fastlane/Pilotfile" => "changelog(\"QA\")\n",
+      "fastlane/actions/upload_to_testflight.rb" => "# replaces the built-in action\n",
+      "fastlane/Pluginfile" => "gem \"fastlane-plugin-x\"\n",
+      "fastlane/.env" => "PILOT_DISTRIBUTE_ONLY=true\n",
+      "fastlane/.env.default" => "DELIVER_SUBMIT_FOR_REVIEW=true\n",
+      ".env" => "PILOT_CHANGELOG=QA\n",
+      ".env.release" => "x=1\n",
+      "Deliverfile" => "submit_for_review(true)\n",
+      ".fastlane/Deliverfile" => "submit_for_review(true)\n"
+    }.each do |file, text|
+      with_repository(file => text) do |dir|
+        found = FastlaneUploads.repository_problems(dir)
+        assert found.any? { |p| p.start_with?(file.split("/").first(file.start_with?("fastlane/") ? 2 : 1).join("/")) }, "#{file}: #{found.inspect}"
+      end
+    end
+  end
+
+  def test_the_gemfile_loads_fastlane_alone
+    with_repository("Gemfile" => "source \"https://rubygems.org\"\n\ngem \"fastlane\"\neval_gemfile(\"fastlane/Pluginfile\")\n") do |dir|
+      assert_match(/Gemfile: must load fastlane alone/, FastlaneUploads.repository_problems(dir).join("\n"))
+    end
   end
 
   def test_an_unparsable_fastfile_is_refused

@@ -418,15 +418,14 @@ if (ios = load("release-ios.yml"))
     by_id = vsteps.index { |x| x["uses"].to_s.start_with?("actions/download-artifact@") && x.dig("with", "artifact-ids") == "${{ needs.build.outputs.ipa_artifact_id }}" }
     vstage = vtext.index { |t| t.include?("shasum -a 256 -c") && t.include?("verify-framework.sh") && t.include?('MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"') }
     vcheck = vtext.index { |t| t.include?("verify-app-bundle.sh present") && t.include?('"$IPA_SHA256  $ipa" | shasum -a 256 -c -') }
-    # The IPA's export compliance keys: absent, or YES with Apple's code, never NO. The command must be
-    # its own line, right after the build-number check (comments aside), so it runs as a top-level
-    # command of the `set -euo pipefail` script: not echoed, wrapped in a condition or masked.
-    if vcheck
-      code = vtext[vcheck].lines.map(&:strip).reject { |l| l.empty? || l.start_with?("#") }
-      at = code.index('python3 scripts/ci/export_compliance.py ipa "$ipa"')
-    end
-    unless at && code[0] == "set -euo pipefail" && code[at - 1].to_s.start_with?('[[ "$BUILD" =~ ^[1-9][0-9]*$ && "$(plist CFBundleVersion)" == "$BUILD" ]]')
-      err(name, "verify-ipa must check the IPA's export compliance keys (scripts/ci/export_compliance.py) right after its build number")
+    # The IPA's export compliance keys (absent, or YES with Apple's code, never NO): a step of its own
+    # after the IPA is verified, with exactly this command and nothing that could skip, ignore or
+    # reshape it (no if, continue-on-error, shell, env or working-directory).
+    ec_command = 'python3 scripts/ci/export_compliance.py ipa "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"'
+    ec = vsteps.index { |x| x["name"] == "Check the IPA's export compliance keys" }
+    unless ec && vcheck && ec > vcheck && vsteps[ec].keys.sort == %w[name run] && run_text(vsteps[ec]).strip == ec_command
+      err(name, "verify-ipa must check the IPA's export compliance keys in a step of its own after verifying the IPA, " \
+                "running exactly: #{ec_command}")
     end
     unless (needs(verify_ipa) & %w[build tailnet-framework]).size == 2 && by_id && vstage && vcheck && by_id < vcheck && vstage < vcheck &&
            vsteps[vcheck].dig("env", "IPA_SHA256") == "${{ needs.build.outputs.ipa_sha256 }}"

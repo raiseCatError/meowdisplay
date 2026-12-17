@@ -115,6 +115,9 @@ final class PrivacyManifestTests: XCTestCase {
         let spec = try String(contentsOf: Self.repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let target = try Self.iOSTargetLines(of: spec)
         let all = spec.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        // A key written with escapes could hide from the checks below.
+        XCTAssertFalse(all.contains { !$0.hasPrefix("#") && (Self.keyValue($0)?.key.contains("\\") ?? false) },
+                       "project.yml writes a key with escapes")
         for key in Self.exportComplianceKeys {
             XCTAssertEqual(all.filter { Self.mentions($0, key) }.count, target.filter { Self.keyValue($0)?.key == key }.count,
                            "only the iOS target sets \(key), as a plain key line")
@@ -133,7 +136,8 @@ final class PrivacyManifestTests: XCTestCase {
                       ["\(uses): true"], ["'\(uses)': true"], ["\(uses): YES", "\(code): \(issued)"], ["\(code): \(issued)"],
                       ["\(uses): true", "\(code):"], ["\(uses): true", "\(code): \"  \""], ["\(uses): true", "\(code): <code>"],
                       ["\(uses): true", "\(code): 9z9z9z9z"], ["\(uses): true", "\(code): $(EXPORT_CODE)"],
-                      ["\(uses): true", "\(uses): true", "\(code): \(issued)"], ["\(uses): maybe"]] {
+                      ["\(uses): true", "\(uses): true", "\(code): \(issued)"], ["\(uses): maybe"],
+                      ["\(uses): true", "\(code): \"\(issued)'"], ["\(uses): true", "\(code): \"\"\(issued)\"\""]] {
             XCTAssertNotNil(Self.exportComplianceProblem(lines, approved: issued), "\(lines)")
         }
         // Before Apple issues a code, any code is refused.
@@ -181,9 +185,9 @@ final class PrivacyManifestTests: XCTestCase {
             return value == "false" || value == "NO" ? "declares the app exempt" : "\(value) is not true"
         }
         if let value = codes.first {
-            let bare = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             guard let approved else { return "Apple has issued no code yet (APPROVED_CODE is None)" }
-            if bare != approved { return "\(value) is not the approved code" }
+            // The code as written, plain or in one pair of matching quotes.
+            if ![approved, "\"\(approved)\"", "'\(approved)'"].contains(value) { return "\(value) is not the approved code" }
         }
         switch (uses.isEmpty, codes.isEmpty) {
         case (true, true), (false, false): return nil
