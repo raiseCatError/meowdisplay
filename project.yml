@@ -591,9 +591,9 @@ targets:
         # is set, and App Store Connect asks its questions for each build: YES
         # without Apple's code is refused at upload (error 90592). Once Apple
         # issues the code, add ITSAppUsesNonExemptEncryption: true and
-        # ITSEncryptionExportComplianceCode: <code> here together. Checked by
-        # PrivacyManifestTests and scripts/ci/export_compliance.py; see
-        # fastlane/APP_STORE_LISTING.md.
+        # ITSEncryptionExportComplianceCode with it here together, and set
+        # APPROVED_CODE in scripts/ci/export_compliance.py to it. Checked by
+        # PrivacyManifestTests and that script; see fastlane/APP_STORE_LISTING.md.
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
         # "Audio, AirPlay, and Picture in Picture": required for the receiver's
         # Picture in Picture window to keep showing the stream in the background.

@@ -61,9 +61,10 @@ end
 # ITSAppUsesNonExemptEncryption nor ITSEncryptionExportComplianceCode until Apple approves the
 # encryption documentation, then both (YES and Apple's code), and never NO. Without the keys App Store
 # Connect asks the export compliance questions for the build, and the owner answers them there.
-# pilot and deliver would answer them on their own from options or PILOT_*/DELIVER_* variables
-# (pilot's default answer is "no non-exempt encryption"), so the store upload lanes pass only the
-# options that script allows, and this refuses every such variable. Runs before anything is uploaded.
+# pilot and deliver could answer them on their own from options, a changelog or PILOT_*/DELIVER_*
+# variables (pilot's default answer is "no non-exempt encryption"), so this refuses every such
+# variable, and scripts/release/check-fastlane-uploads.rb holds the upload calls to literal options
+# that never wait, distribute or submit, and this helper to its reviewed text. Runs before every upload.
 def check_export_compliance(ipa)
   overrides = ENV.keys.grep(/\A(PILOT|DELIVER)_/).sort
   unless overrides.empty?
@@ -191,7 +192,9 @@ end
 
 platform :ios do
   # Optional TestFlight path for beta testing. Not part of the normal App Store
-  # release flow; run it when a build should go to testers first.
+  # release flow; run it when a build should go to testers first. It only
+  # uploads: testers are added in App Store Connect, after the export
+  # compliance questions are answered there (scripts/release/check-fastlane-uploads.rb).
   desc "Build and upload to TestFlight"
   lane :beta do
     ipa = build_app_store_ipa
@@ -199,6 +202,7 @@ platform :ios do
       api_key:                           lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
       app_identifier:                    IOS_BUNDLE_ID,
       ipa:                               ipa,
+      skip_submission:                   true,
       skip_waiting_for_build_processing: true
     )
   end

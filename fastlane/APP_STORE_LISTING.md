@@ -309,14 +309,23 @@ answer is a maintainer/legal decision — this section does not make it.
   `ITSEncryptionExportComplianceCode: <code>` to the iOS target's
   `info.properties` in `project.yml` together, so later builds skip the
   questions.
-- Enforced by `MacTests/PrivacyManifestTests` (project.yml) and
-  `scripts/ci/export_compliance.py` (the built IPA, in the release
-  candidate's build and verify-ipa jobs and before every fastlane upload).
-- No fastlane lane answers the questions or submits: store uploads pass only
-  the options `export_compliance.py` allows (no waiting for processing, no
-  distribution, no `uses_non_exempt_encryption` or `submission_information`)
-  and refuse every `PILOT_*`/`DELIVER_*` variable. pilot would otherwise answer
-  "no non-exempt encryption" (its default) for a build without the key.
+- Checked by `MacTests/PrivacyManifestTests` (project.yml) and
+  `scripts/ci/export_compliance.py` (the built IPA: in the release candidate's
+  build and verify-ipa jobs and before every fastlane upload). Its
+  `APPROVED_CODE` is `None` until Apple issues the code; it is set in the same
+  reviewed change that adds the code to `project.yml`, and any other code is
+  refused.
+- fastlane uploads only, and never answers the questions:
+  `scripts/release/check-fastlane-uploads.rb` reads the Fastfile's parse tree
+  and allows only `upload_to_testflight` (with `skip_submission: true` and
+  `skip_waiting_for_build_processing: true`) and `upload_to_app_store` (with
+  `submit_for_review: false`), with literal options from a short list, after
+  the IPA check, and no aliases, changelogs or `PILOT_*`/`DELIVER_*`
+  variables; the upload lanes also refuse those variables at run time. pilot
+  answers "no non-exempt encryption" (its default) for a build without the
+  key if it ever reaches distribution, for example by waiting for processing
+  or with a changelog; these rules keep it from getting there. This is a
+  static check of the Fastfile as written, not a sandbox.
 
 ### What App Store Connect is likely to ask
 
