@@ -1139,9 +1139,10 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
         end
         text = run_text(step)
         err(name, "#{where} must not change directory") if text.lines.any? { |l| l.strip.match?(MOVES) }
-        # In env, before a command, or for later steps through GITHUB_ENV (however the write is grouped).
-        if (m = text.match(REDIRECTS)) && (text.include?("GITHUB_ENV") || text.lines.any? { |l| l.match?(/\bfastlane\b/i) && l.match?(REDIRECTS) })
-          err(name, "#{where} must not set #{m[0]}#{text.include?('GITHUB_ENV') ? ' for later steps' : ''}")
+        # Not in its commands at all: before the fastlane command, exported, continued over lines or
+        # written to GITHUB_ENV for later steps, however it is spelled (sixth review).
+        if (m = text.match(REDIRECTS))
+          err(name, "#{where} must not mention #{m[0]} (fastlane would read it)")
         end
       end
     end
