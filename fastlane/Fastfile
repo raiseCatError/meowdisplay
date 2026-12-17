@@ -62,13 +62,17 @@ end
 # encryption documentation, then both (YES and Apple's code), and never NO. Without the keys App Store
 # Connect asks the export compliance questions for the build, and the owner answers them there.
 # pilot and deliver could answer them on their own from options, a changelog or PILOT_*/DELIVER_*
-# variables (pilot's default answer is "no non-exempt encryption"), so this refuses every such
-# variable, and scripts/release/check-fastlane-uploads.rb holds the upload calls to literal options
-# that never wait, distribute or submit, and this helper to its reviewed text. Runs before every upload.
+# variables (pilot's default answer is "no non-exempt encryption"), so this refuses those variables
+# and a changelog in the lane context, and scripts/release/check-fastlane-uploads.rb pins the
+# Fastfile's code to its reviewed version: upload calls with options that never wait, distribute or
+# submit, and this helper as written. Runs before every upload.
 def check_export_compliance(ipa)
   overrides = ENV.keys.grep(/\A(PILOT|DELIVER)_/).sort
   unless overrides.empty?
     UI.user_error!("#{overrides.join(', ')} set: fastlane could answer export compliance or submit on its own")
+  end
+  if Actions.lane_context[SharedValues::FL_CHANGELOG]
+    UI.user_error!("a changelog is set in the lane context: pilot would wait for processing and could answer export compliance")
   end
 
   sh(<<~BASH)

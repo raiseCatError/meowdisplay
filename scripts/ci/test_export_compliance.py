@@ -109,6 +109,19 @@ class Bundles(unittest.TestCase):
                     archive.writestr("Payload/OpenSidecariOS.app/Info.plist", plist())
             self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"more than once", inner)
 
+    def test_paths_that_differ_only_in_case_are_refused(self):
+        ipa = os.path.join(self.dir.name, "case.ipa")
+        with zipfile.ZipFile(ipa, "w") as archive:
+            archive.writestr("Payload/OpenSidecariOS.app/Info.plist", plist())
+            archive.writestr("Payload/OpenSidecariOS.app/info.plist", plist(**{USES: False}))
+        self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"more than once \(case ignored\)")
+
+    def test_a_lowercase_info_plist_inside_the_app_is_checked(self):
+        ipa = make_ipa(self.dir.name, {})
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/OpenSidecariOS.app/PlugIns/W.appex/info.plist", plist(**{USES: False}))
+        self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"W\.appex/info\.plist: a bundle inside")
+
     def test_a_bundle_inside_the_app_may_not_set_either_key(self):
         for keys in ({USES: True}, {USES: False}, {CODE: "1a2b"}):
             ipa = make_ipa(self.dir.name, {}, nested={"Frameworks/MeowTailnet.framework": keys})

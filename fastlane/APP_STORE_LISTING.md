@@ -315,17 +315,29 @@ answer is a maintainer/legal decision — this section does not make it.
   `APPROVED_CODE` is `None` until Apple issues the code; it is set in the same
   reviewed change that adds the code to `project.yml`, and any other code is
   refused.
-- fastlane uploads only, and never answers the questions:
-  `scripts/release/check-fastlane-uploads.rb` reads the Fastfile's parse tree
-  and allows only `upload_to_testflight` (with `skip_submission: true` and
-  `skip_waiting_for_build_processing: true`) and `upload_to_app_store` (with
-  `submit_for_review: false`), with literal options from a short list, after
-  the IPA check, and no aliases, changelogs or `PILOT_*`/`DELIVER_*`
-  variables; the upload lanes also refuse those variables at run time. pilot
-  answers "no non-exempt encryption" (its default) for a build without the
-  key if it ever reaches distribution, for example by waiting for processing
-  or with a changelog; these rules keep it from getting there. This is a
-  static check of the Fastfile as written, not a sandbox.
+- fastlane uploads only, and never answers the questions, waits for
+  processing, distributes or submits:
+  - `scripts/release/check-fastlane-uploads.rb` pins the Fastfile's code to
+    its reviewed version (a SHA-256 of its parse tree, comments and layout
+    left out): any code change fails until the upload paths are re-reviewed
+    and the digest updated in the same change.
+  - Its rules allow only `upload_to_testflight` (with `skip_submission: true`
+    and `skip_waiting_for_build_processing: true`) and `upload_to_app_store`
+    (with `submit_for_review: false`), spelled exactly so (fastlane ignores
+    case and `?`), as lane statements with reviewed option values, after the
+    IPA check, with the IPA unchanged in between; no early exits or `rescue`
+    in lanes; no aliases, calls by name, other ways to run commands,
+    Spaceship, changelog actions, `FL_CHANGELOG` or `PILOT_*`/`DELIVER_*`
+    variables.
+  - At run time the upload lanes refuse `PILOT_*`/`DELIVER_*` variables and a
+    changelog in the lane context before checking the IPA.
+  - Why: with a changelog, pilot waits for the build to appear and updates
+    its build information despite `skip_waiting_for_build_processing`; if it
+    then reaches distribution it answers "no non-exempt encryption" (its
+    default) for a build without the key. In fastlane 2.236.1
+    `skip_submission: true` returns before that answer, which is why both
+    TestFlight uploads pass it.
+  - These are checks of the Fastfile as written, not a sandbox.
 
 ### What App Store Connect is likely to ask
 

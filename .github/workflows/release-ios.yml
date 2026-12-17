@@ -295,9 +295,6 @@ jobs:
           [[ "$(plist CFBundleIdentifier)" == com.raisecaterror.meowdisplay.ios ]] || { echo "::error::the IPA is not the iOS app"; exit 1; }
           [[ "$(plist CFBundleShortVersionString)" == "$VERSION" ]] || { echo "::error::the IPA is not version $VERSION"; exit 1; }
           [[ "$BUILD" =~ ^[1-9][0-9]*$ && "$(plist CFBundleVersion)" == "$BUILD" ]] || { echo "::error::the IPA is not build $BUILD"; exit 1; }
-          # Export compliance: neither key until Apple issues the code, then YES and the code; never NO
-          # (scripts/ci/export_compliance.py). YES without the code is refused at upload (90592).
-          python3 scripts/ci/export_compliance.py ipa "$ipa"
           # By the source, not by whether a reference was staged: a source with integrated Tailscale
           # can't pass without one.
           if [[ -e Shared/TailnetLibrary.swift || -e scripts/tailscale/pins.sh ]]; then
@@ -308,6 +305,11 @@ jobs:
             scripts/tailscale/verify-app-bundle.sh absent "${apps[0]}"
           fi
           { echo "ipa_sha256=$IPA_SHA256"; echo "build=$BUILD"; } >> "$GITHUB_OUTPUT"
+      # Export compliance, on the bytes the step above verified: neither key until Apple issues the code,
+      # then YES and that code; never NO (scripts/ci/export_compliance.py). YES without the code is
+      # refused at upload (90592). A failure here fails the job, so upload never runs.
+      - name: Check the IPA's export compliance keys
+        run: python3 scripts/ci/export_compliance.py ipa "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"
 
   # Uploads exactly the bytes verify-ipa checked; builds and signs nothing.
   upload:
