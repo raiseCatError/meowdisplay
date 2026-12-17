@@ -182,26 +182,76 @@ detach_all() { local m; for m in ${mounts[@]+"${mounts[@]}"}; do hdiutil detach 
 trap 'detach_all; rm -rf "$work"' EXIT
 can_mount=
 dmg_app() {   # NAME SOURCE_APP: pack SOURCE_APP into NAME.dmg and mount it; sets $mounted (the app)
-  local name=$1 src=$2
+  local name=$1 src=$2 try
   rm -rf "$work/dmgsrc-$name"; mkdir -p "$work/dmgsrc-$name"
   ditto "$src" "$work/dmgsrc-$name/Fake.app"
   if [[ -z $can_mount ]]; then
-    hdiutil create -quiet -fs HFS+ -format UDZO -volname probe -srcfolder "$work/dmgsrc-$name" "$work/probe.dmg"
-    mkdir -p "$work/mnt-probe"
-    if hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-probe" "$work/probe.dmg" 2>"$work/attach.err"; then
-      can_mount=yes; hdiutil detach "$work/mnt-probe" -quiet -force
+    image_step "creating the probe DMG" \
+      hdiutil create -ov -fs HFS+ -format UDZO -volname probe -srcfolder "$work/dmgsrc-$name" "$work/probe.dmg"
+    mkdir -p "$work/mnt-probe"; mounts+=("$work/mnt-probe")
+    can_mount=no
+    for try in 1 2 3; do   # CI tries three times, as image_step does; a local shell once
+      if hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-probe" "$work/probe.dmg" >/dev/null 2>"$work/attach.err"; then
+        can_mount=yes; break
+      fi
+      [[ -n ${CI:-} && $try != 3 ]] || break
+      echo "note: attaching the probe DMG failed (try $try): $(tr '\n' ' ' < "$work/attach.err" | cut -c1-200)" >&2
+      sleep $((try * 3))
+    done
+    if [[ $can_mount == yes ]]; then
+      hdiutil detach "$work/mnt-probe" -force >/dev/null || true   # EXIT tries again if this fails
     else
       # CI must check real DMGs; a sandboxed local shell may not attach disk images.
-      [[ -z ${CI:-} ]] || { cat "$work/attach.err" >&2; echo "error: cannot attach a disk image in CI" >&2; exit 1; }
-      can_mount=no; echo "note: this shell cannot attach disk images ($(tr -d '\n' < "$work/attach.err" | cut -c1-80)): checking unmounted copies"
+      [[ -z ${CI:-} ]] || { cat "$work/attach.err" >&2; image_diagnostics; echo "error: cannot attach a disk image in CI" >&2; exit 1; }
+      echo "note: this shell cannot attach disk images ($(tr -d '\n' < "$work/attach.err" | cut -c1-80)): checking unmounted copies"
     fi
   fi
   if [[ $can_mount == no ]]; then mounted="$work/dmgsrc-$name/Fake.app"; return; fi
-  hdiutil create -quiet -fs HFS+ -format UDZO -volname "$name" -srcfolder "$work/dmgsrc-$name" "$work/$name.dmg"
-  mkdir -p "$work/mnt-$name"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-$name" "$work/$name.dmg"
-  mounts+=("$work/mnt-$name")
-  mounted="$work/mnt-$name/Fake.app"
+  image_step "creating the $name DMG" \
+    hdiutil create -ov -fs HFS+ -format UDZO -volname "$name" -srcfolder "$work/dmgsrc-$name" "$work/$name.dmg"
+  attach_dmg "$name"
+}
+attach_dmg() {   # NAME: mount NAME.dmg read-only at mnt-NAME; sets $mounted (the app)
+  [[ $can_mount == yes ]] || { mounted="$work/dmgsrc-$1/Fake.app"; return 0; }
+  mkdir -p "$work/mnt-$1"; mounts+=("$work/mnt-$1")   # registered first: EXIT detaches a half-made mount
+  image_step "attaching the $1 DMG" \
+    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-$1" "$work/$1.dmg"
+  mounted="$work/mnt-$1/Fake.app"
+  still_mounted "$1"
+}
+# Making and attaching an image is setup, not a check: hosted runners fail one now and then
+# (silently, with -quiet), so each is tried three times, its error shown. The checks run once.
+image_step() {   # WHAT COMMAND...
+  local what=$1 try; shift
+  for try in 1 2 3; do
+    "$@" >/dev/null 2>"$work/image-step.err" && return 0
+    echo "note: $what failed (try $try): $(tr '\n' ' ' < "$work/image-step.err" | cut -c1-200)" >&2
+    [[ $try == 3 ]] || sleep $((try * 3))
+  done
+  image_diagnostics
+  echo "error: $what failed three times" >&2
+  exit 1
+}
+image_diagnostics() {
+  { hdiutil info; mount
+    log show --last 5m --style compact \
+      --predicate 'process == "diskarbitrationd" OR process BEGINSWITH "diskimage"' | tail -n 80
+  } >&2 2>&1 || true
+}
+# A case on a DMG counts only while the image is still mounted: a mount that went away fails the
+# check for the wrong reason ("not a Mac app"). Hosted runners have dropped one mid-run, so every
+# image, the intact ones too, stays attached only while its own cases are checked.
+still_mounted() {   # NAME: the DMG mounted as NAME must still show its app
+  [[ $can_mount == yes ]] || return 0
+  [[ -d "$work/mnt-$1/Fake.app/Contents" ]] && return 0
+  echo "error: the $1 DMG's mount at $work/mnt-$1 went away during the test" >&2
+  image_diagnostics
+  exit 1
+}
+done_dmg() {   # NAME: its case was checked with the image mounted; detach it
+  still_mounted "$1"
+  [[ $can_mount == yes ]] || return 0
+  hdiutil detach "$work/mnt-$1" -quiet -force || true
 }
 shipped() { MEOW_TAILNET_REFERENCE="$work/b" "$here/verify-shipped-app.sh" "$@"; }
 ref() {   # a reference kept apart from the build that was embedded
@@ -211,49 +261,59 @@ ref() {   # a reference kept apart from the build that was embedded
 ref; fresh
 cp -R "$app" "$work/signed.app"; sign_app "$work/signed.app"
 dmg_app good "$work/signed.app"; good=$mounted
-MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good" >/dev/null ||
-  { MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good"; echo "error: the intact signed DMG does not verify" >&2; exit 1; }
+if ! intact=$(MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good" 2>&1); then
+  still_mounted good; printf '%s\n' "$intact" >&2; echo "error: the intact signed DMG does not verify" >&2; exit 1
+fi
 cp -R "$work/products/Plain.app" "$work/plain-signed.app"; sign_app "$work/plain-signed.app"
 dmg_app plain "$work/plain-signed.app"; plain=$mounted
-"$here/verify-shipped-app.sh" "$plain" >/dev/null || { echo "error: a DMG without MeowTailnet and no reference fails" >&2; exit 1; }
+"$here/verify-shipped-app.sh" "$plain" >/dev/null || { still_mounted plain; echo "error: a DMG without MeowTailnet and no reference fails" >&2; exit 1; }
 caught "a DMG app with MeowTailnet and no reference" "$here/verify-shipped-app.sh" "$good"
 caught "a DMG app without the framework" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$plain"
+still_mounted good; done_dmg plain
 cp -R "$work/ref" "$work/ref-damaged"
 printf 'x' >> "$work/ref-damaged/MeowTailnet.xcframework/macos-arm64_x86_64/MeowTailnet.framework/Versions/A/Resources/PrivacyInfo.xcprivacy"
 caught "a DMG checked against a damaged reference" env MEOW_TAILNET_REFERENCE="$work/ref-damaged" "$here/verify-shipped-app.sh" "$good"
+done_dmg good
 fw_bin=Contents/Frameworks/MeowTailnet.framework/Versions/A/MeowTailnet
 cp -R "$work/signed.app" "$work/replaced.app"
 cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/replaced.app/$fw_bin"; sign_app "$work/replaced.app"
 dmg_app replaced "$work/replaced.app"
 caught "a DMG whose framework binary was replaced, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg replaced
 cp -R "$work/signed.app" "$work/patched.app"
 perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/' "$work/patched.app/$fw_bin"; sign_app "$work/patched.app"
 dmg_app patched "$work/patched.app"
 caught "a DMG whose framework code was changed, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg patched
 cp -R "$work/signed.app" "$work/truncated.app"
 head -c 1048576 "$work/signed.app/$fw_bin" > "$work/truncated.app/$fw_bin"
 dmg_app truncated "$work/truncated.app"
 caught "a DMG with a damaged framework binary" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg truncated
 cp -R "$work/signed.app" "$work/tampered.app"
 printf '\n' >> "$work/tampered.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/Resources/NOTICES.txt"
 dmg_app tampered "$work/tampered.app"
 caught "a DMG whose notices changed after signing" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg tampered
 cp -R "$work/signed.app" "$work/misplaced.app"
 mkdir -p "$work/misplaced.app/Contents/Resources"
 mv "$work/misplaced.app/Contents/Frameworks/MeowTailnet.framework" "$work/misplaced.app/Contents/Resources/"
 sign_app "$work/misplaced.app"
 dmg_app misplaced "$work/misplaced.app"
 caught "a DMG with the framework outside Contents/Frameworks" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg misplaced
 cp -R "$work/signed.app" "$work/flat.app"
 fwd="$work/flat.app/Contents/Frameworks/MeowTailnet.framework"
 rm "$fwd/MeowTailnet" && cp "$fwd/Versions/A/MeowTailnet" "$fwd/MeowTailnet"; sign_app "$work/flat.app"
 dmg_app flat "$work/flat.app"
 caught "a DMG whose framework lost its versioned layout" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg flat
 cp -R "$work/signed.app" "$work/noruntime.app"
 codesign -f -s - --timestamp=none "$work/noruntime.app/Contents/Frameworks/MeowTailnet.framework" >/dev/null 2>&1
 codesign -f -s - --options runtime --timestamp=none "$work/noruntime.app" >/dev/null 2>&1
 dmg_app noruntime "$work/noruntime.app"
 caught "a DMG whose framework lacks the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg noruntime
 # The runtime on the host's architecture only: the x86_64 slice from the copy signed without it.
 cp -R "$work/signed.app" "$work/mixed.app"
 lipo -thin arm64 "$work/signed.app/$fw_bin" -output "$work/mixed-arm64"
@@ -262,9 +322,13 @@ lipo -create "$work/mixed-arm64" "$work/mixed-x86_64" -output "$work/mixed.app/$
 codesign -f -s - --options runtime --timestamp=none "$work/mixed.app" >/dev/null 2>&1
 dmg_app mixed "$work/mixed.app"
 caught_with "a DMG whose framework lacks the hardened runtime on x86_64 only" "x86_64 code is signed without the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg mixed
 dmg_app unsigned "$app"
 caught "an unsigned app in a DMG" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg unsigned
+attach_dmg good; good=$mounted   # the same intact image, attached again
 ok_digest=$(MEOW_TAILNET_CHECKED_BY_DIGEST=1 "$here/verify-shipped-app.sh" "$good") ||
-  { echo "error: the digest-proven path refuses an intact DMG" >&2; exit 1; }
+  { still_mounted good; echo "error: the digest-proven path refuses an intact DMG" >&2; exit 1; }
+done_dmg good
 echo "ok shipped: $ok_digest"
 echo "ok packaging checks: $passed damaged builds caught, intact ones pass (DMGs mounted: $can_mount)"
