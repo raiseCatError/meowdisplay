@@ -153,10 +153,14 @@ class Bundles(unittest.TestCase):
             text = path.read_bytes()
             if b"\0" in text[:8192]:
                 continue
-            for number, line in enumerate(text.decode("utf-8", errors="replace").split("\n"), 1):
-                stripped = line.lstrip()
-                if not stripped.startswith(("#", "//")) and uploads.search(line):
-                    found.append(f"{name}:{number}: {line.strip()}")
+            # The whole file at once, comment lines blanked, so an argument list split across lines
+            # ("fastlane",\n "pilot") is seen too (fifth review).
+            lines = [("" if line.lstrip().startswith(("#", "//")) else line)
+                     for line in text.decode("utf-8", errors="replace").split("\n")]
+            content = "\n".join(lines)
+            for match in uploads.finditer(content):
+                number = content.count("\n", 0, match.start()) + 1
+                found.append(f"{name}:{number}: {lines[number - 1].strip()}")
         self.assertEqual(found, [])
 
     def test_the_upload_scan_sees_argument_lists_and_apis(self):
@@ -167,6 +171,7 @@ class Bundles(unittest.TestCase):
                      "Spaceship::ConnectAPI::Build.get(build_id: id)",
                      'patch("builds/#{id}", attributes: { usesNonExemptEncryption: false })']:
             self.assertRegex(line, pattern)
+        self.assertRegex('exec "bundle", "exec", "fastlane",\n     "pilot", "upload", "--ipa", ipa', pattern)
 
     def test_a_lowercase_info_plist_inside_the_app_is_checked(self):
         ipa = make_ipa(self.dir.name, {})

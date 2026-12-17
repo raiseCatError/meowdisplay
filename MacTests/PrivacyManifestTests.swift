@@ -115,8 +115,10 @@ final class PrivacyManifestTests: XCTestCase {
         let spec = try String(contentsOf: Self.repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let target = try Self.iOSTargetLines(of: spec)
         let all = spec.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        // A key written with escapes (in a block or a flow mapping) could hide from the checks below.
-        XCTAssertFalse(all.contains { !$0.hasPrefix("#") && $0.contains("\\") }, "project.yml writes escapes")
+        // A key spelled with YAML's character escapes (\x, \u, \U) could hide from the checks below; a
+        // line-continuation backslash in a script is fine.
+        XCTAssertFalse(all.contains { !$0.hasPrefix("#") && $0.range(of: #"\\[xuU]"#, options: .regularExpression) != nil },
+                       "project.yml writes character escapes")
         for key in Self.exportComplianceKeys {
             XCTAssertEqual(all.filter { Self.mentions($0, key) }.count, target.filter { Self.keyValue($0)?.key == key }.count,
                            "only the iOS target sets \(key), as a plain key line")

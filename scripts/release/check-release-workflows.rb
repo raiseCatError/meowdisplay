@@ -1122,6 +1122,9 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
   (doc["jobs"] || {}).each do |id, job|
     runs_lane = steps(job).any? { |step| run_text(step).match?(/\bfastlane\b/i) }
     if runs_lane
+      if (m = doc["env"].to_h.keys.join(" ").match(REDIRECTS))
+        err(name, "job #{id}: runs fastlane, so its workflow's environment must not set #{m[0]}")
+      end
       if [job, doc].any? { |d| d.dig("defaults", "run").is_a?(Hash) && d.dig("defaults", "run").key?("working-directory") }
         err(name, "job #{id}: runs fastlane, so it and its workflow must not set a default working-directory")
       end
@@ -1136,9 +1139,9 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
         end
         text = run_text(step)
         err(name, "#{where} must not change directory") if text.lines.any? { |l| l.strip.match?(MOVES) }
-        text.lines.each do |line|
-          m = line.include?("GITHUB_ENV") && line.match(REDIRECTS)
-          err(name, "#{where} must not set #{m[0]} for later steps") if m
+        # In env, before a command, or for later steps through GITHUB_ENV (however the write is grouped).
+        if (m = text.match(REDIRECTS)) && (text.include?("GITHUB_ENV") || text.lines.any? { |l| l.match?(/\bfastlane\b/i) && l.match?(REDIRECTS) })
+          err(name, "#{where} must not set #{m[0]}#{text.include?('GITHUB_ENV') ? ' for later steps' : ''}")
         end
       end
     end
