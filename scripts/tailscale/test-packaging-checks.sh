@@ -202,6 +202,22 @@ dmg_app() {   # NAME SOURCE_APP: pack SOURCE_APP into NAME.dmg and mount it; set
   hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-$name" "$work/$name.dmg"
   mounts+=("$work/mnt-$name")
   mounted="$work/mnt-$name/Fake.app"
+  still_mounted "$name"
+}
+# A case on a DMG counts only while the image is still mounted: a mount that went away fails the
+# check for the wrong reason ("not a Mac app"). Hosted runners have dropped one mid-run, so each
+# damaged image is detached once its case is checked, and only the two intact ones stay attached.
+still_mounted() {   # NAME: the DMG mounted as NAME must still show its app
+  [[ $can_mount == yes ]] || return 0
+  [[ -d "$work/mnt-$1/Fake.app/Contents" ]] && return 0
+  echo "error: the $1 DMG's mount at $work/mnt-$1 went away during the test" >&2
+  hdiutil info >&2 || true; mount >&2 || true
+  exit 1
+}
+done_dmg() {   # NAME: its case was checked with the image mounted; detach it
+  still_mounted "$1"
+  [[ $can_mount == yes ]] || return 0
+  hdiutil detach "$work/mnt-$1" -quiet -force || true
 }
 shipped() { MEOW_TAILNET_REFERENCE="$work/b" "$here/verify-shipped-app.sh" "$@"; }
 ref() {   # a reference kept apart from the build that was embedded
@@ -218,42 +234,51 @@ dmg_app plain "$work/plain-signed.app"; plain=$mounted
 "$here/verify-shipped-app.sh" "$plain" >/dev/null || { echo "error: a DMG without MeowTailnet and no reference fails" >&2; exit 1; }
 caught "a DMG app with MeowTailnet and no reference" "$here/verify-shipped-app.sh" "$good"
 caught "a DMG app without the framework" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$plain"
+still_mounted good; done_dmg plain
 cp -R "$work/ref" "$work/ref-damaged"
 printf 'x' >> "$work/ref-damaged/MeowTailnet.xcframework/macos-arm64_x86_64/MeowTailnet.framework/Versions/A/Resources/PrivacyInfo.xcprivacy"
 caught "a DMG checked against a damaged reference" env MEOW_TAILNET_REFERENCE="$work/ref-damaged" "$here/verify-shipped-app.sh" "$good"
+still_mounted good
 fw_bin=Contents/Frameworks/MeowTailnet.framework/Versions/A/MeowTailnet
 cp -R "$work/signed.app" "$work/replaced.app"
 cp "$xcf/ios-arm64-simulator/MeowTailnet.framework/MeowTailnet" "$work/replaced.app/$fw_bin"; sign_app "$work/replaced.app"
 dmg_app replaced "$work/replaced.app"
 caught "a DMG whose framework binary was replaced, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg replaced
 cp -R "$work/signed.app" "$work/patched.app"
 perl -0777 -pi -e 's/main\.recvAcceptRecord/main.recvAcceptRecorX/' "$work/patched.app/$fw_bin"; sign_app "$work/patched.app"
 dmg_app patched "$work/patched.app"
 caught "a DMG whose framework code was changed, then re-signed" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg patched
 cp -R "$work/signed.app" "$work/truncated.app"
 head -c 1048576 "$work/signed.app/$fw_bin" > "$work/truncated.app/$fw_bin"
 dmg_app truncated "$work/truncated.app"
 caught "a DMG with a damaged framework binary" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg truncated
 cp -R "$work/signed.app" "$work/tampered.app"
 printf '\n' >> "$work/tampered.app/Contents/Frameworks/MeowTailnet.framework/Versions/A/Resources/NOTICES.txt"
 dmg_app tampered "$work/tampered.app"
 caught "a DMG whose notices changed after signing" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg tampered
 cp -R "$work/signed.app" "$work/misplaced.app"
 mkdir -p "$work/misplaced.app/Contents/Resources"
 mv "$work/misplaced.app/Contents/Frameworks/MeowTailnet.framework" "$work/misplaced.app/Contents/Resources/"
 sign_app "$work/misplaced.app"
 dmg_app misplaced "$work/misplaced.app"
 caught "a DMG with the framework outside Contents/Frameworks" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg misplaced
 cp -R "$work/signed.app" "$work/flat.app"
 fwd="$work/flat.app/Contents/Frameworks/MeowTailnet.framework"
 rm "$fwd/MeowTailnet" && cp "$fwd/Versions/A/MeowTailnet" "$fwd/MeowTailnet"; sign_app "$work/flat.app"
 dmg_app flat "$work/flat.app"
 caught "a DMG whose framework lost its versioned layout" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg flat
 cp -R "$work/signed.app" "$work/noruntime.app"
 codesign -f -s - --timestamp=none "$work/noruntime.app/Contents/Frameworks/MeowTailnet.framework" >/dev/null 2>&1
 codesign -f -s - --options runtime --timestamp=none "$work/noruntime.app" >/dev/null 2>&1
 dmg_app noruntime "$work/noruntime.app"
 caught "a DMG whose framework lacks the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg noruntime
 # The runtime on the host's architecture only: the x86_64 slice from the copy signed without it.
 cp -R "$work/signed.app" "$work/mixed.app"
 lipo -thin arm64 "$work/signed.app/$fw_bin" -output "$work/mixed-arm64"
@@ -262,8 +287,11 @@ lipo -create "$work/mixed-arm64" "$work/mixed-x86_64" -output "$work/mixed.app/$
 codesign -f -s - --options runtime --timestamp=none "$work/mixed.app" >/dev/null 2>&1
 dmg_app mixed "$work/mixed.app"
 caught_with "a DMG whose framework lacks the hardened runtime on x86_64 only" "x86_64 code is signed without the hardened runtime" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg mixed
 dmg_app unsigned "$app"
 caught "an unsigned app in a DMG" env MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$mounted"
+done_dmg unsigned
+still_mounted good
 ok_digest=$(MEOW_TAILNET_CHECKED_BY_DIGEST=1 "$here/verify-shipped-app.sh" "$good") ||
   { echo "error: the digest-proven path refuses an intact DMG" >&2; exit 1; }
 echo "ok shipped: $ok_digest"
