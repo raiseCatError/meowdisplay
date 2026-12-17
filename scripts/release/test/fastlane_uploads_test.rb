@@ -226,6 +226,66 @@ class FastlaneUploadsTest < Minitest::Test
     end
   end
 
+  # Appfile and Matchfile are Ruby that fastlane evaluates when an action reads its options, after the
+  # helper's run-time checks (the third review set PILOT_CHANGELOG this way).
+  def test_appfile_and_matchfile_are_pinned
+    appfile = File.read(File.join(ROOT, "fastlane/Appfile"))
+    matchfile = File.read(File.join(ROOT, "fastlane/Matchfile"))
+    {
+      "fastlane/Appfile" => appfile + "for_lane(:upload_verified_ipa) do\n  ENV[\"PILOT_CHANGELOG\"] = \"QA\"\nend\n",
+      "fastlane/Matchfile" => matchfile + "ENV[\"DELIVER_SUBMIT_FOR_REVIEW\"] = \"true\"\n"
+    }.each do |file, text|
+      with_repository(file => text) do |dir|
+        assert_match(/#{file}: its code differs from the reviewed version/, FastlaneUploads.repository_problems(dir).join("\n"))
+      end
+    end
+    with_repository("fastlane/Appfile" => "# a comment\n#{appfile}") { |dir| assert_equal [], FastlaneUploads.repository_problems(dir) }
+    with_repository do |dir|
+      File.delete(File.join(dir, "fastlane/Matchfile"))
+      assert_match(%r{fastlane/Matchfile: missing}, FastlaneUploads.repository_problems(dir).join("\n"))
+    end
+  end
+
+  # Replaces a singleton method for the block (minitest/mock is not bundled with every Ruby).
+  def replacing(object, name, body)
+    original = object.method(name)
+    object.define_singleton_method(name, &body)
+    yield
+  ensure
+    object.define_singleton_method(name, original)
+  end
+
+  def test_names_are_compared_case_insensitively
+    base = (FastlaneUploads::FASTLANE_FILES.map { |f| "fastlane/#{f}" } + ["Gemfile"])
+    {
+      "Fastlane/actions/upload_to_testflight.rb" => %r{Fastlane/actions: not a reviewed},
+      "FASTLANE/Deliverfile" => %r{FASTLANE/Deliverfile: not a reviewed},
+      "fastlane/deliverfile" => %r{fastlane/deliverfile: not a reviewed},
+      "fastlane/fastfile" => %r{fastlane/fastfile: not a reviewed},
+      "DELIVERFILE" => /DELIVERFILE: fastlane may load it/,
+      ".ENV" => /\.ENV: fastlane may load it/,
+      ".Fastlane/Deliverfile" => /\.Fastlane: fastlane may load it/
+    }.each do |file, pattern|
+      replacing(FastlaneUploads, :repository_files, ->(_root) { base + [file] }) do
+        with_repository { |dir| assert_match(pattern, FastlaneUploads.repository_problems(dir).join("\n"), file) }
+      end
+    end
+  end
+
+  def test_what_fastlane_writes_is_allowed
+    with_repository("fastlane/README.md" => "generated\n", "fastlane/report.xml" => "<x/>\n") do |dir|
+      assert_equal [], FastlaneUploads.repository_problems(dir)
+    end
+  end
+
+  def test_a_copy_without_git_is_read_from_the_folder
+    with_repository("fastlane/Pilotfile" => "changelog(\"QA\")\n") do |dir|
+      replacing(IO, :popen, ->(*) { raise Errno::ENOENT, "git" }) do
+        assert_match(%r{fastlane/Pilotfile}, FastlaneUploads.repository_problems(dir).join("\n"))
+      end
+    end
+  end
+
   def test_the_gemfile_loads_fastlane_alone
     with_repository("Gemfile" => "source \"https://rubygems.org\"\n\ngem \"fastlane\"\neval_gemfile(\"fastlane/Pluginfile\")\n") do |dir|
       assert_match(/Gemfile: must load fastlane alone/, FastlaneUploads.repository_problems(dir).join("\n"))

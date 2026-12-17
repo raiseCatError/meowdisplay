@@ -28,8 +28,10 @@
 #
 # 3. Nothing else fastlane loads on its own changes the uploads: fastlane/ holds only the reviewed files
 #    (no Deliverfile, which upload_to_app_store reads, no Pilotfile, actions/ folder that could replace
-#    an action, Pluginfile or .env files), the repository root and .fastlane/ hold none of those
-#    either, and the Gemfile loads fastlane alone (no plugins).
+#    an action, Pluginfile or .env files), Appfile and Matchfile (Ruby, evaluated as actions read
+#    their options) are pinned like the Fastfile, the repository root and .fastlane/ hold none of
+#    those either (names compared case-insensitively), and the Gemfile loads fastlane alone.
+#    Workflows run only the reviewed lanes (scripts/release/check-release-workflows.rb).
 #
 # Usage: check-fastlane-uploads.rb [repository root]   (exit 1 with every problem listed)
 
@@ -69,10 +71,19 @@ module FastlaneUploads
   FORBIDDEN_TEXT = /\A(PILOT|DELIVER)_|FL_CHANGELOG|\baltool\b|iTMSTransporter|
                     \bfastlane\s+(run\s+)?(pilot|deliver|upload_to_testflight|upload_to_app_store|testflight|appstore)\b/xi
   ALLOWED_REQUIRES = %w[shellwords].freeze
-  # The files fastlane/ may hold, and the ones fastlane would also read from the root or .fastlane/.
+  # The files fastlane/ may hold: the reviewed ones, documents, and what fastlane writes there and never
+  # reads back (git-ignored, but listed for a copy that isn't a checkout). Names fastlane would also
+  # read from the root or .fastlane/. Both compared case-insensitively, as on a default macOS volume.
   FASTLANE_FILES = %w[Appfile Fastfile Matchfile APP_REVIEW.md APP_STORE_LISTING.md PLAY_STORE_LISTING.md].freeze
+  FASTLANE_OUTPUTS = %w[README.md report.xml Preview.html screenshots test_output].freeze
   CONFIG_FILES = /\A(Deliverfile|Pilotfile|Pluginfile|Fastfile|Appfile|Matchfile|Gymfile|Scanfile|Snapfile|Precheckfile|
-                   Screengrabfile|Supplyfile|\.env.*|actions|\.fastlane)\z/x
+                   Screengrabfile|Supplyfile|\.env.*|actions|\.fastlane|fastlane)\z/xi
+  # Appfile and Matchfile are Ruby too, evaluated when an action reads its options (after the
+  # helper's run-time checks): their parse trees are pinned like the Fastfile's.
+  CONFIG_SHAPE_SHA256 = {
+    "Appfile" => "d09becd1869a3fef17833bcc9a105cd237ec7a1bf668174542c9a91c46fec71a",
+    "Matchfile" => "637849b412f6fe2d1218c896acc7aec9b020f147a69324bc231dc42da875e124"
+  }.freeze
   CHECK = "check_export_compliance"
   BUILD = "build_app_store_ipa"
 
@@ -320,24 +331,40 @@ module FastlaneUploads
   # The repository's files (tracked, or new and not ignored: a git-ignored local .env is the developer's
   # own environment, not the repository's), or every file when root is not a git checkout.
   def repository_files(root)
-    listed = IO.popen(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                      err: File::NULL, &:read)
-    return listed.split("\0") if $?.success?
+    begin
+      listed = IO.popen(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                        err: File::NULL, &:read)
+      return listed.split("\0") if $?.success?
+    rescue SystemCallError
+      nil # no git: read the folder
+    end
 
-    Dir.glob("**/*", File::FNM_DOTMATCH, base: root).reject { |f| File.basename(f).match?(/\A\.\.?\z/) }
+    Dir.glob("**/*", File::FNM_DOTMATCH, base: root).select { |f| File.file?(File.join(root, f)) }
   end
 
   # Files fastlane loads without the Fastfile naming them.
   def repository_problems(root)
     problems = []
     files = repository_files(root)
-    files.filter_map { |f| f.delete_prefix("fastlane/").split("/").first if f.start_with?("fastlane/") }.uniq.sort.each do |name|
-      problems << "fastlane/#{name}: not a reviewed fastlane file (fastlane may load it on its own)" unless FASTLANE_FILES.include?(name)
+    files.map { |f| f.split("/").first(2) }.select { |top, _| top.casecmp?("fastlane") }.uniq.sort.each do |top, name|
+      next if top == "fastlane" && name && (FASTLANE_FILES + FASTLANE_OUTPUTS).include?(name)
+
+      problems << "#{top}/#{name}: not a reviewed fastlane file (fastlane may load it on its own)"
     end
     files.map { |f| f.split("/").first }.uniq.sort.each do |name|
       next if name == "fastlane" || !name.match?(CONFIG_FILES)
 
       problems << "#{name}: fastlane may load it from the repository root on its own"
+    end
+    CONFIG_SHAPE_SHA256.each do |name, pinned|
+      path = File.join(root, "fastlane", name)
+      tree = File.file?(path) ? Ripper.sexp(File.read(path, encoding: "UTF-8")) : nil
+      if tree.nil?
+        problems << "fastlane/#{name}: missing or not Ruby"
+      elsif digest(tree) != pinned
+        problems << "fastlane/#{name}: its code differs from the reviewed version (parse-tree SHA-256 #{digest(tree)}, " \
+                    "reviewed #{pinned}). Re-review it (it sets action options), then update CONFIG_SHAPE_SHA256"
+      end
     end
     gems = File.read(File.join(root, "Gemfile"), encoding: "UTF-8").lines.map(&:strip).reject { |l| l.empty? || l.start_with?("#") }
     unless gems == ['source "https://rubygems.org"', 'gem "fastlane"']

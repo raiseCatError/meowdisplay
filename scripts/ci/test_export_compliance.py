@@ -116,6 +116,41 @@ class Bundles(unittest.TestCase):
             archive.writestr("Payload/OpenSidecariOS.app/info.plist", plist(**{USES: False}))
         self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"more than once \(case ignored\)")
 
+    def test_an_app_folder_spelled_two_ways_is_refused(self):
+        ipa = make_ipa(self.dir.name, {})
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("payload/OpenSidecariOS.app/PlugIns/W.appex/Info.plist", plist(**{USES: False}))
+        self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"spelled more than one way")
+
+    def test_a_lowercase_payload_folder_is_refused(self):
+        ipa = os.path.join(self.dir.name, "lower.ipa")
+        with zipfile.ZipFile(ipa, "w") as archive:
+            archive.writestr("payload/OpenSidecariOS.app/Info.plist", plist())
+        self.assertRegex("\n".join(ec.ipa_problems(ipa)), r"spelled more than one way")
+
+    def test_no_other_code_uploads_to_app_store_connect(self):
+        # Every store upload goes through the checked Fastfile lanes (check-fastlane-uploads.rb).
+        uploads = re.compile(r"\baltool\b|iTMSTransporter|\bupload_to_(testflight|app_store)\b|"
+                             r"\bfastlane\s+(run\s+)?(pilot|deliver|testflight|appstore)\b|upload-testflight|"
+                             r"app-store-connect-action", re.IGNORECASE)
+        # The Fastfile, and the checks that name these tools to refuse them.
+        reviewed = {"fastlane/Fastfile", "scripts/release/check-fastlane-uploads.rb",
+                    "scripts/release/check-release-workflows.rb", "scripts/ci/test_export_compliance.py"}
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
+        found = []
+        for name in listed.decode().split("\0"):
+            path = ROOT / name
+            if not name or name in reviewed or name.endswith(".md") or "/test/" in name or not path.is_file():
+                continue
+            text = path.read_bytes()
+            if b"\0" in text[:8192]:
+                continue
+            for number, line in enumerate(text.decode("utf-8", errors="replace").split("\n"), 1):
+                stripped = line.lstrip()
+                if not stripped.startswith(("#", "//")) and uploads.search(line):
+                    found.append(f"{name}:{number}: {line.strip()}")
+        self.assertEqual(found, [])
+
     def test_a_lowercase_info_plist_inside_the_app_is_checked(self):
         ipa = make_ipa(self.dir.name, {})
         with zipfile.ZipFile(ipa, "a") as archive:
