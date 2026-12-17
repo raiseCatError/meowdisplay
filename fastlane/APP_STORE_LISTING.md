@@ -333,8 +333,12 @@ answer is a maintainer/legal decision — this section does not make it.
     fastlane evaluates when an action reads its options) the same way, and
     refuses other files fastlane loads on its own (a Deliverfile, Pilotfile,
     Pluginfile, `actions/` folder or `.env` file) and a Gemfile with more
-    than fastlane. `scripts/release/check-release-workflows.rb` allows only
-    the reviewed lanes in workflows and no other upload tool.
+    than fastlane, and any fastlane folder or configuration file outside
+    `fastlane/`. `scripts/release/check-release-workflows.rb` allows only
+    the reviewed lanes in workflows and no other upload tool, run from the
+    repository root with no Bundler, Ruby or fastlane overrides;
+    `scripts/ci/test_export_compliance.py` refuses upload tools, fastlane's
+    upload classes, Spaceship and the encryption answer field anywhere else.
   - At run time the upload lanes refuse `PILOT_*`/`DELIVER_*` variables and a
     changelog in the lane context before checking the IPA.
   - Why: with a changelog, pilot waits for the build to appear and updates

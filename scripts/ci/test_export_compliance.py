@@ -41,6 +41,16 @@ def approved(code=ISSUED):
     return mock.patch.object(ec, "APPROVED_CODE", code)
 
 
+# Store uploads and export compliance answers outside the reviewed Fastfile: the upload tools, also as
+# separate arguments ("fastlane", "pilot"), through fastlane's own classes or Spaceship, and the App
+# Store Connect field that holds the answer (fourth review, S1).
+UPLOADS = re.compile(r"\baltool\b|iTMSTransporter|\bupload_to_(testflight|app_store)\b|"
+                     r"\bfastlane\s+(run\s+)?(pilot|deliver|testflight|appstore)\b|upload-testflight|"
+                     r"app-store-connect-action|[\"']fastlane[\"']\s*,\s*([\"']run[\"']\s*,\s*)?[\"'](pilot|deliver|testflight|appstore)\b|"
+                     r"\b(Pilot|Deliver)::|\bSpaceship\b|\busesNonExemptEncryption\b|\buses_non_exempt_encryption\b",
+                     re.IGNORECASE)
+
+
 class InfoPlistKeys(unittest.TestCase):
     VALID = [{}, {USES: True, CODE: ISSUED}]
     INVALID = {
@@ -130,9 +140,7 @@ class Bundles(unittest.TestCase):
 
     def test_no_other_code_uploads_to_app_store_connect(self):
         # Every store upload goes through the checked Fastfile lanes (check-fastlane-uploads.rb).
-        uploads = re.compile(r"\baltool\b|iTMSTransporter|\bupload_to_(testflight|app_store)\b|"
-                             r"\bfastlane\s+(run\s+)?(pilot|deliver|testflight|appstore)\b|upload-testflight|"
-                             r"app-store-connect-action", re.IGNORECASE)
+        uploads = UPLOADS
         # The Fastfile, and the checks that name these tools to refuse them.
         reviewed = {"fastlane/Fastfile", "scripts/release/check-fastlane-uploads.rb",
                     "scripts/release/check-release-workflows.rb", "scripts/ci/test_export_compliance.py"}
@@ -150,6 +158,15 @@ class Bundles(unittest.TestCase):
                 if not stripped.startswith(("#", "//")) and uploads.search(line):
                     found.append(f"{name}:{number}: {line.strip()}")
         self.assertEqual(found, [])
+
+    def test_the_upload_scan_sees_argument_lists_and_apis(self):
+        pattern = UPLOADS
+        for line in ['exec "bundle", "exec", "fastlane", "pilot", "distribute"',
+                     "system('fastlane', 'deliver', '--submit_for_review')",
+                     "Pilot::BuildManager.new.distribute(config)",
+                     "Spaceship::ConnectAPI::Build.get(build_id: id)",
+                     'patch("builds/#{id}", attributes: { usesNonExemptEncryption: false })']:
+            self.assertRegex(line, pattern)
 
     def test_a_lowercase_info_plist_inside_the_app_is_checked(self):
         ipa = make_ipa(self.dir.name, {})
