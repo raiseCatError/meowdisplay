@@ -1109,11 +1109,39 @@ STORE_UPLOAD = /\b(pilot|deliver|altool|iTMSTransporter|upload_to_testflight|upl
                 upload-testflight/xi
 UPLOAD_ACTION = /#{STORE_UPLOAD}|app-store-connect|appstore-connect|fastlane/i
 
+# fastlane reads the Fastfile, Appfile and Gemfile it finds from the working directory, and Bundler,
+# Ruby and fastlane take settings from the environment: a job that runs a lane changes neither (fourth
+# review, B1: a second fastlane/ folder plus a working-directory would run an unreviewed Fastfile).
+REDIRECTS = /\b(BUNDLE_[A-Z_]+|FASTLANE_[A-Z_]+|RUBYOPT|RUBYLIB|GEM_HOME|GEM_PATH|PILOT_[A-Z_]+|DELIVER_[A-Z_]+)\b/
+MOVES = /(\A|[;&|({]\s*|\bthen\s+|\bdo\s+)(cd|pushd|popd)\b/
+
 Dir[File.join(DIR, "*.yml")].sort.each do |path|
   name = File.basename(path)
   doc = YAML.safe_load(File.read(path), aliases: false)
   lanes = FASTLANE_LANES.fetch(name, [])
   (doc["jobs"] || {}).each do |id, job|
+    runs_lane = steps(job).any? { |step| run_text(step).match?(/\bfastlane\b/i) }
+    if runs_lane
+      if [job, doc].any? { |d| d.dig("defaults", "run").is_a?(Hash) && d.dig("defaults", "run").key?("working-directory") }
+        err(name, "job #{id}: runs fastlane, so it and its workflow must not set a default working-directory")
+      end
+      if (m = job["env"].to_h.keys.join(" ").match(REDIRECTS))
+        err(name, "job #{id}: runs fastlane, so its environment must not set #{m[0]}")
+      end
+      steps(job).each do |step|
+        where = "job #{id}: runs fastlane, so step #{(step['name'] || step['uses']).inspect}"
+        err(name, "#{where} must not set working-directory or shell") if step.key?("working-directory") || step.key?("shell")
+        if (m = step["env"].to_h.keys.join(" ").match(REDIRECTS))
+          err(name, "#{where} must not set #{m[0]}")
+        end
+        text = run_text(step)
+        err(name, "#{where} must not change directory") if text.lines.any? { |l| l.strip.match?(MOVES) }
+        text.lines.each do |line|
+          m = line.include?("GITHUB_ENV") && line.match(REDIRECTS)
+          err(name, "#{where} must not set #{m[0]} for later steps") if m
+        end
+      end
+    end
     err(name, "job #{id}: uses #{job['uses']} (store uploads go through the reviewed fastlane lanes)") if job["uses"].to_s.match?(UPLOAD_ACTION)
     steps(job).each do |step|
       err(name, "job #{id}: uses #{step['uses']} (store uploads go through the reviewed fastlane lanes)") if step["uses"].to_s.match?(UPLOAD_ACTION)

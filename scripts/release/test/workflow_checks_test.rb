@@ -61,6 +61,32 @@ class WorkflowChecksTest < Minitest::Test
                                         "      - uses: apple-actions/upload-testflight-build@v1\n      - name: Check the IPA's export compliance keys\n"])
   end
 
+  # Fourth review, B1: the reviewed command run from another folder, or with another Gemfile, would
+  # read another Fastfile or plugins.
+  def test_fastlane_runs_from_the_repository_root_with_the_reviewed_gemfile
+    step = "      - name: Upload the verified binary\n"
+    where = "release-ios.yml: job upload: runs fastlane, so step \"Upload the verified binary\""
+    assert_caught("#{where} must not set working-directory or shell",
+                  "release-ios.yml" => [step, "#{step}        working-directory: scripts/release\n"])
+    assert_caught("#{where} must not change directory",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          cd scripts/release\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not change directory",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          true && pushd scripts/release\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not set BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n",
+                                        "          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n          BUNDLE_GEMFILE: scripts/release/Gemfile\n"])
+    assert_caught("must not set FASTLANE_HIDE_TIMESTAMP for later steps",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          echo FASTLANE_HIDE_TIMESTAMP=1 >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("release-ios.yml: job number: runs fastlane, so it and its workflow must not set a default working-directory",
+                  "release-ios.yml" => ["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    working-directory: scripts/release\n"])
+    assert_caught("release-ios.yml: job upload: runs fastlane, so it and its workflow must not set a default working-directory",
+                  "release-ios.yml" => ["    environment: ios-upload\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          ref: ${{ inputs.sha }}\n          persist-credentials: false\n      - name: Select Xcode (.xcode-version)\n        run: scripts/ci/select-xcode.sh\n      - name: Environment is protected\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: scripts/release/check-environment.sh ios-upload\n      - name: The IPA's",
+                                        "    environment: ios-upload\n    defaults:\n      run:\n        working-directory: scripts/release\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          ref: ${{ inputs.sha }}\n          persist-credentials: false\n      - name: Select Xcode (.xcode-version)\n        run: scripts/ci/select-xcode.sh\n      - name: Environment is protected\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: scripts/release/check-environment.sh ios-upload\n      - name: The IPA's"])
+  end
+
   def test_release_state_writes_need_the_release_apps_contents_only_token
     assert_caught("release-candidate.yml: job plan writes the release state without the release App's contents-only token",
                   "release-candidate.yml" => ["permission-contents: write", "permission-contents: write\n          permission-pull-requests: write"])

@@ -356,6 +356,16 @@ module FastlaneUploads
 
       problems << "#{name}: fastlane may load it from the repository root on its own"
     end
+    # Nor anywhere else: a fastlane folder or configuration file below the root would be read by a
+    # fastlane run from that folder.
+    files.each do |file|
+      parts = file.split("/")
+      next if parts.size < 2 || parts.first.casecmp?("fastlane") || parts.first.casecmp?(".fastlane")
+
+      nested = parts[1..-2].find { |part| part.match?(/\A\.?fastlane\z/i) }
+      config = parts.last.match?(CONFIG_FILES) && !parts.last.match?(/\A(fastlane|actions|\.env.*)\z/i)
+      problems << "#{file}: fastlane configuration outside fastlane/ (a fastlane run from there would read it)" if nested || config
+    end
     CONFIG_SHAPE_SHA256.each do |name, pinned|
       path = File.join(root, "fastlane", name)
       tree = File.file?(path) ? Ripper.sexp(File.read(path, encoding: "UTF-8")) : nil

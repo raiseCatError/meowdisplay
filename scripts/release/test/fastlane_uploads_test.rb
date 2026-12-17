@@ -272,6 +272,19 @@ class FastlaneUploadsTest < Minitest::Test
     end
   end
 
+  # Fourth review, B1: a second fastlane folder, read by a run from another working directory.
+  def test_fastlane_configuration_elsewhere_is_refused
+    ["scripts/release/fastlane/Fastfile", "scripts/release/Fastfile", "tools/.fastlane/Appfile",
+     "AndroidReceiver/FastLane/Pluginfile", "docs/Deliverfile", "scripts/fastlane/actions/pilot.rb"].each do |file|
+      with_repository(file => "lane(:x) { }\n") do |dir|
+        assert_match(/#{Regexp.escape(file)}: fastlane configuration outside fastlane\//, FastlaneUploads.repository_problems(dir).join("\n"))
+      end
+    end
+    with_repository("docs/.env.example" => "X=1\n", "docs/fastlane.md" => "notes\n") do |dir|
+      assert_equal [], FastlaneUploads.repository_problems(dir)
+    end
+  end
+
   def test_what_fastlane_writes_is_allowed
     with_repository("fastlane/README.md" => "generated\n", "fastlane/report.xml" => "<x/>\n") do |dir|
       assert_equal [], FastlaneUploads.repository_problems(dir)
