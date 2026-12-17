@@ -80,6 +80,14 @@ class WorkflowChecksTest < Minitest::Test
     assert_caught("must not set FASTLANE_HIDE_TIMESTAMP for later steps",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
                                         "          echo FASTLANE_HIDE_TIMESTAMP=1 >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not set BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          BUNDLE_GEMFILE=scripts/release/Gemfile bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not set BUNDLE_GEMFILE for later steps",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          {\n            echo BUNDLE_GEMFILE=scripts/release/Gemfile\n          } >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("release-ios.yml: job upload: runs fastlane, so its workflow's environment must not set BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["permissions: {}\n", "permissions: {}\nenv:\n  BUNDLE_GEMFILE: scripts/release/Gemfile\n"])
     assert_caught("release-ios.yml: job number: runs fastlane, so it and its workflow must not set a default working-directory",
                   "release-ios.yml" => ["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    working-directory: scripts/release\n"])
     assert_caught("release-ios.yml: job upload: runs fastlane, so it and its workflow must not set a default working-directory",
