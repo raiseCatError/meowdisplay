@@ -154,7 +154,7 @@ final class IntegratedTailnet: ObservableObject {
         if let installed = TailnetRoute.current { return installed }
         let tailnet = IntegratedTailnet(hostname: deviceName, nodeTag: nodeTag(), services: services)
         // A receiver looks for its paired Macs' nodes as soon as it can see them.
-        if services == TailnetService.receiver { tailnet.onRunningPeers = { PairedNodeVerifier.check($0) } }
+        if services == TailnetService.receiver { tailnet.onRunningPeers = { _ in PairedNodeVerifier.check() } }
         TailnetRoute.install(tailnet)
         tailnet.resumeIfEnabled()
         return tailnet
@@ -256,10 +256,10 @@ final class IntegratedTailnet: ObservableObject {
                     onRunningPeers(status)
                 }
             case .needsLogin(let url):
-                routing.update(node: nil, status: status)
+                suspendForAuthorization(status)
                 if phase != .needsLogin(url) { phase = .needsLogin(url) }
             case .needsApproval:
-                routing.update(node: nil, status: status)
+                suspendForAuthorization(status)
                 if phase != .needsApproval { phase = .needsApproval }
             case .starting:
                 routing.update(node: nil, status: status)
@@ -274,6 +274,13 @@ final class IntegratedTailnet: ObservableObject {
             }
             await wait(pollInterval)
         }
+    }
+
+    /// Inbound accept loops and existing relays run independently of outbound route lookup.
+    /// Retire both until the node is authorized again, keeping the login flow alive.
+    private func suspendForAuthorization(_ status: TailnetStatus) {
+        routing.update(node: nil, status: status)
+        if routing.bridge != nil { closeListeners() }
     }
 
     private func open(_ node: any TailnetNode) async throws {
@@ -328,6 +335,7 @@ final class IntegratedTailnet: ObservableObject {
         supervisor?.cancel()
         supervisor = nil
         routing.update(node: nil, status: TailnetStatus(state: .stopped))
+        if onRunningPeers != nil { PairedNodeVerifier.invalidate() }
         closeListeners()
         peers = []
         account = nil

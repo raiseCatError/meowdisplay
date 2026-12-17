@@ -498,6 +498,29 @@ def _stage_max(stage_id):
     return f
 
 
+def fixture_visibility_line(trials):
+    """One line on whether the fixture could be seen in each trial, from the
+    Mac's samples; None when no trial carries them (older builds)."""
+    cells, hidden = [], []
+    for t in trials:
+        vis = (t.get("fixture") or {}).get("visibility")
+        if not vis or not vis.get("samples"):
+            cells.append("T%d not sampled" % t["trialIndex"])
+            continue
+        share = vis["hiddenSamples"] / vis["samples"]
+        cells.append("T%d hidden %d%% of %d samples (most covered %d%%)"
+                     % (t["trialIndex"], round(share * 100), vis["samples"], round(vis["maxCoveredShare"] * 100)))
+        if "fixtureHidden" in t.get("issues", []):
+            hidden.append(str(t["trialIndex"]))
+    if all(c.endswith("not sampled") for c in cells):
+        return None
+    line = "- Fixture visibility on the Mac (covered, off screen, minimised or on another Space): " + ", ".join(cells)
+    if hidden:
+        line += (". **Trial(s) %s: the fixture was hidden, so their frame rates describe other screen content;"
+                 " keep it visible and rerun.**" % ", ".join(hidden))
+    return line
+
+
 def _fixture_fps(trial):
     fx = trial.get("fixture")
     if not fx or not fx.get("seconds"):
@@ -530,7 +553,8 @@ DISPLAY_CAPTURE = ("mirror", "extend")   # display capture: complete frames and 
 WINDOW_VIEW = ("window",)
 
 SUBMIT_COUNTERS = ("sender.submit.live", "sender.submit.held_retry", "sender.submit.drop_replay",
-                   "sender.submit.reconnect_replay", "sender.submit.window_composite")
+                   "sender.submit.reconnect_replay", "sender.submit.still_refinement",
+                   "sender.submit.window_composite")
 
 # key -> (honest label, unit, function). Keys match the app's
 # PerformanceLabAnalysisMetric (checked against scenarios.json by the tests).
@@ -718,6 +742,10 @@ def render_report(bundle, result):
             t["trialIndex"], t.get("status"), ", ".join(t.get("issues", [])) or "none", fmt(t.get("measuredSeconds")),
             len(t.get("windows", [])), _receiver_cell(t), bundle.label, trial_file_name(t["trialIndex"])))
     out.append("")
+    visibility = fixture_visibility_line(bundle.trials)
+    if visibility:
+        out.append(visibility)
+        out.append("")
     out.append("- Results: statistics over complete trials only (median; p95/p99 are nearest-rank over trials, so with "
                "fewer than 20 trials p95 is the maximum; spread = max − min; CV = sample stdev / mean). Per-trial values list every trial.")
     out.append("")

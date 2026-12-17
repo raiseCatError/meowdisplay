@@ -1067,7 +1067,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Window mode: the last hidden report carried an off-pane position (a plain hidden report
     /// must follow when it no longer applies, so the receiver drops its locator).
     private var offPaneReported = false
-    private var lastCursorPNGHash = 0
+    /// Main-thread sprite polling races sender-queue resets on reconnect and lock transitions.
+    private let cursorSpriteCache = OSAllocatedUnfairLock(initialState: CursorSpriteCache())
     private var cursorSeq: UInt64 = 0
     // Caret-following Zoom While Typing (PROTOCOL.md 6.11): while this
     // receiver has control and reports its keyboard open, the focused text
@@ -1222,6 +1223,30 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Debounced replay after encoder/send backpressure drops a frame.
     /// At most one timer is active; each new drop resets the 30ms deadline.
     private var dropReplayTimer: DispatchSourceTimer?
+    /// Settings ▸ Streaming ▸ Experimental, as last applied. `queue` only.
+    private var experimental: ExperimentalStreamingSettings
+    /// Sharpen Still Screens (`StillScreenRefinement`). `queue` only.
+    private var stillRefinement = StillScreenRefinement()
+    private var stillRefinementTimer: DispatchSourceTimer?
+    /// The capture generation the pending refinement belongs to: a pause or
+    /// capture restart bumps it, and that refinement is dropped.
+    private var stillRefinementGeneration: UInt64 = 0
+    /// The encoder's frame rate, which paces the re-encodes. Set wherever the
+    /// encoder is created, read on `queue`.
+    private let stillRefinementFPS = OSAllocatedUnfairLock(initialState: 60)
+    /// Encoder timestamps around re-encodes (`StillRefinementTimestampFloor`). `queue` only.
+    private var stillRefinementTimestamps = StillRefinementTimestampFloor()
+    /// Keep Remote Connections Ready (`RemoteKeepWarm`). `queue` only.
+    private var keepWarm = RemoteKeepWarm()
+    private var keepWarmTimer: DispatchSourceTimer?
+    /// When `keepWarmTimer` fires next. `queue` only.
+    private var keepWarmDueAt: TimeInterval?
+    /// The current dial goes through the integrated Tailscale node, whose own
+    /// TCP stack shrinks its window after idle. `queue` only.
+    private var dialThroughTailnetNode = false
+    /// Uptime of the last write to the connection other than a keep-warm
+    /// message. Written from any context.
+    private let lastWriteUptime = OSAllocatedUnfairLock(initialState: TimeInterval(0))
 
     /// Extend virtual-display shape (PROTOCOL.md 6.7). Seeded from the Mac's
     /// global default at construction; once a peer's own stored preference
@@ -1253,7 +1278,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
          codecPreference: CodecPreference = .auto,
          streamingMode: StreamingMode? = nil,
          customFrameRateSelection: CustomFrameRateSelection? = nil,
-         adaptiveAutomatic: Bool = false) {
+         adaptiveAutomatic: Bool = false,
+         experimental: ExperimentalStreamingSettings = .standard) {
         self.transport = transport
         self.endpointName = name
         self.mode = mode
@@ -1271,6 +1297,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             enabled: adaptiveAutomatic, streamingMode: streamingMode, displayMode: MacSender.adaptiveMode(mode),
             log: { Log.info($0) })
         self.adaptiveMeasuresEncodeLatency = adaptive.announcesAdaptive
+        self.experimental = experimental
         self.extendShapePreference = extendShapePreference
         self.receiverMaxFPSPreference = receiverMaxFPSPreference
         self.streamingPriority = streamingPriority
@@ -1797,7 +1824,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `queue`: send the pointer's position and sprite again on the next poll (a drop while they
     /// weren't allowed must not count as sent).
     private func resetCursorEcho() {
-        lastCursorPNGHash = 0
+        cursorSpriteCache.withLock { $0.reset() }
         lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
     }
@@ -3568,9 +3595,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             releaseCaptureStream()?.stopCapture { _ in }
             invalidateCapturePipeline(discardingLastFrame: true)
             _ = updateCaptureState { $0.captureStarted() }
-            lastCursorPNGHash = 0
-            lastCursorSent = Self.cursorEchoUnsent
-            lastCursorPane = nil
+            resetCursorEcho()
             startCursorEcho()
             sendDisplayState(captureStateSnapshot().receiverDisplayState)
             sendDisplayModeState()
@@ -3678,9 +3703,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // starting only recorded `desiredAudioEnabled`; apply it now.
         audioEnabled = plan.capture.capturesAudio
         liveCapture = LiveCaptureConfiguration(stream: stream, settings: plan.capture)
-        lastCursorPNGHash = 0      // rotation rebuilds: re-send the sprite
-        lastCursorSent = Self.cursorEchoUnsent
-        lastCursorPane = nil
+        resetCursorEcho()
         startCursorEcho()
         // A capture that came back through any path (recovery, rotation,
         // identity fallback) earns the full recovery budget again — without
@@ -3827,6 +3850,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         activeUSBBridgeTLS = nil
         videoEncoder.invalidate()
         cancelDropReplayTimer()
+        cancelStillScreenRefinement()
+        parkKeepWarm()
         cancelHeldFrame()
         // Unblock a start() that is still waiting for the hello or admission.
         helloContinuation?.resume(throwing: CancellationError())
@@ -5195,6 +5220,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func connect() {
         guard !stopped else { return }
         Log.info("connectDebug: senderStartRequested peer=\(endpointName)")
+        dialThroughTailnetNode = false
         #if DEBUG
         // A test route policy: refused here, before any dial, so no other path is ever tried.
         if case .tcp(let endpoint, _) = transport {
@@ -5230,6 +5256,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 return
             }
             dialingProtocol = .tcp
+            dialThroughTailnetNode = true
             Log.info("connectDebug: dialStarted peer=\(endpointName) route=tailnet protocol=tcp")
             connectTailnet(host: host, port: port, tls: tls, through: tailnet)
         case .tcp(let endpoint, let tls):
@@ -5857,6 +5884,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()),
                             generation: self.captureGenerationNow, connectionGeneration: self.activeConnectionGeneration,
                             origin: .reconnectReplay)
+                self.armStillScreenRefinement()
             }
             self.scheduleWatchdog()
         }
@@ -5976,7 +6004,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Sprite changes (arrow ↔ I-beam ↔ resize…) must land fast or the wrong
     /// cursor shows over hot areas — poll at 30Hz on the main thread (NSCursor
-    /// is AppKit), hash the raw bitmap, and only PNG-encode + send on change.
+    /// is AppKit), compare the bitmap and geometry, and only PNG-encode + send on change.
     ///
     /// A dedicated timer (cancelled+replaced here, like cursorTimer above) — not
     /// a self-rescheduling asyncAfter chain. Every rebuild re-enters
@@ -5997,7 +6025,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func pollCursorPosition() {
         // Locked and not showing the lock screen here: nothing, and nothing counts as sent.
-        // (The sprite's hash is left alone here: resetting it on every poll would re-encode the
+        // (The sprite's cache is left alone here: resetting it on every poll would re-encode the
         // sprite 30 times a second while locked. Begin, end and unlock reset it.)
         guard cursorEchoAllowed else {
             lastCursorSent = Self.cursorEchoUnsent
@@ -6083,7 +6111,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         #if DEBUG
         logCursorTraceIfDue(reason: "polling: loc=\(loc) bounds=\(bounds) visible=\(lastCursorSent.visible) "
-            + "localCursor=\(localCursor) hasSprite=\(lastCursorPNGHash != 0)")
+            + "localCursor=\(localCursor) hasSprite=\(cursorSpriteCache.withLock { $0.last != nil })")
         #endif
     }
 
@@ -6117,7 +6145,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // Display size read LIVE, not snapshotted at capture start: the
         // HiDPI mode settles (and macOS re-flips it) asynchronously, and a
         // sprite normalized against the 1x size renders at half size on the
-        // device. Mixing the size into the dedup hash re-sends the sprite
+        // device. Including both dimensions in the cache key re-sends the sprite
         // whenever the mode flips, so the proportion always heals.
         // CR2 fix: this timer fires on `.main` (NSCursor is AppKit — see the
         // doc comment above), never on `queue`, so `transportController.
@@ -6130,7 +6158,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // connection isn't ready, exactly as this early gate used to.
         // Skipping this check only means an occasional wasted sprite
         // encode while disconnected — `transportSessionBecameReady` resets
-        // `lastCursorPNGHash` to 0 on every reconnect, so the fresh peer
+        // the sprite cache on every reconnect, so the fresh peer
         // still gets a sprite the moment it's ready. The admission check is
         // lock-guarded and safe here: the sprite is screen content, and a
         // sprite dropped before admission must not count as sent
@@ -6143,6 +6171,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
+        let snapshot = cursorSpriteCache.withLock { $0 }
         let displaySize = CGDisplayBounds(captureDisplayID).size   // points, current mode
         guard displaySize.width > 0, displaySize.height > 0 else { return }
         let image = cursor.image
@@ -6152,8 +6181,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
-        let hash = tiff.hashValue ^ Int(displaySize.width) &* 31
-        guard hash != lastCursorPNGHash else { return }
+        let size = image.size
+        let hot = cursor.hotSpot
+        let key = CursorSpriteCache.Key(tiff: tiff, displaySize: displaySize, imageSize: size, hotSpot: hot)
+        guard key != snapshot.last else { return }
         guard var png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
             #if DEBUG
             Log.info("cursorTrace: cursorImg dropped — could not build a PNG representation")
@@ -6177,9 +6208,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #endif
             return
         }
-        lastCursorPNGHash = hash
-        let size = image.size            // Mac points
-        let hot = cursor.hotSpot
+        let generation = snapshot.generation
+        guard cursorSpriteCache.withLock({ $0.record(key, generation: generation) }) else { return }
         // Normalized against the display so the phone can size/anchor the
         // sprite without knowing capture scale or HiDPI factor.
         let msg = String(format:
@@ -6191,14 +6221,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             size.height > 0 ? hot.y / size.height : 0,
             png.base64EncodedString())
         let selfBox = self.selfBox
-        queue.async { selfBox.currentOnQueue()?.sendCursorSprite(msg) }
+        queue.async {
+            guard let sender = selfBox.currentOnQueue(),
+                  sender.cursorSpriteCache.withLock({ $0.generation == generation }) else { return }
+            sender.sendCursorSprite(msg)
+        }
         #if DEBUG
         logCursorTraceIfDue(reason: "cursorImg sent: \(png.count) bytes size=\(size) hot=\(hot)")
         #endif
     }
 
     /// `queue`: the sprite, under the same rule as the position (`cursorEchoAllowed`). Dropped, it
-    /// is sent again once allowed: the lock screen view and the unlock reset `lastCursorPNGHash`.
+    /// is sent again once allowed: the lock screen view and the unlock reset the sprite cache.
     private func sendCursorSprite(_ msg: String) {
         guard cursorEchoAllowed else { return }
         sendJSONFrame(msg)
@@ -6329,7 +6363,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             receiveRemoteEndpoints(payload)
         case VideoReceiptWire.type:
             // The receiver has the frame stamped `s` and everything before it (VideoDeliveryWindow).
-            if let stamp = VideoReceiptWire.stamp(in: obj) { pipelineState.noteVideoReceipt(stamp: stamp) }
+            if let stamp = VideoReceiptWire.stamp(in: obj), let roundTripMs = pipelineState.noteVideoReceipt(stamp: stamp) {
+                keepWarmLearnedRoundTrip(roundTripMs / 1_000)
+            }
         case "ping":
             // Echo with our clock so the phone can estimate the offset
             // (NTP-style) and compute true end-to-end frame latency.
@@ -7186,9 +7222,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // input stands (off until it asks again).
             needsKeyframe = true
             if audioEnabled { beginAudioGeneration() }
-            lastCursorPNGHash = 0
-            lastCursorSent = Self.cursorEchoUnsent
-            lastCursorPane = nil
+            resetCursorEcho()
             sendAllowInputState()
             if deferredRotationRebuild, let info = lastHello {
                 deferredRotationRebuild = false
@@ -7401,7 +7435,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// session reference without ever invalidating the session it retired.
     private func createCompressionSession(width: Int, height: Int, fps: Int,
                                           lowLatency: Bool, codec: StreamCodec) -> OSStatus {
-        videoEncoder.create(MacSenderVideoEncoder.Configuration(
+        stillRefinementFPS.withLock { $0 = max(fps, 1) }
+        return videoEncoder.create(MacSenderVideoEncoder.Configuration(
             width: width, height: height, fps: fps,
             bitrate: adaptive.encoderBitrate(today: quality.bitrate), codec: codec, lowLatency: lowLatency))
     }
@@ -7563,6 +7598,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             lastPixelBuffer = pixelBuffer
             lastCaptureAt = Date()
             capFrames += 1
+            armStillScreenRefinement()
             // Always paired with `lastPixelBuffer`: a frame taken while
             // diagnostics were off has no known PTS (never an older one).
             diagnosticsLastCapturePTS = diagnostics.isEnabled
@@ -7678,6 +7714,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                                   origin: DiagnosticsSubmitOrigin = .live) {
         let now = ProcessInfo.processInfo.systemUptime
         let held = HeldFrame(pts: pts, generation: generation, source: source)
+        // A display frame that waited in ScreenCaptureKit's queue behind a busy
+        // encoder: a newer one is already captured (see `FrameAdmission`).
+        // Only a new frame is asked: its retry comes back as `.heldRetry`, so
+        // it always goes out. No admission counter: none was asked, and encoder
+        // busy is a share of admitted frames. "Source age at encoder submit"
+        // shows the effect.
+        if source == .display, origin == .live,
+           frameAdmission.isLate(captureAge: Self.captureAge(pts: pts, hostNow: CMClockGetTime(CMClockGetHostTimeClock()))),
+           case .hold(let retryAt) = frameAdmission.late(now: now) {
+            return holdLatestFrame(held, retryAt: retryAt, now: now)
+        }
         if case .hold(let retryAt) = frameAdmission.offer(now: now) {
             noteAdmissionDiagnostics(.heldByRateLimit)
             return holdLatestFrame(held, retryAt: retryAt, now: now)
@@ -7750,9 +7797,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !windowMode else { return nil }
         switch origin {
         case .workspace: return nil   // stamped at composition; see the compose counters
-        case .dropReplay, .reconnectReplay: return lastCapturePTS
+        case .dropReplay, .reconnectReplay, .stillRefinement: return lastCapturePTS
         case .live, .heldRetry: return livePTS
         }
+    }
+
+    /// Pure: how long ago a frame stamped `pts` was captured, in seconds, or
+    /// nil when either time is not a number. ScreenCaptureKit stamps frames on
+    /// the host time clock; `FrameAdmission.isLate` rejects anything that
+    /// isn't plausibly a queue wait.
+    static func captureAge(pts: CMTime, hostNow: CMTime) -> TimeInterval? {
+        guard pts.isNumeric, hostNow.isNumeric else { return nil }
+        return CMTimeSubtract(hostNow, pts).seconds
     }
 
     /// `queue` only. Keeps `frame` as the one to send if nothing newer goes
@@ -7817,6 +7873,181 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func cancelDropReplayTimer() {
         dropReplayTimer?.cancel()
         dropReplayTimer = nil
+    }
+
+    /// Settings ▸ Streaming ▸ Experimental changed: applies to this stream
+    /// at once, with no restart. Turning an experiment off stops it here.
+    func applyExperimentalStreaming(_ settings: ExperimentalStreamingSettings) {
+        let selfBox = self.selfBox
+        queue.async {
+            guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
+            let refinementTurnedOn = settings.stillScreenRefinement && !self.experimental.stillScreenRefinement
+            self.experimental = settings
+            if settings.remoteKeepWarm { self.armKeepWarm() } else { self.parkKeepWarm() }
+            if !settings.stillScreenRefinement {
+                self.cancelStillScreenRefinement()
+            } else if refinementTurnedOn, self.lastPixelBuffer != nil {
+                // A still screen sends no new frame: start from the one shown now.
+                self.armStillScreenRefinement()
+            }
+        }
+    }
+
+    /// `queue` only. Whether Sharpen Still Screens may run on this stream now.
+    private var stillScreenRefinementAvailable: Bool {
+        StillScreenRefinement.isAvailable(
+            enabled: experimental.stillScreenRefinement, windowMode: mode == .window,
+            hardwareEncoder: videoEncoder.usesHardwareEncoder, savingData: adaptive.appliedDataPolicy == .saver,
+            targetBitrate: adaptive.encoderBitrate(today: quality.bitrate))
+    }
+
+    /// `queue` only. A frame was captured (or replayed after a reconnect):
+    /// refinement restarts once the screen is still.
+    private func armStillScreenRefinement() {
+        guard experimental.stillScreenRefinement else { return }
+        stillRefinementGeneration = captureGenerationNow
+        stillRefinement.interval = 1.0 / Double(stillRefinementFPS.withLock { $0 })
+        scheduleStillScreenRefinement(at: stillRefinement.frameCaptured(at: ProcessInfo.processInfo.systemUptime))
+    }
+
+    /// `queue` only. One timer, rescheduled rather than recreated: frames
+    /// arrive at up to 120 Hz.
+    private func scheduleStillScreenRefinement(at uptime: TimeInterval) {
+        let timer: DispatchSourceTimer
+        if let existing = stillRefinementTimer {
+            timer = existing
+        } else {
+            timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in self?.stillScreenRefinementFired() }
+            timer.resume()
+            stillRefinementTimer = timer
+        }
+        let delay = max(0, uptime - ProcessInfo.processInfo.systemUptime)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(2))
+    }
+
+    private func cancelStillScreenRefinement() {
+        stillRefinement.reset()
+        stillRefinementTimer?.cancel()
+        stillRefinementTimer = nil
+    }
+
+    /// Keep Remote Connections Ready's message: a `pong` without `t` and `mt`.
+    /// Every shipped receiver drops it before reading anything (PROTOCOL.md 6.2).
+    static let keepWarmMessage = #"{"type":"pong"}"#
+
+    /// `queue` only. Starts the keep-warm timer when it can do anything: on,
+    /// through the integrated Tailscale node, on a path slow enough to need
+    /// it. The next video frame re-arms it after it parks.
+    private func armKeepWarm() {
+        guard keepWarmTimer == nil, experimental.remoteKeepWarm, dialThroughTailnetNode,
+              let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }) else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.keepWarmFired() }
+        timer.resume()
+        keepWarmTimer = timer
+        // From the last write, not from now: armed by a receipt, a round trip after the frame.
+        scheduleKeepWarm(at: due)
+    }
+
+    /// `queue` only.
+    private func scheduleKeepWarm(at uptime: TimeInterval) {
+        guard let timer = keepWarmTimer else { return }
+        let delay = max(0, uptime - ProcessInfo.processInfo.systemUptime)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(5))
+        keepWarmDueAt = uptime
+    }
+
+    /// `queue` only. Stops the timer until the next write (or setting change)
+    /// arms it again; the round trip estimate is kept.
+    private func parkKeepWarm() {
+        keepWarmTimer?.cancel()
+        keepWarmTimer = nil
+        keepWarmDueAt = nil
+    }
+
+    /// `queue` only. A video receipt measured the path. The first frame on a
+    /// connection goes out before any round trip is known: once one shows a
+    /// slow path, keep-warm starts without waiting for another frame (a
+    /// still screen may send none).
+    private func keepWarmLearnedRoundTrip(_ seconds: TimeInterval) {
+        keepWarm.noteRoundTrip(seconds)
+        guard experimental.remoteKeepWarm else { return }
+        guard keepWarmTimer != nil else { return armKeepWarm() }
+        // A shorter interval brings the next message forward.
+        if let due = keepWarm.nextDue(lastWrite: lastWriteUptime.withLock { $0 }), let current = keepWarmDueAt,
+           due < current {
+            scheduleKeepWarm(at: due)
+        }
+    }
+
+    /// `queue` only. A media frame is going out: keep-warm waits from now,
+    /// and a video frame starts it again after it parked.
+    private func noteMediaWritten(kind: String) {
+        let writtenAt = ProcessInfo.processInfo.systemUptime
+        lastWriteUptime.withLock { $0 = writtenAt }
+        guard kind == "video" else { return }
+        // Only video re-arms a parked keep-warm: steady sound would re-arm it 50 times a second.
+        if keepWarmTimer == nil, experimental.remoteKeepWarm { armKeepWarm() }
+    }
+
+    /// `queue` only.
+    private func keepWarmFired() {
+        guard !stopped, experimental.remoteKeepWarm, dialThroughTailnetNode, transportController.isReady,
+              sessionAuthorization.isAdmitted else {
+            parkKeepWarm()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch keepWarm.step(now: now, lastWrite: lastWriteUptime.withLock { $0 }) {
+        case .stop:
+            parkKeepWarm()
+        case .wait(let until):
+            scheduleKeepWarm(at: until)
+        case .send(let next):
+            // Not through `sendJSONFrame`: this write must not count as the
+            // connection's own traffic, or it would never go idle.
+            #if DEBUG
+            sentControlObserverForTesting?(Self.keepWarmMessage)
+            #endif
+            transportController.sendFromAnyContext(
+                channel: .control, content: QUICFrameAssembler.frame(Data(Self.keepWarmMessage.utf8))) { _ in }
+            scheduleKeepWarm(at: next)
+        }
+    }
+
+    /// `queue` only. Re-encodes the last frame through the same path as the
+    /// drop replay, and only where a live frame could go out now: capture
+    /// running, from the capture it was armed in (not after a pause or a
+    /// capture restart).
+    private func stillScreenRefinementFired() {
+        guard !stopped, stillScreenRefinementAvailable, stillRefinementGeneration == captureGenerationNow,
+              captureStateSnapshot().phase == .running,
+              transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted,
+              !PrivacyShieldWindows.isUnlocking, let pixelBuffer = lastPixelBuffer else {
+            stillRefinement.reset()
+            return
+        }
+        // The frame rate may have changed (and the encoder with it) since the frame was captured.
+        stillRefinement.interval = 1.0 / Double(stillRefinementFPS.withLock { $0 })
+        let now = ProcessInfo.processInfo.systemUptime
+        // Stricter than live frames: never spend the delivery window's probe on a re-encode.
+        if pipelineState.isBackedUpForOptionalFrame() {
+            if let due = stillRefinement.deferred(at: now) { scheduleStillScreenRefinement(at: due) }
+            return
+        }
+        switch stillRefinement.fire(at: now) {
+        case .idle:
+            return
+        case .wait(let until):
+            scheduleStillScreenRefinement(at: until)
+        case .encode(let next):
+            // Host-clock PTS, as the drop and reconnect replays use: the gap since the last frame
+            // is what gives the re-encode its bit budget.
+            encode(pixelBuffer, pts: CMClockGetTime(CMClockGetHostTimeClock()), generation: stillRefinementGeneration,
+                   connectionGeneration: activeConnectionGeneration, origin: .stillRefinement)
+            if let next { scheduleStillScreenRefinement(at: next) }
+        }
     }
 
     /// Re-encode the most recent pixel buffer once backpressure clears.
@@ -7901,8 +8132,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let queue = self.queue
         let selfBox = self.selfBox
         let startTraceLock = self.startTraceLock
+        let encoderPTS = stillRefinementTimestamps.encoderTimestamp(for: pts, refinement: origin == .stillRefinement)
         let submitStatus = videoEncoder.submit(
-            pixelBuffer, pts: pts, forceKeyframe: forceKeyframe
+            pixelBuffer, pts: encoderPTS, forceKeyframe: forceKeyframe
         ) { status, buffer, sessionCodec in
             defer {
                 if adaptiveSubmitNs != 0, status == noErr, buffer != nil {
@@ -8541,6 +8773,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         #if DEBUG
         sentControlObserverForTesting?(json)
         #endif
+        lastWriteUptime.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         let frame = QUICFrameAssembler.frame(Data(json.utf8))
         transportController.sendFromAnyContext(channel: channel, content: frame) { _ in }
     }
@@ -8573,6 +8806,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // only the lock screen view's video, which the encoder output vetted (`LockScreenFrameGate`).
         guard privacyGate.allowsContent
               || (kind == "video" && lockScreenFrame && lockScreenLive) else { return }
+        noteMediaWritten(kind: kind)
         // Media rides its own channel: over QUIC, Video and Audio are
         // independent streams, and the in-flight accounting is per channel
         // (video backpressure never gates audio) and per transport epoch (a
@@ -8773,14 +9007,16 @@ extension MacSender: MacSenderTransportDelegate {
         // Keep cached pixels: ScreenCaptureKit stays quiet on a static
         // display, and the watchdog needs them to force the reconnect IDR.
         cancelDropReplayTimer()
+        cancelStillScreenRefinement()
+        // A new connection may take another path: its round trip is learned again.
+        parkKeepWarm()
+        keepWarm.reset()
         // A reconnect can recreate the phone's video view with no cursor
         // sprite; the sprite is otherwise only sent on shape change, so the
         // cursor would stay invisible until the user hovers something that
         // changes it. Reset the dedup state to re-send sprite + position to
         // the fresh peer — the cursor analogue of forcing a keyframe.
-        lastCursorPNGHash = 0
-        lastCursorSent = Self.cursorEchoUnsent
-        lastCursorPane = nil
+        resetCursorEcho()
         lastReceived = Date()  // fresh grace period for the watchdog
         lastSendCompletionAt = Date()   // fresh grace period for the outbound-stall watchdog
         sendStallReported = false
@@ -9766,13 +10002,14 @@ extension MacSender {
     func markCursorSentForTesting() async throws {
         try await onQueue { sender in
             sender.lastCursorSent = (0.5, 0.5, true)
-            sender.lastCursorPNGHash = 42
+            let key = CursorSpriteCache.Key(tiff: Data([42]), displaySize: .zero, imageSize: .zero, hotSpot: .zero)
+            sender.cursorSpriteCache.withLock { _ = $0.record(key, generation: $0.generation) }
         }
     }
 
     /// Whether the next poll sends the position and sprite again.
     func cursorEchoWillResendForTesting() async throws -> Bool {
-        try await onQueue { sender in sender.lastCursorSent.x < 0 && sender.lastCursorPNGHash == 0 }
+        try await onQueue { sender in sender.lastCursorSent.x < 0 && sender.cursorSpriteCache.withLock { $0.last == nil } }
     }
 }
 #endif
@@ -10129,6 +10366,80 @@ extension MacSender {
                     appliedDataPolicy: a.appliedDataPolicy, hasManagedRaster: a.hasManagedRaster, work: a.work,
                     deferred: sender.adaptiveLockScreenDeferral.pending, monitorWrites: a.monitor.writeCount)
             }
+        }
+    }
+}
+#endif
+
+#if DEBUG
+// MARK: - Experimental settings harness
+//
+// Lets `ExperimentalStreamingSenderTests` drive Settings ▸ Streaming ▸
+// Experimental on a real sender (no network, no ScreenCaptureKit) and read
+// what each experiment did at its call sites.
+extension MacSender {
+    struct ExperimentalStateForTesting: Equatable, Sendable {
+        let settings: ExperimentalStreamingSettings
+        let refinement: StillScreenRefinement
+        let refinementTimerArmed: Bool
+    }
+
+    func experimentalStateForTesting() async throws -> ExperimentalStateForTesting {
+        try await onQueue { sender in
+            ExperimentalStateForTesting(settings: sender.experimental, refinement: sender.stillRefinement,
+                                        refinementTimerArmed: sender.stillRefinementTimer != nil)
+        }
+    }
+
+    /// What the capture callback does for refinement when a frame arrives:
+    /// keeps a (blank) frame as the last one and arms refinement.
+    func noteCapturedFrameForTesting() async throws {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = SendablePixelBufferForTesting(buffer: buffer)
+        try await onQueue { sender in
+            sender.lastPixelBuffer = frame.buffer
+            sender.armStillScreenRefinement()
+        }
+    }
+
+    private struct SendablePixelBufferForTesting: @unchecked Sendable {
+        let buffer: CVPixelBuffer?
+    }
+
+    struct KeepWarmStateForTesting: Equatable, Sendable {
+        let keepWarm: RemoteKeepWarm
+        let timerArmed: Bool
+        let throughTailnetNode: Bool
+    }
+
+    func keepWarmStateForTesting() async throws -> KeepWarmStateForTesting {
+        try await onQueue { sender in
+            KeepWarmStateForTesting(keepWarm: sender.keepWarm, timerArmed: sender.keepWarmTimer != nil,
+                                    throughTailnetNode: sender.dialThroughTailnetNode)
+        }
+    }
+
+    /// What a dial and the receiver's video receipts tell keep-warm: whether
+    /// the dial went through the integrated Tailscale node, then one round
+    /// trip (seconds) per receipt.
+    func noteRouteForTesting(throughTailnetNode: Bool, roundTrips: [TimeInterval]) async throws {
+        try await onQueue { sender in
+            sender.dialThroughTailnetNode = throughTailnetNode
+            for sample in roundTrips { sender.keepWarmLearnedRoundTrip(sample) }
+        }
+    }
+
+    /// What `sendWireFrame` does for keep-warm when it writes a frame of `kind`.
+    func noteMediaWrittenForTesting(kind: String) async throws {
+        try await onQueue { sender in sender.noteMediaWritten(kind: kind) }
+    }
+
+    /// Runs the keep-warm timer's handler now; `sent` sees any control message it writes.
+    func fireKeepWarmForTesting(sent: @escaping @Sendable (String) -> Void) async throws {
+        try await onQueue { sender in
+            sender.sentControlObserverForTesting = sent
+            sender.keepWarmFired()
         }
     }
 }

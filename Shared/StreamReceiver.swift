@@ -1988,6 +1988,7 @@ final class StreamReceiver: ObservableObject {
     /// role turned off) there is none, and this alone is a complete Forget.
     static func removeStoredTrust(peerID: String) {
         TrustStore.receiverRole.forget(peerID: peerID)
+        PairedNodeVerifier.invalidate(peerID: peerID)
         IncomingSessionPolicyStore.removePolicy(peerID: peerID, role: .receiverRole)
         InputAutoRequestStore.remove(peerID: peerID)
         // Its saved Remote address and wake target go too: a later re-pair of the same ID
@@ -2226,6 +2227,7 @@ final class StreamReceiver: ObservableObject {
     ) {
         queue.async {
             pairingSuppressionState.setSuppressed(false)
+            if success { PairedNodeVerifier.check() }
             Log.info("pairDebug: pairing finished success=\(success)")
         }
     }

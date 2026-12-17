@@ -132,8 +132,8 @@ enum StreamDiagnosticsPresentation {
                 windowView ? "Capture: n/a in Window view (see the composites below)"
                     : "Capture: complete \(n(.captureComplete)), idle \(n(.captureIdle)), other \(n(.captureOtherStatus))",
                 "Admission: admitted \(n(.admittedLive)), held by rate limit \(n(.heldByRateLimit)), encoder busy \(n(.heldEncoderBusy)), send backpressure \(n(.droppedPendingSends)), held released \(n(.heldRetryFired))",
-                windowView ? "Submitted: source-unique n/a, duplicate n/a (Window view composites carry no capture PTS), unknown \(n(.submitUniquenessUnknown)); replays \(n(.submitDropReplay) + n(.submitReconnectReplay))"
-                    : "Submitted: source-unique \(n(.submitSourceUnique)), duplicate \(n(.submitDuplicate)), unknown \(n(.submitUniquenessUnknown)); replays \(n(.submitDropReplay) + n(.submitReconnectReplay))",
+                windowView ? "Submitted: source-unique n/a, duplicate n/a (Window view composites carry no capture PTS), unknown \(n(.submitUniquenessUnknown)); replays \(n(.submitDropReplay) + n(.submitReconnectReplay) + n(.submitStillRefinement))"
+                    : "Submitted: source-unique \(n(.submitSourceUnique)), duplicate \(n(.submitDuplicate)), unknown \(n(.submitUniquenessUnknown)); replays \(n(.submitDropReplay) + n(.submitReconnectReplay) + n(.submitStillRefinement))",
                 "Encoded \(n(.encodeCompleted)) (stale \(n(.encodeStaleDiscarded)), failed \(n(.encodeFailed)), keyframes \(n(.keyframes))); sent \(n(.sendCompleted)), \(String(format: "%.2f", Double(n(.sentBytes)) * 8 / max(s.windowSeconds, 0.001) / 1_000_000)) Mbit/s payload",
             ]
             if n(.composeFrames) > 0 {

@@ -74,7 +74,9 @@ struct TailnetStatus: Equatable, Sendable {
         } else {
             peer = addresses.lazy.compactMap { self.peer(for: $0) }.first
         }
-        guard let peer else { return nil }
+        // A signed-out or recreated node can linger in the map. It must not hide an
+        // online replacement from discovery or take precedence over a manual route.
+        guard let peer, peer.online else { return nil }
         let allowed = TailnetEndpointFilter.filter(names: [], addresses: peer.addresses).addresses
         return allowed.first { !$0.contains(":") } ?? allowed.first
     }
@@ -134,12 +136,28 @@ extension TailnetNode {
 struct TailnetStateDirectory: Sendable {
     let url: URL
 
-    /// `<Application Support>/MeowDisplay/Tailnet/<name>` in the app's own container.
-    static func standard(name: String = "node") throws -> TailnetStateDirectory {
+    /// `<Application Support>/MeowDisplay/Tailnet/<name>`.
+    static func standard(name: String = defaultName()) throws -> TailnetStateDirectory {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
         return TailnetStateDirectory(url: base.appendingPathComponent("MeowDisplay/Tailnet", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true))
+    }
+
+    /// One node per app. On iOS, Application Support is already the app's own container. The Mac
+    /// apps aren't sandboxed, so MeowDisplay, MeowDisplay Receiver and their Dev builds all see the
+    /// same Application Support, and they may run at once (`ReceiverOwnershipLock`). Sharing one
+    /// directory, two of them ran one node key at once, each renamed the other's node (the Mac's
+    /// key tag left its name, so paired devices lost it), and one's sign-out erased the other's.
+    static func defaultName(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> String {
+        #if os(macOS)
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty, !bundleIdentifier.hasPrefix("."),
+              bundleIdentifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+        else { return "node" }
+        return bundleIdentifier
+        #else
+        return "node"
+        #endif
     }
 
     /// Creates the directory if needed and (re)applies its protection.

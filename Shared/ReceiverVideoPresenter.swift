@@ -99,7 +99,7 @@ import CoreMedia
 // public entry point (`enqueue*`) is already `nonisolated` and thread-safe
 // by construction (see the file header's "Ordering" and "MainActor"
 // sections) — the ONLY mutable state, `videoGeneration`, is written and read
-// exclusively from this class's own `runCommandPump`/`presentSample`/
+// exclusively from this class's own `runCommand`/`presentSample`/
 // `presentDecoded`, never from a capturing closure directly, so no new
 // unsynchronized access is introduced by allowing this type to cross an
 // isolation boundary as a plain reference.
@@ -157,7 +157,7 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
     /// from `init` (itself `nonisolated` — see its doc comment), before
     /// any concurrent access is possible; every READ of it thereafter is
     /// still only ever from this class's own `MainActor`-isolated methods
-    /// (`runCommandPump`/`presentSample`/`presentDecoded`) — this escape
+    /// (`runCommand`/`presentSample`/`presentDecoded`) — this escape
     /// hatch exists purely because `AVSampleBufferDisplayLayer` is not
     /// `Sendable`, not because this class relaxes its own isolation
     /// discipline around it.
@@ -179,8 +179,9 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
     /// commands are cheap value types (a boxed buffer reference plus a few
     /// scalars), and this must never drop or block a `nonisolated` caller
     /// on `queue`. Streaming diagnostics (#123) measure this queue's depth
-    /// and age (`Envelope.stamp`); they never change its buffering.
-    private let commands: AsyncStream<Envelope>
+    /// and age (`Envelope.stamp`); they never change its buffering. Only the
+    /// pump `Task` holds the stream itself; `deinit` finishes it, which ends
+    /// the pump.
     private nonisolated let commandContinuation: AsyncStream<Envelope>.Continuation
 
     /// One queued command plus its diagnostics stamp (0: not measured).
@@ -207,41 +208,51 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
     /// `displayLayer`/`outputEffects` and starting the pump `Task` neither
     /// needs nor performs any `displayLayer` access itself, so this is
     /// safe: nothing MainActor-isolated runs until the pump `Task` itself
-    /// hops there to await `runCommandPump`.
+    /// hops there to run each command.
     nonisolated init(displayLayer: AVSampleBufferDisplayLayer, outputEffects: OutputEffects,
                      diagnostics: StreamDiagnosticsRecorder? = nil) {
         self.displayLayer = displayLayer
         self.outputEffects = outputEffects
         self.diagnostics = diagnostics
         var continuation: AsyncStream<Envelope>.Continuation!
-        self.commands = AsyncStream(bufferingPolicy: .unbounded) { continuation = $0 }
+        let commands = AsyncStream<Envelope>(bufferingPolicy: .unbounded) { continuation = $0 }
         self.commandContinuation = continuation
-        Task { [weak self] in await self?.runCommandPump() }
+        // The single, long-lived consumer — started exactly once, here.
+        // Between commands it holds only the stream, never this presenter: a
+        // loop in a method of the presenter kept it (and `displayLayer`)
+        // alive for good, one of each per receiver start. Commands still
+        // queued when the last owner lets go are dropped.
+        Task { @MainActor [weak self] in
+            for await envelope in commands {
+                guard let self else { return }
+                self.runCommand(envelope)
+            }
+        }
     }
 
-    /// The single, long-lived consumer — started exactly once, in `init`.
-    /// Never suspends waiting for `displayLayer` to actually render;
-    /// `enqueue`/`flush`/`flushAndRemoveImage` are the same fire-and-return
-    /// calls the code this replaces made from `queue`.
-    private func runCommandPump() async {
-        for await envelope in commands {
-            diagnostics?.presenterCommandProcessed(stamp: envelope.stamp)
-            let command = envelope.command
-            #if DEBUG
-            debugSubmissionObserver?(command)
-            #endif
-            switch command {
-            case .presentSample(let box, let generation, let viaMetalPath, let captureMs):
-                presentSample(box, generation: generation, viaMetalPath: viaMetalPath, captureMs: captureMs)
-            case .presentDecoded(let box, let generation, let captureMs):
-                presentDecoded(box, generation: generation, captureMs: captureMs)
-            case .flush:
-                displayLayer.flush()
-            case .flushAndRemoveImage:
-                displayLayer.flushAndRemoveImage()
-            case .advanceGeneration:
-                videoGeneration &+= 1
-            }
+    deinit { commandContinuation.finish() }
+
+    /// One command of the pump, in enqueue order. Never suspends waiting
+    /// for `displayLayer` to actually render; `enqueue`/`flush`/
+    /// `flushAndRemoveImage` are the same fire-and-return calls the code
+    /// this replaces made from `queue`.
+    private func runCommand(_ envelope: Envelope) {
+        diagnostics?.presenterCommandProcessed(stamp: envelope.stamp)
+        let command = envelope.command
+        #if DEBUG
+        debugSubmissionObserver?(command)
+        #endif
+        switch command {
+        case .presentSample(let box, let generation, let viaMetalPath, let captureMs):
+            presentSample(box, generation: generation, viaMetalPath: viaMetalPath, captureMs: captureMs)
+        case .presentDecoded(let box, let generation, let captureMs):
+            presentDecoded(box, generation: generation, captureMs: captureMs)
+        case .flush:
+            displayLayer.flush()
+        case .flushAndRemoveImage:
+            displayLayer.flushAndRemoveImage()
+        case .advanceGeneration:
+            videoGeneration &+= 1
         }
     }
 
@@ -303,7 +314,7 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
 
     // MARK: - Presentation
 
-    /// Only ever called by `runCommandPump`, in enqueue order. A stale
+    /// Only ever called by `runCommand`, in enqueue order. A stale
     /// `generation` (a resync/reset already advanced past it, processed
     /// earlier in this same ordered stream) discards the frame instead of
     /// presenting or decoding it — see "Stale-generation safety" above.
@@ -352,7 +363,7 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
         #endif
     }
 
-    /// Only ever called by `runCommandPump`. Same stale-generation
+    /// Only ever called by `runCommand`. Same stale-generation
     /// discard as `presentSample` — this is what closes the pre-existing
     /// stale VT callback gap (see the file header).
     @MainActor

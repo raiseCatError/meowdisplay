@@ -77,12 +77,20 @@ final class MacSenderVideoEncoder: @unchecked Sendable {
     private var session: VTCompressionSession?
     private var sessionCodec: StreamCodec = .h264
     private var sessionToken: UInt64 = 0
+    private var sessionUsesHardware = false
 
     /// Whether a compression session is currently installed. The direct
     /// replacement for `MacSender`'s old `encoder == nil` checks.
     var isActive: Bool {
         lock.lock(); defer { lock.unlock() }
         return session != nil
+    }
+
+    /// Whether the installed session says it encodes in hardware. False with
+    /// no session, or when VideoToolbox does not say.
+    var usesHardwareEncoder: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return session != nil && sessionUsesHardware
     }
 
     /// Retires the current session: nothing submitted to it can be published
@@ -142,8 +150,12 @@ final class MacSenderVideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: configuration.fps as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
         VTCompressionSessionPrepareToEncodeFrames(created)
+        var usingHardware: CFBoolean?
+        VTSessionCopyProperty(created, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                              allocator: nil, valueOut: &usingHardware)
         lock.lock()
         session = created
+        sessionUsesHardware = usingHardware == kCFBooleanTrue
         sessionCodec = configuration.codec
         sessionToken &+= 1
         lock.unlock()

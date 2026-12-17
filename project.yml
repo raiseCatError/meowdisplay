@@ -260,6 +260,9 @@ targets:
       - Shared/VideoDeliveryWindow.swift
       - Mac/MacSenderStatusSink.swift
       - Mac/MacSenderVideoEncoder.swift
+      - Mac/ExperimentalStreamingSettings.swift
+      - Mac/StillScreenRefinement.swift
+      - Mac/RemoteKeepWarm.swift
       - Mac/SenderTransport.swift
       - Mac/MacSenderTransportController.swift
       # QUIC transport (PROTOCOL.md §8): the controller and StreamReceiver
@@ -288,6 +291,7 @@ targets:
       - Shared/RouteTestPolicy.swift
       - Mac/WakeInspector.swift
       - Mac/AppPresentation.swift
+      - Mac/AppRestartPolicy.swift
       - Mac/StartAtLoginPolicy.swift
       - Mac/MirrorDisplaySelection.swift
       - Mac/DisplayModeAssignment.swift
@@ -310,6 +314,7 @@ targets:
       - Shared/LibTailscaleNode.swift
       - Shared/IntegratedTailnet.swift
       - Shared/TailnetRoute.swift
+      - Shared/NetworkDetails.swift
       - Shared/QATestHooks.swift
       - Shared/RemoteConnectRequestPolicy.swift
       - Shared/SessionInvitation.swift
@@ -577,11 +582,12 @@ targets:
         # Other saved files land in Files ▸ On My iPhone/iPad ▸ MeowDisplay ▸ Downloads.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        # Export compliance, as declared in App Store Connect: the app uses
-        # only standard, exempt encryption (TLS and pairing through Apple's
-        # frameworks), so no non-exempt encryption. It does not mean the app
-        # has no cryptography. Revisit if the cryptography ever changes.
-        ITSAppUsesNonExemptEncryption: false
+        # Export compliance: since 2.3 the app bundles Built-In Tailscale
+        # (MeowTailnet.framework: Go TLS 1.3, WireGuard, Noise), standard
+        # encryption that is not Apple's. App Store Connect needs encryption
+        # documentation for it where the app is distributed in France, so the
+        # app no longer declares itself exempt. See fastlane/APP_STORE_LISTING.md.
+        ITSAppUsesNonExemptEncryption: true
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
         # "Audio, AirPlay, and Picture in Picture": required for the receiver's
         # Picture in Picture window to keep showing the stream in the background.

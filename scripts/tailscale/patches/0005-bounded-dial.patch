@@ -1,0 +1,38 @@
+--- a/tailscale.go
++++ b/tailscale.go
+@@ -889,6 +889,24 @@
+ 	re := regexp.MustCompile(`(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})|\[([0-9a-fA-F:]+)\]`)
+ 	match := re.FindString(ipWithPort)
+ 	return match
++}
++
++// dialTimeout bounds a TsnetDial: the wait for the node to run and the TCP
++// connect behind it. Unbounded, a dial to a peer that the netmap still lists
++// but that no longer answers waits out gVisor's whole SYN schedule (about
++// 127 s) and holds its caller's thread all that time. The context covers only
++// the connecting: gVisor stops watching it once the connection is made, so a
++// connection outlives it. gVisor sends SYNs at 0, 1, 3, 7 and 15 s: 10 s
++// leaves the SYN at 7 s up to 3 s to be answered (over DERP too) and frees the
++// caller 5 s before a 15 s bound would, which would add no SYN that can be
++// answered. The app's own retry then dials afresh.
++var dialTimeout = 10 * time.Second
++
++// dialContext is the context a TsnetDial waits with.
++//
++//go:noinline
++func dialContext() (context.Context, context.CancelFunc) {
++	return context.WithTimeout(context.Background(), dialTimeout)
+ }
+ 
+ //export TsnetDial
+@@ -900,7 +918,9 @@
+ 	if err := s.start(); err != nil {
+ 		return s.recErr(err)
+ 	}
+-	netConn, err := s.s.Dial(context.Background(), C.GoString(network), C.GoString(addr))
++	ctx, cancel := dialContext()
++	defer cancel()
++	netConn, err := s.s.Dial(ctx, C.GoString(network), C.GoString(addr))
+ 	if err != nil {
+ 		return s.recErr(err)
+ 	}

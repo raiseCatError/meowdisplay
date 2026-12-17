@@ -1,5 +1,32 @@
 import Foundation
 
+/// The sprite's pixels, size and click point can change independently. Retain one
+/// representation so a stationary cursor doesn't need a fresh hash on each poll.
+struct CursorSpriteCache: Sendable {
+    struct Key: Equatable, Sendable {
+        let tiff: Data
+        let displaySize: CGSize
+        let imageSize: CGSize
+        let hotSpot: CGPoint
+    }
+
+    private(set) var last: Key?
+    private(set) var generation: UInt64 = 0
+
+    mutating func reset() {
+        generation &+= 1
+        last = nil
+    }
+
+    /// A lock, reconnect or capture rebuild during encoding invalidates that poll.
+    @discardableResult
+    mutating func record(_ key: Key, generation: UInt64) -> Bool {
+        guard self.generation == generation else { return false }
+        last = key
+        return true
+    }
+}
+
 /// A cursor position exactly as the `cursor` message carries it (PROTOCOL.md 6.2): normalized,
 /// to four decimals. Two positions that print the same are the same on the wire.
 ///

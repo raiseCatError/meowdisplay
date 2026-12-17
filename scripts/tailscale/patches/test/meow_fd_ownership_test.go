@@ -71,7 +71,12 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fdB)
+	fdBOpen := true
+	defer func() {
+		if fdBOpen {
+			syscall.Close(fdB)
+		}
+	}()
 	if fdB != fdA {
 		t.Skipf("the kernel did not reuse %d (got %d); the leak needs a reused number", fdA, fdB)
 	}
@@ -90,6 +95,19 @@ func TestReusedDescriptorNumberStillCleansUpTheEarlierConnection(t *testing.T) {
 	if n, err := syscall.Read(fdB, buf); n != 1 || err != nil || buf[0] != 'b' {
 		t.Fatalf("connection B broken: n=%d err=%v", n, err)
 	}
+
+	// End B the way A ended and wait for its cleanup too. Left running, B's Go side closes during
+	// the next test, whose count of open descriptors then comes up one short.
+	goSideB := meowTestGoSide(tailnetB)
+	if goSideB == nil {
+		t.Fatal("connection B not registered")
+	}
+	syscall.Close(fdB)
+	fdBOpen = false
+	appB.Close()
+	eventually(t, "connection B's Go side stayed open after it ended (leak)", func() bool {
+		return meowTestGoSide(tailnetB) == nil && isClosed(goSideB)
+	})
 }
 
 func sendRecord(t *testing.T, sp int, rec []byte, fd int, split int) {
@@ -127,7 +145,6 @@ func TestSplitRecordIsAcceptedWithItsDescriptor(t *testing.T) {
 	}
 	defer syscall.Close(payload[1])
 
-	before := openFDs(t)
 	done := make(chan struct{})
 	var rc, conn int
 	var remote string
@@ -139,7 +156,12 @@ func TestSplitRecordIsAcceptedWithItsDescriptor(t *testing.T) {
 	if rc != 0 {
 		t.Fatalf("split record refused (rc %d); its descriptor is then leaked", rc)
 	}
-	defer syscall.Close(conn)
+	connOpen := true
+	defer func() {
+		if connOpen {
+			syscall.Close(conn)
+		}
+	}()
 	if remote != "100.64.0.7" {
 		t.Fatalf("remote %q", remote)
 	}
@@ -150,8 +172,14 @@ func TestSplitRecordIsAcceptedWithItsDescriptor(t *testing.T) {
 	if n, _ := syscall.Read(conn, buf); n != 1 || buf[0] != 'x' {
 		t.Fatal("accepted descriptor is not the sent connection")
 	}
-	if got := openFDs(t); got != before { // payload[0] closed, conn received
-		t.Fatalf("open descriptors %d, want %d", got, before)
+	// No other copy of the sent descriptor may be open: once the accepted one is closed, the
+	// other end sees EOF. (A count of the process's descriptors also moved when an earlier test's
+	// background cleanup closed something, and failed this test without a leak.)
+	syscall.Close(conn)
+	connOpen = false
+	syscall.SetNonblock(payload[1], true)
+	if n, err := syscall.Read(payload[1], buf); !(n == 0 && err == nil) {
+		t.Fatalf("a copy of the sent descriptor leaked: read n=%d err=%v (want EOF)", n, err)
 	}
 }
 

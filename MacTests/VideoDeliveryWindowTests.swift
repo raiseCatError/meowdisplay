@@ -315,4 +315,25 @@ final class VideoDeliveryWindowTests: XCTestCase {
         XCTAssertEqual(fast.fps, 60, accuracy: 1)
         XCTAssertLessThan(fast.lastAgeMs, 70)
     }
+
+    func testOverdueStaysTrueWhenAProbeIsDue() {
+        // Sharpen Still Screens checks `isOverdue`: it must not spend the probe a live frame needs.
+        var window = VideoDeliveryWindow(policy: balanced)
+        window.noteSent(snd: 1, nowMs: 0)
+        window.noteReceipt(snd: 1, nowMs: 10)
+        window.noteSent(snd: 2, nowMs: 20)
+        XCTAssertFalse(window.isOverdue(nowMs: 100), "within the base round trip plus slack")
+        XCTAssertTrue(window.isOverdue(nowMs: 300))
+        XCTAssertTrue(window.wouldHold(nowMs: 300))
+        XCTAssertFalse(window.wouldHold(nowMs: 600), "a probe is due for a live frame")
+        XCTAssertTrue(window.isOverdue(nowMs: 600), "still overdue for an optional frame")
+        window.noteReceipt(snd: 2, nowMs: 610)
+        XCTAssertFalse(window.isOverdue(nowMs: 611))
+    }
+
+    func testAnOlderReceiverIsNeverOverdue() {
+        var window = VideoDeliveryWindow(policy: balanced)
+        for i in 0..<600 { window.noteSent(snd: Int64(i), nowMs: Double(i) * 16) }
+        XCTAssertFalse(window.isOverdue(nowMs: 10_000))
+    }
 }

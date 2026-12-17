@@ -149,6 +149,45 @@ final class IntegratedTailnetTests: XCTestCase {
 
     // MARK: - Inbound
 
+    func testLoginAndApprovalCloseExistingRelaysAndReopenOnlyAfterAuthorization() async throws {
+        let running = TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver])
+        let login = try XCTUnwrap(URL(string: "https://login.tailscale.com/a/example"))
+        let server = try LoopbackListener()
+        let node = FakeNode(status: running)
+        let tailnet = controller(node, services: [TailnetService(port: 9003, loopbackPort: server.port)])
+        await tailnet.setEnabled(true)
+
+        for state in [TailnetNodeState.needsLogin(login), .needsApproval] {
+            let ready = await eventually { tailnet.runningStatus != nil }
+            XCTAssertTrue(ready)
+            let listener = try XCTUnwrap(node.listeners.last)
+            let peer = try listener.deliver(from: "100.64.0.2")
+            defer { close(peer) }
+            guard server.hasPendingConnection() else { XCTFail("No inbound relay"); break }
+            let (local, source) = try server.accept()
+            defer { close(local) }
+            let relayed = await eventually {
+                tailnet.tailnetPeer(forLoopbackSourcePort: source, appPort: server.port) != nil
+            }
+            XCTAssertTrue(relayed)
+            node.set(TailnetStatus(state: state))
+            let suspended = await eventually { tailnet.runningStatus == nil }
+            XCTAssertTrue(suspended)
+            XCTAssertTrue(listener.isClosed)
+            XCTAssertNil(tailnet.tailnetPeer(forLoopbackSourcePort: source, appPort: server.port))
+            let hungUp = await eventually {
+                var byte: UInt8 = 0
+                return recv(local, &byte, 1, MSG_DONTWAIT) == 0
+            }
+            XCTAssertTrue(hungUp, "the existing relay hung up")
+            node.set(running)
+        }
+        let restored = await eventually { tailnet.runningStatus != nil }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(node.listenedPorts, [9003, 9003, 9003])
+        await tailnet.setEnabled(false)
+    }
+
     func testInboundConnectionsReachTheLoopbackServiceAndNameTheirTailnetPeer() async throws {
         let server = try LoopbackListener()
         let node = FakeNode(status: TailnetStatus(state: .running(addresses: ["100.64.0.1"]), peers: [receiver]))
@@ -236,7 +275,8 @@ final class IntegratedTailnetTests: XCTestCase {
 
         let peerEnd = try XCTUnwrap(node.listeners.first?.deliver(from: "100.64.0.2"))
         defer { close(peerEnd) }
-        XCTAssertTrue(closesSoon(peerEnd), "the tailnet peer's connection is refused")
+        let refused = await closesSoon(peerEnd)
+        XCTAssertTrue(refused, "the tailnet peer's connection is refused")
         XCTAssertFalse(other.hasPendingConnection(), "and nothing connected to the port")
         await tailnet.setEnabled(false)
     }
@@ -258,7 +298,8 @@ final class IntegratedTailnetTests: XCTestCase {
         }
         let fifth = try listener.deliver(from: "fd7a:115c:a1e0::2")
         defer { close(fifth) }
-        XCTAssertTrue(closesSoon(fifth), "its IPv6 address doesn't get the device a second set of slots")
+        let refused = await closesSoon(fifth)
+        XCTAssertTrue(refused, "its IPv6 address doesn't get the device a second set of slots")
         await tailnet.setEnabled(false)
     }
 
@@ -607,12 +648,20 @@ final class IntegratedTailnetTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// Whether the far end closes `fd` within a second.
-    private func closesSoon(_ fd: Int32) -> Bool {
-        var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        guard poll(&poller, 1, 1000) > 0 else { return false }
-        var byte: UInt8 = 0
-        return read(fd, &byte, 1) == 0
+    /// Whether the far end closes `fd` within five seconds, as long as `eventually` waits.
+    /// Polls without blocking: the refusal runs on a cooperative thread too, and a
+    /// busy runner can take longer than a second to get to it.
+    private func closesSoon(_ fd: Int32) async -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while true {
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            if poll(&poller, 1, 0) > 0 {
+                var byte: UInt8 = 0
+                return read(fd, &byte, 1) == 0
+            }
+            guard Date() < deadline else { return false }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
     }
 
     private func connectLoopback(_ port: UInt16) -> Int32 {

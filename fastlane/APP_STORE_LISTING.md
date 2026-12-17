@@ -163,7 +163,7 @@ Work through this before pressing **Submit for Review**.
 | Age-rating questionnaire | **[MAINTAINER INPUT]** — the app shows only the user's own Mac screen; no built-in web browsing, user-generated content, or purchases |
 | App Privacy questionnaire | See [App Privacy](#app-privacy) — confirm |
 | Privacy manifest | `iOS/PrivacyInfo.xcprivacy`, bundled by `project.yml` — see [App Privacy](#app-privacy) |
-| Export-compliance questionnaire | Answered for 1.20.0 (standard encryption, no documentation); `ITSAppUsesNonExemptEncryption = NO` — see [Export compliance](#export-compliance) |
+| Export-compliance questionnaire | 1.20.0–2.2.x: standard encryption, no documentation (`NO`). 2.3: `YES`, French declaration needed for France — see [Export compliance](#export-compliance) |
 | App Review contact (name, email, phone) | **[MAINTAINER INPUT]** — enter in App Store Connect only |
 | App Review notes | See [App Review notes](#app-review-notes) |
 | Sign-in required | No — there is no account |
@@ -281,17 +281,26 @@ answer is a maintainer/legal decision — this section does not make it.
 - **Device identity:** P-256 signing keys and self-issued X.509 certificates
   (CryptoKit, `swift-certificates`, `swift-asn1`), stored in the Keychain.
 - **Fingerprints:** HKDF-SHA256 over the public key.
-- All primitives come from Apple's operating-system frameworks or Apple's
+- All of the above comes from Apple's operating-system frameworks or Apple's
   open-source Swift packages; the app implements no cipher of its own.
+- **Built-In Tailscale (2.3 and later, off by default, present in every
+  build):** `MeowTailnet.framework`, built from tailscale/libtailscale and
+  tailscale.com with Go (`scripts/tailscale/pins.sh`), carries Go's TLS 1.3
+  (`crypto/tls`), WireGuard (ChaCha20-Poly1305, Curve25519, BLAKE2s), the
+  Tailscale control protocol (Noise) and its disco and key-authority
+  signatures. These are standard algorithms, but not the operating system's.
 
 ### Current declarations
 
-- `ITSAppUsesNonExemptEncryption` is **`NO`** (the iOS target's
-  `info.properties` in `project.yml`), matching the maintainer's App Store
-  Connect answer for 1.20.0: standard encryption only, no documentation
-  required. It means no *non-exempt* encryption, not no cryptography. No
-  `ITSEncryptionExportComplianceCode` applies. This version is not
-  distributed in France.
+- From 2.3, `ITSAppUsesNonExemptEncryption` is **`YES`** (the iOS target's
+  `info.properties` in `project.yml`). App Store Connect lists "an industry
+  standard algorithm, not provided within the Apple operating system" as
+  needing the French encryption declaration where the app is distributed in
+  France, so Built-In Tailscale ends the exemption that 1.20.0–2.2.x declared
+  (`NO`: standard encryption through Apple's frameworks only). Builds ask the
+  encryption questions in App Store Connect until Apple approves the
+  documentation and issues an `ITSEncryptionExportComplianceCode`, which then
+  goes into `project.yml` beside this key.
 
 ### What App Store Connect is likely to ask
 

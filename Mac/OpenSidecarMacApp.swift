@@ -33,6 +33,9 @@ struct OpenSidecarMacApp: App {
                 Button("Settings…") { MacSettingsWindow.show() }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(before: .appTermination) {
+                Button("Restart MeowDisplay") { AppRestart.request() }
+            }
         }
     }
 }
@@ -91,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // popping up unasked. Only an interactive launch opens it, and only
         // for the modes that need it to avoid stranding the user without a
         // menu-bar icon or Dock icon to bring the UI back.
-        if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon {
+        if !StartAtLoginPolicy.wasLaunchedAsLoginItem(), !presentation.showsMenuBarIcon || AppRestart.isRelaunch {
             MacSettingsWindow.show(offeringWhatsNew: false)   // the check below offers it, once calm
         }
         // What's New after an update: only at a launch the person made, and not over a device
@@ -172,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         SenderController.shared.releaseKeepMacAvailable()
+        // Restart MeowDisplay: only now, when termination is certain, so a quit that is held up
+        // never leaves a second copy behind.
+        AppRestart.relaunchIfRequested()
     }
 
     // Background/Dock modes: opening the app again (Spotlight, Finder, Dock
@@ -924,6 +930,20 @@ final class SenderController: ObservableObject {
             UserDefaults.standard.set(adaptiveAutomaticBeta, forKey: AdaptiveStreamingSettings.defaultsKey)
             if streamingMode == .automatic { restartAll() }
         }
+    }
+    /// Settings ▸ Streaming ▸ Experimental. Every experiment is off by
+    /// default. A change reaches running streams without a restart.
+    @Published var experimentalStreaming = ExperimentalStreamingSettings(defaults: .standard) {
+        didSet {
+            guard experimentalStreaming != oldValue else { return }
+            experimentalStreaming.save(to: .standard)
+            sessions.forEach { $0.sender.applyExperimentalStreaming(experimentalStreaming) }
+        }
+    }
+
+    /// Settings ▸ Streaming ▸ Restore Standard Behavior: every experiment off.
+    func restoreStandardStreamingBehavior() {
+        experimentalStreaming = .standard
     }
     // What a session actually gets built with — `StreamingModePolicy`/
     // `StreamQuality.effective` fold in Automatic's fixed default policy;
@@ -3143,7 +3163,8 @@ final class SenderController: ObservableObject {
                                codecPreference: effectiveCodecPreference,
                                streamingMode: streamingMode,
                                customFrameRateSelection: streamingMode == .custom ? customFrameRate : nil,
-                               adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta)
+                               adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta,
+                               experimental: experimentalStreaming)
         sender.autoReconnectEnabled = autoReconnectEnabled
         let remoteRoute: Bool
         switch target {
@@ -3565,6 +3586,26 @@ final class SenderController: ObservableObject {
 
     func disconnectAll() {
         sessions.forEach { disconnect($0) }
+    }
+
+    /// Restart MeowDisplay (`AppRestart`): every session says goodbye and is torn down, as with
+    /// Disconnect, then `completion` runs. `MacSender.disconnect` bounds each goodbye to a second.
+    func endAllSessions(completion: @escaping @MainActor @Sendable () -> Void) {
+        let group = DispatchGroup()
+        for session in sessions {
+            group.enter()
+            Log.info("restart: ending session=\(session.id)")
+            // As Disconnect: no auto-connect dials the device again before the app quits.
+            autoConnectPolicy.suppress(identifiers(for: session))
+            session.sender.disconnect { [weak self, weak session] in
+                defer { group.leave() }
+                guard let self, let session else { return }
+                self.end(session)
+            }
+        }
+        group.notify(queue: .main) {
+            MainActor.assumeIsolated { completion() }
+        }
     }
 
     /// Restart a session that failed to start (its pipeline is already

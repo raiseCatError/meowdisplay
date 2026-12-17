@@ -127,7 +127,7 @@ actor ReceiverPipelineActor {
 
     // Extended Remote recovery (F8): after the quick attempts give up, keep knocking on
     // Android's schedule (RemoteRecoveryPolicy) and on network changes.
-    private let remoteRecovery = RemoteRecoveryPolicy()
+    private let remoteRecovery: RemoteRecoveryPolicy
     private var remoteRecoveryTimer: DispatchSourceTimer?
     private var remoteRecoveryPathMonitor: NWPathMonitor?
     private var remoteRecoveryPathSignature: String?
@@ -182,7 +182,7 @@ actor ReceiverPipelineActor {
          reconnectContext: ReconnectContext, uiEffects: UIEffects, hostEffects: HostControlEffects,
          framePipeline: ReceiverFramePipeline,
          quicGroups: QUICReceiverGroupRegistry = QUICReceiverGroupRegistry(),
-         reconnectDelayScale: Double = 1) {
+         reconnectDelayScale: Double = 1, remoteRecoveryConfig: RemoteRecoveryPolicy.Config = .init()) {
         self.queue = queue
         self.sendTargetBox = sendTargetBox
         self.reconnectContext = reconnectContext
@@ -191,6 +191,7 @@ actor ReceiverPipelineActor {
         self.framePipeline = framePipeline
         self.quicGroups = quicGroups
         self.reconnectDelayScale = reconnectDelayScale
+        self.remoteRecovery = RemoteRecoveryPolicy(config: remoteRecoveryConfig)
     }
 
     /// The one way this actor drops a connection: cancel it and, when it is
@@ -886,6 +887,11 @@ actor ReceiverPipelineActor {
     /// Auto-Reconnect turned off mid-recovery: settle into the stable
     /// "Connection Lost" state immediately.
     func cancelAutomaticRecoveryIfNeeded() {
+        // Extended recovery runs after the quick attempts have already entered reconnectFailed.
+        if remoteRecovery.run != nil {
+            stopRemoteRecovery(reason: "disabled")
+            uiEffects.setStatus("Connection lost")
+        }
         guard sessionState.phase == .reconnecting else { return }
         Log.info("reconnectPolicy: automaticRetry cancelled reason=disabled")
         mutateSession { $0.exhaustRecovery() }
@@ -1179,9 +1185,9 @@ actor ReceiverPipelineActor {
         switch remoteRecovery.next(now: now) {
         case .idle:
             stopRemoteRecovery(reason: "schedule over")
-        case .dormant:
-            break   // a network change may still bring one more attempt
-        case .wait(let at) where at > now:
+        // Even without a path change, wake once at the end of the network window
+        // to release the monitor. The policy returns idle at that deadline.
+        case .wait(let at) where at > now, .dormant(let at):
             let generation = remoteRecoveryGeneration
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + .milliseconds(Int(at - now)))
@@ -1192,6 +1198,10 @@ actor ReceiverPipelineActor {
             remoteRecoveryTimer = timer
         case .wait:
             guard let run = remoteRecovery.run else { return }
+            guard reconnectContext.current().autoReconnectPreferenceEnabled else {
+                cancelAutomaticRecoveryIfNeeded()
+                return
+            }
             remoteRecovery.knockStarted(now: now)
             let generation = remoteRecoveryGeneration
             Log.info("remoteRecovery: knock peer=\(run.peerID) attempt=\(run.attempts)")
@@ -1244,21 +1254,23 @@ actor ReceiverPipelineActor {
     }
 
     private func stopRemoteRecovery(reason: String) {
+        // next() and knockFinished() can clear the run before the driver gets here.
+        guard remoteRecovery.run != nil || remoteRecoveryPathMonitor != nil else { return }
         remoteRecoveryTimer?.cancel()
         remoteRecoveryTimer = nil
         remoteRecoveryPathMonitor?.cancel()
         remoteRecoveryPathMonitor = nil
-        guard remoteRecovery.run != nil else { return }
+        remoteRecoveryPathSignature = nil
         remoteRecovery.stop()
         remoteRecoveryGeneration &+= 1
         Log.info("remoteRecovery: stopped (\(reason))")
-        if connection == nil, sessionState.phase != .reconnecting, reason == "schedule over" {
+        if connection == nil, sessionState.phase == .reconnectFailed, reason == "schedule over" {
             uiEffects.setStatus("Connection lost")
         }
     }
 
     /// For tests: the extended Remote recovery is running.
-    var remoteRecoveryActive: Bool { remoteRecovery.run != nil }
+    var remoteRecoveryActive: Bool { remoteRecovery.run != nil || remoteRecoveryPathMonitor != nil }
 
     /// Explicit teardown of the live connection (Forget, Disconnect,
     /// explicit-pairing suppression, the Mac's own `closing` message, the

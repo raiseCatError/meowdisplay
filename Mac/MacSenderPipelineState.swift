@@ -128,6 +128,15 @@ final class MacSenderPipelineState: @unchecked Sendable {
             || deliveryWindow.wouldHold(nowMs: now)
     }
 
+    /// For an optional frame (Sharpen Still Screens): backed up, or delivery
+    /// overdue even when the window would let a probe through.
+    func isBackedUpForOptionalFrame() -> Bool {
+        let now = nowMs()
+        lock.lock(); defer { lock.unlock() }
+        return pendingEncodes >= maxPendingEncodes || pendingSends >= maxPendingSends
+            || deliveryWindow.isOverdue(nowMs: now)
+    }
+
     /// Mirrors the previous `shouldDropFrame` counter/admission logic exactly
     /// (reason is "pending_encode" or "pending_sends"); the caller still owns
     /// deciding whether to arm the drop-replay timer for a net drop.
