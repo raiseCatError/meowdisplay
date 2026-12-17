@@ -39,6 +39,28 @@ class WorkflowChecksTest < Minitest::Test
     assert ok, out
   end
 
+  # The third export compliance review: a workflow running pilot or deliver itself went around the
+  # pinned Fastfile.
+  def test_workflows_run_only_the_reviewed_fastlane_lanes
+    upload = "          bundle exec fastlane ios upload_verified_ipa\n"
+    lanes = "runs fastlane other than its reviewed lanes"
+    tool = "names a store upload tool outside the reviewed fastlane lanes"
+    assert_caught(lanes, "release-ios.yml" => [upload, "#{upload}          bundle exec fastlane pilot distribute\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          bundle exec fastlane pilot distribute\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios upload_verified_ipa changelog:QA\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane run upload_to_testflight distribute_only:true\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios beta\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios upload_verified_ipa && fastlane deliver\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          xcrun altool --upload-app -f x.ipa\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          \"$(xcrun -f iTMSTransporter)\" -m upload\n"])
+    assert_caught(lanes, "release-mac.yml" => ['bundle exec fastlane mac package_dmg "app:$APP"', 'bundle exec fastlane mac release'])
+    assert_caught(lanes, "tests.yml" => ["run: ruby scripts/release/check-release-workflows.rb",
+                                          "run: bundle exec fastlane ios build_candidate"])
+    assert_caught("store uploads go through the reviewed fastlane lanes",
+                  "release-ios.yml" => ["      - name: Check the IPA's export compliance keys\n",
+                                        "      - uses: apple-actions/upload-testflight-build@v1\n      - name: Check the IPA's export compliance keys\n"])
+  end
+
   def test_release_state_writes_need_the_release_apps_contents_only_token
     assert_caught("release-candidate.yml: job plan writes the release state without the release App's contents-only token",
                   "release-candidate.yml" => ["permission-contents: write", "permission-contents: write\n          permission-pull-requests: write"])

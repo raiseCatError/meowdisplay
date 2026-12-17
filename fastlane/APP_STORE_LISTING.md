@@ -329,6 +329,12 @@ answer is a maintainer/legal decision — this section does not make it.
     in lanes; no aliases, calls by name, other ways to run commands,
     Spaceship, changelog actions, `FL_CHANGELOG` or `PILOT_*`/`DELIVER_*`
     variables.
+  - It also pins `fastlane/Appfile` and `fastlane/Matchfile` (Ruby that
+    fastlane evaluates when an action reads its options) the same way, and
+    refuses other files fastlane loads on its own (a Deliverfile, Pilotfile,
+    Pluginfile, `actions/` folder or `.env` file) and a Gemfile with more
+    than fastlane. `scripts/release/check-release-workflows.rb` allows only
+    the reviewed lanes in workflows and no other upload tool.
   - At run time the upload lanes refuse `PILOT_*`/`DELIVER_*` variables and a
     changelog in the lane context before checking the IPA.
   - Why: with a changelog, pilot waits for the build to appear and updates

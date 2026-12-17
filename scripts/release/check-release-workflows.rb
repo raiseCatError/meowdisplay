@@ -1092,6 +1092,44 @@ else
   err(REPO_ROOT, "cannot read Git file modes (git ls-files); executable bits must be checked from Git")
 end
 
+# MARK: - Store uploads go through the reviewed fastlane lanes only
+
+# fastlane/Fastfile is pinned to a reviewed version whose upload lanes never answer export compliance,
+# wait for processing, distribute or submit (scripts/release/check-fastlane-uploads.rb). A workflow
+# that ran pilot or deliver itself, or another upload tool, would go around it (third export
+# compliance review, S1): every fastlane command in a workflow is one of these lanes, alone on its
+# line, and nothing else names an upload tool.
+FASTLANE_LANES = {
+  "release-ios.yml" => ["ios next_build_number", "ios build_candidate", "ios upload_verified_ipa"],
+  "release-mac.yml" => ['mac sign_app "app:$APP"', 'mac notarize_app "app:$APP"', 'mac package_dmg "app:$APP"']
+}.freeze
+# (The release tooling's own App Store Connect client, MeowRelease::AppStoreConnect, never sets export
+# compliance: scripts/ci/test_export_compliance.py refuses that anywhere in scripts/release and .github.)
+STORE_UPLOAD = /\b(pilot|deliver|altool|iTMSTransporter|upload_to_testflight|upload_to_app_store|testflight|appstore)\b|
+                upload-testflight/xi
+UPLOAD_ACTION = /#{STORE_UPLOAD}|app-store-connect|appstore-connect|fastlane/i
+
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  doc = YAML.safe_load(File.read(path), aliases: false)
+  lanes = FASTLANE_LANES.fetch(name, [])
+  (doc["jobs"] || {}).each do |id, job|
+    err(name, "job #{id}: uses #{job['uses']} (store uploads go through the reviewed fastlane lanes)") if job["uses"].to_s.match?(UPLOAD_ACTION)
+    steps(job).each do |step|
+      err(name, "job #{id}: uses #{step['uses']} (store uploads go through the reviewed fastlane lanes)") if step["uses"].to_s.match?(UPLOAD_ACTION)
+      run_text(step).lines.map(&:strip).each do |line|
+        if line.match?(/\bfastlane\b/i)
+          command = line[/\A(?:[A-Z_][A-Z0-9_]*="?[^"\s]*"? )*bundle exec fastlane (.+)\z/, 1]
+          unless command && lanes.include?(command)
+            err(name, "job #{id}: runs fastlane other than its reviewed lanes (#{lanes.join(', ').then { |l| l.empty? ? 'none' : l }}): #{line}")
+          end
+        end
+        err(name, "job #{id}: names a store upload tool outside the reviewed fastlane lanes: #{line}") if line.match?(STORE_UPLOAD)
+      end
+    end
+  end
+end
+
 if @errors.empty?
   puts "release, store and repository workflows are fail-closed (#{DIR})"
 else

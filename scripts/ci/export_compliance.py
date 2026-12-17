@@ -104,9 +104,15 @@ def ipa_problems(ipa: str) -> list[str]:
         duplicates = sorted({n for n, f in zip(names, folded) if folded.count(f) > 1})
         if duplicates:
             return [f"{ipa}: entries appear more than once (case ignored): {', '.join(duplicates)}"]
-        apps = sorted({m.group(1) for n in names if (m := re.match(r"(Payload/[^/]+\.app)/", n))})
+        # The app folder, case ignored: an entry spelled differently (payload/A.app/...) unpacks into
+        # the same folder on a default macOS volume, so it must not escape the checks below.
+        spellings = {m.group(1) for n in names if (m := re.match(r"(payload/[^/]+\.app)/", n, re.IGNORECASE))}
+        apps = sorted({a.casefold() for a in spellings})
         if len(apps) != 1:
             return [f"{ipa}: expected one app under Payload/, found {len(apps)}"]
+        if len(spellings) != 1 or not next(iter(spellings)).startswith("Payload/"):
+            return [f"{ipa}: the app folder is spelled more than one way: {', '.join(sorted(spellings))}"]
+        apps = sorted(spellings)
         plists = {n: archive.read(n) for n in names
                   if n.startswith(apps[0] + "/") and os.path.basename(n).casefold() == "info.plist"}
     return _bundle_problems(plists, apps[0])
