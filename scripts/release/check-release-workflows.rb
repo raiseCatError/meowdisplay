@@ -418,6 +418,10 @@ if (ios = load("release-ios.yml"))
     by_id = vsteps.index { |x| x["uses"].to_s.start_with?("actions/download-artifact@") && x.dig("with", "artifact-ids") == "${{ needs.build.outputs.ipa_artifact_id }}" }
     vstage = vtext.index { |t| t.include?("shasum -a 256 -c") && t.include?("verify-framework.sh") && t.include?('MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"') }
     vcheck = vtext.index { |t| t.include?("verify-app-bundle.sh present") && t.include?('"$IPA_SHA256  $ipa" | shasum -a 256 -c -') }
+    # The IPA's export compliance keys: absent, or YES with Apple's code, never NO.
+    unless vcheck && vtext[vcheck].include?('python3 scripts/ci/export_compliance.py ipa "$ipa"')
+      err(name, "verify-ipa must check the IPA's export compliance keys (scripts/ci/export_compliance.py)")
+    end
     unless (needs(verify_ipa) & %w[build tailnet-framework]).size == 2 && by_id && vstage && vcheck && by_id < vcheck && vstage < vcheck &&
            vsteps[vcheck].dig("env", "IPA_SHA256") == "${{ needs.build.outputs.ipa_sha256 }}"
       err(name, "verify-ipa must take the IPA by artifact id, stage its own MeowTailnet reference by digest, then verify the IPA")

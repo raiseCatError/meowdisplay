@@ -57,6 +57,26 @@ def check_tailnet(path, platform:)
   BASH
 end
 
+# Export compliance (scripts/ci/export_compliance.py): the app's Info.plist carries neither
+# ITSAppUsesNonExemptEncryption nor ITSEncryptionExportComplianceCode until Apple approves the
+# encryption documentation, then both (YES and Apple's code), and never NO. Without the keys App Store
+# Connect asks the export compliance questions for the build, and the owner answers them there.
+# pilot and deliver would answer them on their own from options or PILOT_*/DELIVER_* variables
+# (pilot's default answer is "no non-exempt encryption"), so the store upload lanes pass only the
+# options that script allows, and this refuses every such variable. Runs before anything is uploaded.
+def check_export_compliance(ipa)
+  overrides = ENV.keys.grep(/\A(PILOT|DELIVER)_/).sort
+  unless overrides.empty?
+    UI.user_error!("#{overrides.join(', ')} set: fastlane could answer export compliance or submit on its own")
+  end
+
+  sh(<<~BASH)
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    python3 scripts/ci/export_compliance.py ipa #{ipa.shellescape}
+  BASH
+end
+
 # The two Mac apps the release stages operate on (`app:` option).
 MAC_APPS = {
   "sender"   => { scheme: "OpenSidecarMac",         bundle_id: "com.raisecaterror.meowdisplay.mac",          name: "MeowDisplay" },
@@ -237,6 +257,7 @@ platform :ios do
   lane :upload_verified_ipa do
     ipa = ENV.fetch("IPA")
     UI.user_error!("#{ipa} is not an IPA") unless ipa.end_with?(".ipa") && File.file?(ipa)
+    check_export_compliance(ipa)
     upload_to_testflight(
       api_key:                           asc_api_key,
       app_identifier:                    IOS_BUNDLE_ID,
@@ -276,6 +297,7 @@ platform :ios do
       xcargs:           version_xcargs
     )
     check_tailnet(ipa, platform: "iphoneos")
+    check_export_compliance(ipa)
     ipa
   end
 end
