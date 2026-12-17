@@ -20,8 +20,32 @@
   ],
   "platforms": {
     "mac": {
-      "stage": "pending",
-      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432"
+      "stage": "signed",
+      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
+      "build": "2.3.0",
+      "runId": 50007783011,
+      "artifacts": [
+        {
+          "name": "MeowDisplay.dmg",
+          "sha256": "6132989ae5f73d443e510aff3181cab605959a3cfd03e1f8ff9d98e0ab6160f4"
+        },
+        {
+          "name": "MeowDisplayReceiver.dmg",
+          "sha256": "300da54eb9699280ba638ac04f714d83529b7527ab9760893215729198385a74"
+        },
+        {
+          "name": "appcast.xml",
+          "sha256": "b75f893c6e02efde876bf2ebf8b8d89118c853a89864cff7efaebed9305f6396"
+        },
+        {
+          "name": "appcast-receiver.xml",
+          "sha256": "7368af0e25cef888f3e0dd74cef0afafcb266b89bcf8c125817764f2fe9f4da0"
+        }
+      ],
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-17T09:01:10Z"
     },
     "ios": {
       "stage": "failed",
@@ -57,6 +81,13 @@
       "platform": "ios",
       "from": "pending",
       "to": "failed"
+    },
+    {
+      "at": "2026-12-17T09:01:10Z",
+      "event": "platform",
+      "platform": "mac",
+      "from": "pending",
+      "to": "signed"
     }
   ]
 }
