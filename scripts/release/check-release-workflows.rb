@@ -418,6 +418,15 @@ if (ios = load("release-ios.yml"))
     by_id = vsteps.index { |x| x["uses"].to_s.start_with?("actions/download-artifact@") && x.dig("with", "artifact-ids") == "${{ needs.build.outputs.ipa_artifact_id }}" }
     vstage = vtext.index { |t| t.include?("shasum -a 256 -c") && t.include?("verify-framework.sh") && t.include?('MEOW_TAILNET_REFERENCE=$reference" >> "$GITHUB_ENV"') }
     vcheck = vtext.index { |t| t.include?("verify-app-bundle.sh present") && t.include?('"$IPA_SHA256  $ipa" | shasum -a 256 -c -') }
+    # The IPA's export compliance keys (absent, or YES with Apple's code, never NO): a step of its own
+    # after the IPA is verified, with exactly this command and nothing that could skip, ignore or
+    # reshape it (no if, continue-on-error, shell, env or working-directory).
+    ec_command = 'python3 scripts/ci/export_compliance.py ipa "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"'
+    ec = vsteps.index { |x| x["name"] == "Check the IPA's export compliance keys" }
+    unless ec && vcheck && ec > vcheck && vsteps[ec].keys.sort == %w[name run] && run_text(vsteps[ec]).strip == ec_command
+      err(name, "verify-ipa must check the IPA's export compliance keys in a step of its own after verifying the IPA, " \
+                "running exactly: #{ec_command}")
+    end
     unless (needs(verify_ipa) & %w[build tailnet-framework]).size == 2 && by_id && vstage && vcheck && by_id < vcheck && vstage < vcheck &&
            vsteps[vcheck].dig("env", "IPA_SHA256") == "${{ needs.build.outputs.ipa_sha256 }}"
       err(name, "verify-ipa must take the IPA by artifact id, stage its own MeowTailnet reference by digest, then verify the IPA")
@@ -1081,6 +1090,77 @@ if (modes = git_modes(REPO_ROOT))
   end
 else
   err(REPO_ROOT, "cannot read Git file modes (git ls-files); executable bits must be checked from Git")
+end
+
+# MARK: - Store uploads go through the reviewed fastlane lanes only
+
+# fastlane/Fastfile is pinned to a reviewed version whose upload lanes never answer export compliance,
+# wait for processing, distribute or submit (scripts/release/check-fastlane-uploads.rb). A workflow
+# that ran pilot or deliver itself, or another upload tool, would go around it (third export
+# compliance review, S1): every fastlane command in a workflow is one of these lanes, alone on its
+# line, and nothing else names an upload tool.
+FASTLANE_LANES = {
+  "release-ios.yml" => ["ios next_build_number", "ios build_candidate", "ios upload_verified_ipa"],
+  "release-mac.yml" => ['mac sign_app "app:$APP"', 'mac notarize_app "app:$APP"', 'mac package_dmg "app:$APP"']
+}.freeze
+# (The release tooling's own App Store Connect client, MeowRelease::AppStoreConnect, never sets export
+# compliance: scripts/ci/test_export_compliance.py refuses that anywhere in scripts/release and .github.)
+STORE_UPLOAD = /\b(pilot|deliver|altool|iTMSTransporter|upload_to_testflight|upload_to_app_store|testflight|appstore)\b|
+                upload-testflight/xi
+UPLOAD_ACTION = /#{STORE_UPLOAD}|app-store-connect|appstore-connect|fastlane/i
+
+# fastlane reads the Fastfile, Appfile and Gemfile it finds from the working directory, and Bundler,
+# Ruby and fastlane take settings from the environment: a job that runs a lane changes neither (fourth
+# review, B1: a second fastlane/ folder plus a working-directory would run an unreviewed Fastfile).
+REDIRECTS = /\b(BUNDLE_[A-Z_]+|FASTLANE_[A-Z_]+|RUBYOPT|RUBYLIB|GEM_HOME|GEM_PATH|PILOT_[A-Z_]+|DELIVER_[A-Z_]+)\b/
+MOVES = /(\A|[;&|({]\s*|\bthen\s+|\bdo\s+)(cd|pushd|popd)\b/
+
+Dir[File.join(DIR, "*.yml")].sort.each do |path|
+  name = File.basename(path)
+  doc = YAML.safe_load(File.read(path), aliases: false)
+  lanes = FASTLANE_LANES.fetch(name, [])
+  (doc["jobs"] || {}).each do |id, job|
+    runs_lane = steps(job).any? { |step| run_text(step).match?(/\bfastlane\b/i) }
+    if runs_lane
+      if (m = doc["env"].to_h.keys.join(" ").match(REDIRECTS))
+        err(name, "job #{id}: runs fastlane, so its workflow's environment must not set #{m[0]}")
+      end
+      if [job, doc].any? { |d| d.dig("defaults", "run").is_a?(Hash) && d.dig("defaults", "run").key?("working-directory") }
+        err(name, "job #{id}: runs fastlane, so it and its workflow must not set a default working-directory")
+      end
+      if (m = job["env"].to_h.keys.join(" ").match(REDIRECTS))
+        err(name, "job #{id}: runs fastlane, so its environment must not set #{m[0]}")
+      end
+      steps(job).each do |step|
+        where = "job #{id}: runs fastlane, so step #{(step['name'] || step['uses']).inspect}"
+        err(name, "#{where} must not set working-directory or shell") if step.key?("working-directory") || step.key?("shell")
+        if (m = step["env"].to_h.keys.join(" ").match(REDIRECTS))
+          err(name, "#{where} must not set #{m[0]}")
+        end
+        text = run_text(step)
+        err(name, "#{where} must not change directory") if text.lines.any? { |l| l.strip.match?(MOVES) }
+        # Not in its commands at all: before the fastlane command, exported, continued over lines or
+        # written to GITHUB_ENV for later steps, however it is spelled (sixth review).
+        # Bash drops a backslash-newline before it reads names, so a name split across lines counts.
+        if (m = text.gsub("\\\n", "").match(REDIRECTS))
+          err(name, "#{where} must not mention #{m[0]} (fastlane would read it)")
+        end
+      end
+    end
+    err(name, "job #{id}: uses #{job['uses']} (store uploads go through the reviewed fastlane lanes)") if job["uses"].to_s.match?(UPLOAD_ACTION)
+    steps(job).each do |step|
+      err(name, "job #{id}: uses #{step['uses']} (store uploads go through the reviewed fastlane lanes)") if step["uses"].to_s.match?(UPLOAD_ACTION)
+      run_text(step).lines.map(&:strip).each do |line|
+        if line.match?(/\bfastlane\b/i)
+          command = line[/\A(?:[A-Z_][A-Z0-9_]*="?[^"\s]*"? )*bundle exec fastlane (.+)\z/, 1]
+          unless command && lanes.include?(command)
+            err(name, "job #{id}: runs fastlane other than its reviewed lanes (#{lanes.join(', ').then { |l| l.empty? ? 'none' : l }}): #{line}")
+          end
+        end
+        err(name, "job #{id}: names a store upload tool outside the reviewed fastlane lanes: #{line}") if line.match?(STORE_UPLOAD)
+      end
+    end
+  end
 end
 
 if @errors.empty?

@@ -39,6 +39,71 @@ class WorkflowChecksTest < Minitest::Test
     assert ok, out
   end
 
+  # The third export compliance review: a workflow running pilot or deliver itself went around the
+  # pinned Fastfile.
+  def test_workflows_run_only_the_reviewed_fastlane_lanes
+    upload = "          bundle exec fastlane ios upload_verified_ipa\n"
+    lanes = "runs fastlane other than its reviewed lanes"
+    tool = "names a store upload tool outside the reviewed fastlane lanes"
+    assert_caught(lanes, "release-ios.yml" => [upload, "#{upload}          bundle exec fastlane pilot distribute\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          bundle exec fastlane pilot distribute\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios upload_verified_ipa changelog:QA\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane run upload_to_testflight distribute_only:true\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios beta\n"])
+    assert_caught(lanes, "release-ios.yml" => [upload, "          bundle exec fastlane ios upload_verified_ipa && fastlane deliver\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          xcrun altool --upload-app -f x.ipa\n"])
+    assert_caught(tool, "release-ios.yml" => [upload, "#{upload}          \"$(xcrun -f iTMSTransporter)\" -m upload\n"])
+    assert_caught(lanes, "release-mac.yml" => ['bundle exec fastlane mac package_dmg "app:$APP"', 'bundle exec fastlane mac release'])
+    assert_caught(lanes, "tests.yml" => ["run: ruby scripts/release/check-release-workflows.rb",
+                                          "run: bundle exec fastlane ios build_candidate"])
+    assert_caught("store uploads go through the reviewed fastlane lanes",
+                  "release-ios.yml" => ["      - name: Check the IPA's export compliance keys\n",
+                                        "      - uses: apple-actions/upload-testflight-build@v1\n      - name: Check the IPA's export compliance keys\n"])
+  end
+
+  # Fourth review, B1: the reviewed command run from another folder, or with another Gemfile, would
+  # read another Fastfile or plugins.
+  def test_fastlane_runs_from_the_repository_root_with_the_reviewed_gemfile
+    step = "      - name: Upload the verified binary\n"
+    where = "release-ios.yml: job upload: runs fastlane, so step \"Upload the verified binary\""
+    assert_caught("#{where} must not set working-directory or shell",
+                  "release-ios.yml" => [step, "#{step}        working-directory: scripts/release\n"])
+    assert_caught("#{where} must not change directory",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          cd scripts/release\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not change directory",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          true && pushd scripts/release\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not set BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n",
+                                        "          IPA: ${{ runner.temp }}/ipa/OpenSidecariOS.ipa\n          BUNDLE_GEMFILE: scripts/release/Gemfile\n"])
+    assert_caught("must not mention FASTLANE_HIDE_TIMESTAMP",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          echo FASTLANE_HIDE_TIMESTAMP=1 >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          BUNDLE_GEMFILE=scripts/release/Gemfile bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          export BUND\\\n          LE_GEMFILE=scripts/release/Gemfile\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          export BUNDLE_GEMFILE=scripts/release/Gemfile\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          BUNDLE_GEMFILE=scripts/release/Gemfile \\\n            bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          {\n            echo BUNDLE_GEMFILE=scripts/release/Gemfile\n          } >> \"$GITHUB_ENV\"\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("release-ios.yml: job upload: runs fastlane, so its workflow's environment must not set BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["permissions: {}\n", "permissions: {}\nenv:\n  BUNDLE_GEMFILE: scripts/release/Gemfile\n"])
+    assert_caught("release-ios.yml: job number: runs fastlane, so it and its workflow must not set a default working-directory",
+                  "release-ios.yml" => ["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    working-directory: scripts/release\n"])
+    assert_caught("release-ios.yml: job upload: runs fastlane, so it and its workflow must not set a default working-directory",
+                  "release-ios.yml" => ["    environment: ios-upload\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          ref: ${{ inputs.sha }}\n          persist-credentials: false\n      - name: Select Xcode (.xcode-version)\n        run: scripts/ci/select-xcode.sh\n      - name: Environment is protected\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: scripts/release/check-environment.sh ios-upload\n      - name: The IPA's",
+                                        "    environment: ios-upload\n    defaults:\n      run:\n        working-directory: scripts/release\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        with:\n          ref: ${{ inputs.sha }}\n          persist-credentials: false\n      - name: Select Xcode (.xcode-version)\n        run: scripts/ci/select-xcode.sh\n      - name: Environment is protected\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: scripts/release/check-environment.sh ios-upload\n      - name: The IPA's"])
+  end
+
   def test_release_state_writes_need_the_release_apps_contents_only_token
     assert_caught("release-candidate.yml: job plan writes the release state without the release App's contents-only token",
                   "release-candidate.yml" => ["permission-contents: write", "permission-contents: write\n          permission-pull-requests: write"])
@@ -253,6 +318,17 @@ class WorkflowChecksTest < Minitest::Test
                   "release-ios.yml" => ["      - name: Verify the IPA\n        id: verify\n", "      - name: Verify the IPA\n        id: verify\n        continue-on-error: true\n"])
     assert_caught("job verify-ipa: staging the MeowTailnet reference must run unconditionally",
                   "release-ios.yml" => ["      - name: Stage the verified MeowTailnet reference\n        env:", "      - name: Stage the verified MeowTailnet reference\n        if: ${{ false }}\n        env:"])
+    ec = "verify-ipa must check the IPA's export compliance keys in a step of its own after verifying the IPA"
+    step = "      - name: Check the IPA's export compliance keys\n        run: "
+    check = 'python3 scripts/ci/export_compliance.py ipa "$RUNNER_TEMP/ipa/OpenSidecariOS.ipa"'
+    assert_caught(ec, "release-ios.yml" => ["#{step}#{check}\n", ""])
+    assert_caught(ec, "release-ios.yml" => [check, "echo #{check}"])
+    assert_caught(ec, "release-ios.yml" => [check, "#{check} || true"])
+    assert_caught(ec, "release-ios.yml" => [check, "if false; then #{check}; fi"])
+    assert_caught(ec, "release-ios.yml" => [step, "      - name: Check the IPA's export compliance keys\n        if: ${{ false }}\n        run: "])
+    assert_caught(ec, "release-ios.yml" => [step, "      - name: Check the IPA's export compliance keys\n        continue-on-error: true\n        run: "])
+    assert_caught(ec, "release-ios.yml" => [step, "      - name: Check the IPA's export compliance keys\n        shell: sh\n        run: "])
+    assert_caught(ec, "release-ios.yml" => [step, "      - name: Check the IPA's export compliance keys\n        env:\n          PATH: /nowhere\n        run: "])
     up = "upload must check the IPA against verify-ipa's digest before uploading it"
     assert_caught(up, "release-ios.yml" => ["  upload:\n    needs: [build, verify-ipa]\n", "  upload:\n    needs: [build]\n"])
     assert_caught(up, "release-ios.yml" => ['echo "$IPA_SHA256  $IPA" | shasum -a 256 -c -' + "\n          bundle exec", "bundle exec"])

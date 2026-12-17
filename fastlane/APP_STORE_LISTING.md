@@ -163,7 +163,7 @@ Work through this before pressing **Submit for Review**.
 | Age-rating questionnaire | **[MAINTAINER INPUT]** — the app shows only the user's own Mac screen; no built-in web browsing, user-generated content, or purchases |
 | App Privacy questionnaire | See [App Privacy](#app-privacy) — confirm |
 | Privacy manifest | `iOS/PrivacyInfo.xcprivacy`, bundled by `project.yml` — see [App Privacy](#app-privacy) |
-| Export-compliance questionnaire | 1.20.0–2.2.x: standard encryption, no documentation (`NO`). 2.3: `YES`, French declaration needed for France — see [Export compliance](#export-compliance) |
+| Export-compliance questionnaire | 1.20.0–2.2.x: standard encryption, no documentation (`NO`). 2.3: uses non-exempt encryption, French declaration needed for France; no key in the build until Apple issues the code, so answer per build in App Store Connect — see [Export compliance](#export-compliance) |
 | App Review contact (name, email, phone) | **[MAINTAINER INPUT]** — enter in App Store Connect only |
 | App Review notes | See [App Review notes](#app-review-notes) |
 | Sign-in required | No — there is no account |
@@ -292,15 +292,62 @@ answer is a maintainer/legal decision — this section does not make it.
 
 ### Current declarations
 
-- From 2.3, `ITSAppUsesNonExemptEncryption` is **`YES`** (the iOS target's
-  `info.properties` in `project.yml`). App Store Connect lists "an industry
-  standard algorithm, not provided within the Apple operating system" as
-  needing the French encryption declaration where the app is distributed in
+- From 2.3 the app uses non-exempt encryption: App Store Connect lists "an
+  industry standard algorithm, not provided within the Apple operating system"
+  as needing the French encryption declaration where the app is distributed in
   France, so Built-In Tailscale ends the exemption that 1.20.0–2.2.x declared
-  (`NO`: standard encryption through Apple's frameworks only). Builds ask the
-  encryption questions in App Store Connect until Apple approves the
-  documentation and issues an `ITSEncryptionExportComplianceCode`, which then
-  goes into `project.yml` beside this key.
+  (`NO`: standard encryption through Apple's frameworks only).
+- Until Apple approves that documentation, the iOS app's Info.plist carries
+  **neither** `ITSAppUsesNonExemptEncryption` nor
+  `ITSEncryptionExportComplianceCode`. App Store Connect then asks the export
+  compliance questions for each build, and the maintainer answers them there.
+  `ITSAppUsesNonExemptEncryption = YES` without the code is refused at upload
+  (error 90592: "Invalid Export Compliance Code"), and `NO` would declare the
+  app exempt, which it is not.
+- Once Apple approves the documentation and issues the code, add
+  `ITSAppUsesNonExemptEncryption: true` and
+  `ITSEncryptionExportComplianceCode: <code>` to the iOS target's
+  `info.properties` in `project.yml` together, so later builds skip the
+  questions.
+- Checked by `MacTests/PrivacyManifestTests` (project.yml) and
+  `scripts/ci/export_compliance.py` (the built IPA: in the release candidate's
+  build and verify-ipa jobs and before every fastlane upload). Its
+  `APPROVED_CODE` is `None` until Apple issues the code; it is set in the same
+  reviewed change that adds the code to `project.yml`, and any other code is
+  refused.
+- fastlane uploads only, and never answers the questions, waits for
+  processing, distributes or submits:
+  - `scripts/release/check-fastlane-uploads.rb` pins the Fastfile's code to
+    its reviewed version (a SHA-256 of its parse tree, comments and layout
+    left out): any code change fails until the upload paths are re-reviewed
+    and the digest updated in the same change.
+  - Its rules allow only `upload_to_testflight` (with `skip_submission: true`
+    and `skip_waiting_for_build_processing: true`) and `upload_to_app_store`
+    (with `submit_for_review: false`), spelled exactly so (fastlane ignores
+    case and `?`), as lane statements with reviewed option values, after the
+    IPA check, with the IPA unchanged in between; no early exits or `rescue`
+    in lanes; no aliases, calls by name, other ways to run commands,
+    Spaceship, changelog actions, `FL_CHANGELOG` or `PILOT_*`/`DELIVER_*`
+    variables.
+  - It also pins `fastlane/Appfile` and `fastlane/Matchfile` (Ruby that
+    fastlane evaluates when an action reads its options) the same way, and
+    refuses other files fastlane loads on its own (a Deliverfile, Pilotfile,
+    Pluginfile, `actions/` folder or `.env` file) and a Gemfile with more
+    than fastlane, and any fastlane folder or configuration file outside
+    `fastlane/`. `scripts/release/check-release-workflows.rb` allows only
+    the reviewed lanes in workflows and no other upload tool, run from the
+    repository root with no Bundler, Ruby or fastlane overrides;
+    `scripts/ci/test_export_compliance.py` refuses upload tools, fastlane's
+    upload classes, Spaceship and the encryption answer field anywhere else.
+  - At run time the upload lanes refuse `PILOT_*`/`DELIVER_*` variables and a
+    changelog in the lane context before checking the IPA.
+  - Why: with a changelog, pilot waits for the build to appear and updates
+    its build information despite `skip_waiting_for_build_processing`; if it
+    then reaches distribution it answers "no non-exempt encryption" (its
+    default) for a build without the key. In fastlane 2.236.1
+    `skip_submission: true` returns before that answer, which is why both
+    TestFlight uploads pass it.
+  - These are checks of the Fastfile as written, not a sandbox.
 
 ### What App Store Connect is likely to ask
 
@@ -314,8 +361,10 @@ encryption provided by the operating system — or requires documentation.
   and input data in transit, not only authentication, so do not assume an
   exemption without checking Apple's current guidance and, if needed, legal
   advice.
-- Only after that decision, optionally add `ITSAppUsesNonExemptEncryption`
-  (with the matching value) to `project.yml` so future builds skip the prompt.
+- Only after Apple approves the documentation, add
+  `ITSAppUsesNonExemptEncryption: true` with Apple's
+  `ITSEncryptionExportComplianceCode` to `project.yml` so future builds skip
+  the questions. Never add `NO`.
 
 ---
 
