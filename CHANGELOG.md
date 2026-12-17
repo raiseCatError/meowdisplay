@@ -2,6 +2,27 @@
 
 ## [2.3.0](https://github.com/raiseCatError/meowdisplay/compare/v2.2.0...v2.3.0) (2026-12-17)
 
+**MeowDisplay 2.3** for Mac, iPhone and iPad, and the receiver-only Mac Receiver.
+
+- **Built-In Tailscale** (optional, off by default): MeowDisplay can join your tailnet as a device of
+  its own, without the Tailscale app. Turn on Use Built-In Tailscale in Settings ▸ Remote Access.
+  Only MeowDisplay's own connections use it. On a Mac it needs macOS 13 or later.
+- **Connect without an address**: with Built-In Tailscale on both devices, Connect on Home checks
+  your paired Mac's identity before using its built-in route. Your Macs in Remote Access shows
+  whether each Mac is ready. Network details stay hidden until you choose Show Network Details.
+- **Steadier remote video** on slow remote connections (2.3 on both devices).
+- **Liquid Glass** (iPhone and iPad, iOS or iPadOS 26 or later, optional): Classic stays the default.
+- **Restart MeowDisplay** (Mac), next to Quit.
+- **Experimental settings** (Mac, Settings ▸ Streaming): Sharpen Still Screens and Keep Remote
+  Connections Ready, both off by default.
+- **Fixes**: a Built-In Tailscale connection attempt gives up after 10 seconds instead of hanging;
+  the Mac Receiver frees its video decoder when a session ends; when its video encoder falls behind,
+  the Mac moves on to the newest display frame instead of working through a backlog of late ones.
+
+Downloads: `MeowDisplay.dmg` (macOS 14 or later) and `MeowDisplayReceiver.dmg` (macOS 12 or later).
+iPhone and iPad: update from the App Store. MeowDisplay 2.0 for Android works with Mac 2.3 as before.
+The debug, CI and release entries below are development changes and don't change the apps.
+
 
 ### Features
 
