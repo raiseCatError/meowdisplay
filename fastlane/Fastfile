@@ -57,6 +57,31 @@ def check_tailnet(path, platform:)
   BASH
 end
 
+# Export compliance (scripts/ci/export_compliance.py): the app's Info.plist carries neither
+# ITSAppUsesNonExemptEncryption nor ITSEncryptionExportComplianceCode until Apple approves the
+# encryption documentation, then both (YES and Apple's code), and never NO. Without the keys App Store
+# Connect asks the export compliance questions for the build, and the owner answers them there.
+# pilot and deliver could answer them on their own from options, a changelog or PILOT_*/DELIVER_*
+# variables (pilot's default answer is "no non-exempt encryption"), so this refuses those variables
+# and a changelog in the lane context, and scripts/release/check-fastlane-uploads.rb pins the
+# Fastfile's code to its reviewed version: upload calls with options that never wait, distribute or
+# submit, and this helper as written. Runs before every upload.
+def check_export_compliance(ipa)
+  overrides = ENV.keys.grep(/\A(PILOT|DELIVER)_/).sort
+  unless overrides.empty?
+    UI.user_error!("#{overrides.join(', ')} set: fastlane could answer export compliance or submit on its own")
+  end
+  if Actions.lane_context[SharedValues::FL_CHANGELOG]
+    UI.user_error!("a changelog is set in the lane context: pilot would wait for processing and could answer export compliance")
+  end
+
+  sh(<<~BASH)
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    python3 scripts/ci/export_compliance.py ipa #{ipa.shellescape}
+  BASH
+end
+
 # The two Mac apps the release stages operate on (`app:` option).
 MAC_APPS = {
   "sender"   => { scheme: "OpenSidecarMac",         bundle_id: "com.raisecaterror.meowdisplay.mac",          name: "MeowDisplay" },
@@ -171,7 +196,9 @@ end
 
 platform :ios do
   # Optional TestFlight path for beta testing. Not part of the normal App Store
-  # release flow; run it when a build should go to testers first.
+  # release flow; run it when a build should go to testers first. It only
+  # uploads: testers are added in App Store Connect, after the export
+  # compliance questions are answered there (scripts/release/check-fastlane-uploads.rb).
   desc "Build and upload to TestFlight"
   lane :beta do
     ipa = build_app_store_ipa
@@ -179,6 +206,7 @@ platform :ios do
       api_key:                           lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
       app_identifier:                    IOS_BUNDLE_ID,
       ipa:                               ipa,
+      skip_submission:                   true,
       skip_waiting_for_build_processing: true
     )
   end
@@ -237,6 +265,7 @@ platform :ios do
   lane :upload_verified_ipa do
     ipa = ENV.fetch("IPA")
     UI.user_error!("#{ipa} is not an IPA") unless ipa.end_with?(".ipa") && File.file?(ipa)
+    check_export_compliance(ipa)
     upload_to_testflight(
       api_key:                           asc_api_key,
       app_identifier:                    IOS_BUNDLE_ID,
@@ -276,6 +305,7 @@ platform :ios do
       xcargs:           version_xcargs
     )
     check_tailnet(ipa, platform: "iphoneos")
+    check_export_compliance(ipa)
     ipa
   end
 end
