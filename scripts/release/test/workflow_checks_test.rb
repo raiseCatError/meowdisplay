@@ -253,8 +253,12 @@ class WorkflowChecksTest < Minitest::Test
                   "release-ios.yml" => ["      - name: Verify the IPA\n        id: verify\n", "      - name: Verify the IPA\n        id: verify\n        continue-on-error: true\n"])
     assert_caught("job verify-ipa: staging the MeowTailnet reference must run unconditionally",
                   "release-ios.yml" => ["      - name: Stage the verified MeowTailnet reference\n        env:", "      - name: Stage the verified MeowTailnet reference\n        if: ${{ false }}\n        env:"])
-    ec = "verify-ipa must check the IPA's export compliance keys (scripts/ci/export_compliance.py)"
-    assert_caught(ec, "release-ios.yml" => ['python3 scripts/ci/export_compliance.py ipa "$ipa"', "true"])
+    ec = "verify-ipa must check the IPA's export compliance keys (scripts/ci/export_compliance.py) right after its build number"
+    check = 'python3 scripts/ci/export_compliance.py ipa "$ipa"'
+    assert_caught(ec, "release-ios.yml" => [check, "true"])
+    assert_caught(ec, "release-ios.yml" => [check, "echo #{check}"])
+    assert_caught(ec, "release-ios.yml" => [check, "if false; then\n            #{check}\n          fi"])
+    assert_caught(ec, "release-ios.yml" => ["          #{check}\n", ""])
     assert_caught("job verify-ipa: verifying the IPA must run unconditionally (no if, continue-on-error, shell override or masking)",
                   "release-ios.yml" => ['python3 scripts/ci/export_compliance.py ipa "$ipa"', 'python3 scripts/ci/export_compliance.py ipa "$ipa" || true'])
     up = "upload must check the IPA against verify-ipa's digest before uploading it"

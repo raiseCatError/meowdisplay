@@ -108,41 +108,72 @@ final class PrivacyManifestTests: XCTestCase {
     /// French declaration where the app is in France), so the iOS app never
     /// declares itself exempt. Until Apple approves that documentation neither
     /// key is set (App Store Connect asks for each build; YES without Apple's
-    /// code is refused at upload, error 90592), then both: YES and the code.
-    /// Only the iOS target sets them. scripts/ci/export_compliance.py checks
-    /// the built IPA the same way.
+    /// code is refused at upload, error 90592), then both: YES and the code
+    /// Apple issued, which scripts/ci/export_compliance.py records as
+    /// APPROVED_CODE and checks the built IPA against. Only the iOS target sets them.
     func testIOSAppExportComplianceKeysAreAbsentOrComplete() throws {
         let spec = try String(contentsOf: Self.repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let target = try Self.iOSTargetLines(of: spec)
         let all = spec.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let uses = "ITSAppUsesNonExemptEncryption:", code = "ITSEncryptionExportComplianceCode:"
-        for key in [uses, code] {
-            XCTAssertEqual(all.filter { $0.hasPrefix(key) }.count, target.filter { $0.hasPrefix(key) }.count,
-                           "only the iOS target sets \(key)")
+        for key in Self.exportComplianceKeys {
+            XCTAssertEqual(all.filter { Self.mentions($0, key) }.count, target.filter { Self.keyValue($0)?.key == key }.count,
+                           "only the iOS target sets \(key), as a plain key line")
         }
-        XCTAssertNil(Self.exportComplianceProblem(target))
+        XCTAssertNil(Self.exportComplianceProblem(target, approved: try Self.approvedExportComplianceCode()))
     }
 
     func testExportComplianceKeyCombinations() {
-        let uses = "ITSAppUsesNonExemptEncryption", code = "ITSEncryptionExportComplianceCode"
-        // Valid: neither key, or YES with Apple's code.
-        XCTAssertNil(Self.exportComplianceProblem(["UIFileSharingEnabled: true"]))
-        XCTAssertNil(Self.exportComplianceProblem(["\(uses): true", "\(code): 1a2b3c4d-5e6f"]))
-        // Invalid: exempt, YES alone, a code alone, an empty code, a key twice, not a boolean.
-        for lines in [["\(uses): false"], ["\(uses): NO"], ["\(uses): false", "\(code): 1a2b"], ["\(uses): true"],
-                      ["\(uses): YES"], ["\(code): 1a2b"], ["\(uses): true", "\(code):"], ["\(uses): true", "\(code): \"\""],
-                      ["\(uses): true", "\(code): $(EXPORT_CODE)"], ["\(uses): true", "\(uses): true", "\(code): 1a2b"],
-                      ["\(uses): maybe"]] {
-            XCTAssertNotNil(Self.exportComplianceProblem(lines), "\(lines)")
+        let uses = "ITSAppUsesNonExemptEncryption", code = "ITSEncryptionExportComplianceCode", issued = "1a2b3c4d-5e6f"
+        // Valid: neither key, or YES with the code Apple issued.
+        XCTAssertNil(Self.exportComplianceProblem(["UIFileSharingEnabled: true"], approved: nil))
+        XCTAssertNil(Self.exportComplianceProblem(["\(uses): true", "\(code): \(issued)"], approved: issued))
+        XCTAssertNil(Self.exportComplianceProblem(["\"\(uses)\": true", "'\(code)': \"\(issued)\""], approved: issued))
+        // Invalid: exempt, YES alone, a code alone or not Apple's, an empty or unexpanded code, a key twice, not a boolean.
+        for lines in [["\(uses): false"], ["\(uses): NO"], ["\"\(uses)\": false"], ["\(uses): false", "\(code): \(issued)"],
+                      ["\(uses): true"], ["'\(uses)': true"], ["\(uses): YES", "\(code): \(issued)"], ["\(code): \(issued)"],
+                      ["\(uses): true", "\(code):"], ["\(uses): true", "\(code): \"  \""], ["\(uses): true", "\(code): <code>"],
+                      ["\(uses): true", "\(code): 9z9z9z9z"], ["\(uses): true", "\(code): $(EXPORT_CODE)"],
+                      ["\(uses): true", "\(uses): true", "\(code): \(issued)"], ["\(uses): maybe"]] {
+            XCTAssertNotNil(Self.exportComplianceProblem(lines, approved: issued), "\(lines)")
         }
+        // Before Apple issues a code, any code is refused.
+        XCTAssertNotNil(Self.exportComplianceProblem(["\(uses): true", "\(code): \(issued)"], approved: nil))
+    }
+
+    private static let exportComplianceKeys = ["ITSAppUsesNonExemptEncryption", "ITSEncryptionExportComplianceCode"]
+
+    /// APPROVED_CODE in scripts/ci/export_compliance.py: nil until Apple issues a code.
+    private static func approvedExportComplianceCode() throws -> String? {
+        let script = try String(contentsOf: repoRoot.appendingPathComponent("scripts/ci/export_compliance.py"), encoding: .utf8)
+        let line = try XCTUnwrap(script.components(separatedBy: "\n").first { $0.hasPrefix("APPROVED_CODE = ") },
+                                 "export_compliance.py has no APPROVED_CODE")
+        let value = String(line.dropFirst("APPROVED_CODE = ".count))
+        if value == "None" { return nil }
+        XCTAssertTrue(value.count > 2 && value.hasPrefix("\"") && value.hasSuffix("\""), "APPROVED_CODE must be None or a string")
+        return String(value.dropFirst().dropLast())
+    }
+
+    /// The key (one pair of quotes removed) and value of a trimmed `key: value` line.
+    private static func keyValue(_ line: String) -> (key: String, value: String)? {
+        guard let colon = line.firstIndex(of: ":") else { return nil }
+        var key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+        if key.count >= 2, let quote = key.first, "\"'".contains(quote), key.last == quote {
+            key = String(key.dropFirst().dropLast())
+        }
+        return (key, line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// Whether a project.yml line, other than a comment, names the key anywhere (a flow mapping included).
+    private static func mentions(_ line: String, _ key: String) -> Bool {
+        !line.hasPrefix("#") && line.contains(key)
     }
 
     /// Why the target's trimmed project.yml lines hold an invalid export
-    /// compliance key combination, or nil when they hold none or YES and a code.
-    private static func exportComplianceProblem(_ target: [String]) -> String? {
+    /// compliance key combination, or nil when they hold neither key, or YES
+    /// with the approved code.
+    private static func exportComplianceProblem(_ target: [String], approved: String?) -> String? {
         func values(_ key: String) -> [String] {
-            target.filter { $0.hasPrefix(key + ":") }
-                .map { $0.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces) }
+            target.compactMap { keyValue($0) }.filter { $0.key == key }.map(\.value)
         }
         let uses = values("ITSAppUsesNonExemptEncryption"), codes = values("ITSEncryptionExportComplianceCode")
         if uses.count > 1 || codes.count > 1 { return "a key is set twice" }
@@ -151,7 +182,8 @@ final class PrivacyManifestTests: XCTestCase {
         }
         if let value = codes.first {
             let bare = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if bare.isEmpty || bare.contains("$(") || bare.contains("${") { return "the code is empty or unexpanded" }
+            guard let approved else { return "Apple has issued no code yet (APPROVED_CODE is None)" }
+            if bare != approved { return "\(value) is not the approved code" }
         }
         switch (uses.isEmpty, codes.isEmpty) {
         case (true, true), (false, false): return nil
