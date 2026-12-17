@@ -182,18 +182,28 @@ detach_all() { local m; for m in ${mounts[@]+"${mounts[@]}"}; do hdiutil detach 
 trap 'detach_all; rm -rf "$work"' EXIT
 can_mount=
 dmg_app() {   # NAME SOURCE_APP: pack SOURCE_APP into NAME.dmg and mount it; sets $mounted (the app)
-  local name=$1 src=$2
+  local name=$1 src=$2 try
   rm -rf "$work/dmgsrc-$name"; mkdir -p "$work/dmgsrc-$name"
   ditto "$src" "$work/dmgsrc-$name/Fake.app"
   if [[ -z $can_mount ]]; then
-    hdiutil create -quiet -fs HFS+ -format UDZO -volname probe -srcfolder "$work/dmgsrc-$name" "$work/probe.dmg"
-    mkdir -p "$work/mnt-probe"
-    if hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-probe" "$work/probe.dmg" 2>"$work/attach.err"; then
-      can_mount=yes; hdiutil detach "$work/mnt-probe" -quiet -force
+    image_step "creating the probe DMG" \
+      hdiutil create -ov -fs HFS+ -format UDZO -volname probe -srcfolder "$work/dmgsrc-$name" "$work/probe.dmg"
+    mkdir -p "$work/mnt-probe"; mounts+=("$work/mnt-probe")
+    can_mount=no
+    for try in 1 2 3; do   # CI tries three times, as image_step does; a local shell once
+      if hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-probe" "$work/probe.dmg" >/dev/null 2>"$work/attach.err"; then
+        can_mount=yes; break
+      fi
+      [[ -n ${CI:-} && $try != 3 ]] || break
+      echo "note: attaching the probe DMG failed (try $try): $(tr '\n' ' ' < "$work/attach.err" | cut -c1-200)" >&2
+      sleep $((try * 3))
+    done
+    if [[ $can_mount == yes ]]; then
+      hdiutil detach "$work/mnt-probe" -force >/dev/null || true   # EXIT tries again if this fails
     else
       # CI must check real DMGs; a sandboxed local shell may not attach disk images.
-      [[ -z ${CI:-} ]] || { cat "$work/attach.err" >&2; echo "error: cannot attach a disk image in CI" >&2; exit 1; }
-      can_mount=no; echo "note: this shell cannot attach disk images ($(tr -d '\n' < "$work/attach.err" | cut -c1-80)): checking unmounted copies"
+      [[ -z ${CI:-} ]] || { cat "$work/attach.err" >&2; image_diagnostics; echo "error: cannot attach a disk image in CI" >&2; exit 1; }
+      echo "note: this shell cannot attach disk images ($(tr -d '\n' < "$work/attach.err" | cut -c1-80)): checking unmounted copies"
     fi
   fi
   if [[ $can_mount == no ]]; then mounted="$work/dmgsrc-$name/Fake.app"; return; fi
@@ -203,10 +213,9 @@ dmg_app() {   # NAME SOURCE_APP: pack SOURCE_APP into NAME.dmg and mount it; set
 }
 attach_dmg() {   # NAME: mount NAME.dmg read-only at mnt-NAME; sets $mounted (the app)
   [[ $can_mount == yes ]] || { mounted="$work/dmgsrc-$1/Fake.app"; return 0; }
-  mkdir -p "$work/mnt-$1"
+  mkdir -p "$work/mnt-$1"; mounts+=("$work/mnt-$1")   # registered first: EXIT detaches a half-made mount
   image_step "attaching the $1 DMG" \
     hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mnt-$1" "$work/$1.dmg"
-  mounts+=("$work/mnt-$1")
   mounted="$work/mnt-$1/Fake.app"
   still_mounted "$1"
 }
@@ -252,8 +261,9 @@ ref() {   # a reference kept apart from the build that was embedded
 ref; fresh
 cp -R "$app" "$work/signed.app"; sign_app "$work/signed.app"
 dmg_app good "$work/signed.app"; good=$mounted
-MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good" >/dev/null ||
-  { still_mounted good; MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good"; echo "error: the intact signed DMG does not verify" >&2; exit 1; }
+if ! intact=$(MEOW_TAILNET_REFERENCE="$work/ref" "$here/verify-shipped-app.sh" "$good" 2>&1); then
+  still_mounted good; printf '%s\n' "$intact" >&2; echo "error: the intact signed DMG does not verify" >&2; exit 1
+fi
 cp -R "$work/products/Plain.app" "$work/plain-signed.app"; sign_app "$work/plain-signed.app"
 dmg_app plain "$work/plain-signed.app"; plain=$mounted
 "$here/verify-shipped-app.sh" "$plain" >/dev/null || { still_mounted plain; echo "error: a DMG without MeowTailnet and no reference fails" >&2; exit 1; }
