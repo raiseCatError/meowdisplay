@@ -11,51 +11,68 @@
     "android"
   ],
   "candidate": {
-    "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
-    "runId": 50007783011,
-    "createdAt": "2026-12-17T08:13:03Z"
+    "sha": "87f450dacb60e935e2854a50152ef76024b25c97",
+    "runId": 50180395880,
+    "createdAt": "2026-12-17T23:10:41Z"
   },
   "superseded": [
+    {
+      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
+      "at": "2026-12-17T23:10:41Z",
+      "platforms": {
+        "mac": {
+          "stage": "approved",
+          "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
+          "build": "2.3.0",
+          "runId": 50007783011,
+          "artifacts": [
+            {
+              "name": "MeowDisplay.dmg",
+              "sha256": "6132989ae5f73d443e510aff3181cab605959a3cfd03e1f8ff9d98e0ab6160f4"
+            },
+            {
+              "name": "MeowDisplayReceiver.dmg",
+              "sha256": "300da54eb9699280ba638ac04f714d83529b7527ab9760893215729198385a74"
+            },
+            {
+              "name": "appcast.xml",
+              "sha256": "b75f893c6e02efde876bf2ebf8b8d89118c853a89864cff7efaebed9305f6396"
+            },
+            {
+              "name": "appcast-receiver.xml",
+              "sha256": "7368af0e25cef888f3e0dd74cef0afafcb266b89bcf8c125817764f2fe9f4da0"
+            }
+          ],
+          "blockers": [
 
+          ],
+          "updatedAt": "2026-12-17T09:01:14Z"
+        },
+        "ios": {
+          "stage": "failed",
+          "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
+          "blockers": "iOS upload failure (run 50007783011)",
+          "updatedAt": "2026-12-17T10:23:47Z"
+        },
+        "android": {
+          "stage": "pending",
+          "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432"
+        }
+      }
+    }
   ],
   "platforms": {
     "mac": {
-      "stage": "approved",
-      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
-      "build": "2.3.0",
-      "runId": 50007783011,
-      "artifacts": [
-        {
-          "name": "MeowDisplay.dmg",
-          "sha256": "6132989ae5f73d443e510aff3181cab605959a3cfd03e1f8ff9d98e0ab6160f4"
-        },
-        {
-          "name": "MeowDisplayReceiver.dmg",
-          "sha256": "300da54eb9699280ba638ac04f714d83529b7527ab9760893215729198385a74"
-        },
-        {
-          "name": "appcast.xml",
-          "sha256": "b75f893c6e02efde876bf2ebf8b8d89118c853a89864cff7efaebed9305f6396"
-        },
-        {
-          "name": "appcast-receiver.xml",
-          "sha256": "7368af0e25cef888f3e0dd74cef0afafcb266b89bcf8c125817764f2fe9f4da0"
-        }
-      ],
-      "blockers": [
-
-      ],
-      "updatedAt": "2026-12-17T09:01:14Z"
+      "stage": "pending",
+      "sha": "87f450dacb60e935e2854a50152ef76024b25c97"
     },
     "ios": {
-      "stage": "failed",
-      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
-      "blockers": "iOS upload failure (run 50007783011)",
-      "updatedAt": "2026-12-17T10:23:47Z"
+      "stage": "pending",
+      "sha": "87f450dacb60e935e2854a50152ef76024b25c97"
     },
     "android": {
       "stage": "pending",
-      "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432"
+      "sha": "87f450dacb60e935e2854a50152ef76024b25c97"
     }
   },
   "website": {
@@ -102,6 +119,12 @@
       "platform": "mac",
       "from": "uploaded",
       "to": "approved"
+    },
+    {
+      "at": "2026-12-17T23:10:41Z",
+      "event": "candidate",
+      "sha": "87f450dacb60e935e2854a50152ef76024b25c97",
+      "runId": 50180395880
     }
   ]
 }
