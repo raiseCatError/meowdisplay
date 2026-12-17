@@ -1141,7 +1141,8 @@ Dir[File.join(DIR, "*.yml")].sort.each do |path|
         err(name, "#{where} must not change directory") if text.lines.any? { |l| l.strip.match?(MOVES) }
         # Not in its commands at all: before the fastlane command, exported, continued over lines or
         # written to GITHUB_ENV for later steps, however it is spelled (sixth review).
-        if (m = text.match(REDIRECTS))
+        # Bash drops a backslash-newline before it reads names, so a name split across lines counts.
+        if (m = text.gsub("\\\n", "").match(REDIRECTS))
           err(name, "#{where} must not mention #{m[0]} (fastlane would read it)")
         end
       end

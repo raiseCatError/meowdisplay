@@ -85,6 +85,9 @@ class WorkflowChecksTest < Minitest::Test
                                         "          BUNDLE_GEMFILE=scripts/release/Gemfile bundle exec fastlane ios upload_verified_ipa\n"])
     assert_caught("#{where} must not mention BUNDLE_GEMFILE",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
+                                        "          export BUND\\\n          LE_GEMFILE=scripts/release/Gemfile\n          bundle exec fastlane ios upload_verified_ipa\n"])
+    assert_caught("#{where} must not mention BUNDLE_GEMFILE",
+                  "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
                                         "          export BUNDLE_GEMFILE=scripts/release/Gemfile\n          bundle exec fastlane ios upload_verified_ipa\n"])
     assert_caught("#{where} must not mention BUNDLE_GEMFILE",
                   "release-ios.yml" => ["          bundle exec fastlane ios upload_verified_ipa\n",
