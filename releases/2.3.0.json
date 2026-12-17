@@ -50,8 +50,8 @@
     "ios": {
       "stage": "failed",
       "sha": "5b31d9e3d5d44b146e70bcaf6501734c8e7bf432",
-      "blockers": "iOS upload skipped (run 50007783011)",
-      "updatedAt": "2026-12-17T08:33:06Z"
+      "blockers": "iOS upload failure (run 50007783011)",
+      "updatedAt": "2026-12-17T10:23:47Z"
     },
     "android": {
       "stage": "pending",
