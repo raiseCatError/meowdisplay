@@ -105,16 +105,59 @@ final class PrivacyManifestTests: XCTestCase {
 
     /// Export compliance: Built-In Tailscale bundles standard encryption that
     /// is not the operating system's, which App Store Connect documents (the
-    /// French declaration where the app is in France), so the iOS app must not
-    /// declare itself exempt. A compliance code, once Apple issues one, belongs
-    /// to the iOS target only.
-    func testIOSAppDeclaresNonExemptEncryption() throws {
+    /// French declaration where the app is in France), so the iOS app never
+    /// declares itself exempt. Until Apple approves that documentation neither
+    /// key is set (App Store Connect asks for each build; YES without Apple's
+    /// code is refused at upload, error 90592), then both: YES and the code.
+    /// Only the iOS target sets them. scripts/ci/export_compliance.py checks
+    /// the built IPA the same way.
+    func testIOSAppExportComplianceKeysAreAbsentOrComplete() throws {
         let spec = try String(contentsOf: Self.repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let target = try Self.iOSTargetLines(of: spec)
-        XCTAssertTrue(target.contains("ITSAppUsesNonExemptEncryption: true"))
-        XCTAssertFalse(spec.contains("ITSAppUsesNonExemptEncryption: false"))
-        let codes = spec.components(separatedBy: "ITSEncryptionExportComplianceCode").count - 1
-        XCTAssertEqual(target.filter { $0.hasPrefix("ITSEncryptionExportComplianceCode") }.count, codes)
+        let all = spec.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let uses = "ITSAppUsesNonExemptEncryption:", code = "ITSEncryptionExportComplianceCode:"
+        for key in [uses, code] {
+            XCTAssertEqual(all.filter { $0.hasPrefix(key) }.count, target.filter { $0.hasPrefix(key) }.count,
+                           "only the iOS target sets \(key)")
+        }
+        XCTAssertNil(Self.exportComplianceProblem(target))
+    }
+
+    func testExportComplianceKeyCombinations() {
+        let uses = "ITSAppUsesNonExemptEncryption", code = "ITSEncryptionExportComplianceCode"
+        // Valid: neither key, or YES with Apple's code.
+        XCTAssertNil(Self.exportComplianceProblem(["UIFileSharingEnabled: true"]))
+        XCTAssertNil(Self.exportComplianceProblem(["\(uses): true", "\(code): 1a2b3c4d-5e6f"]))
+        // Invalid: exempt, YES alone, a code alone, an empty code, a key twice, not a boolean.
+        for lines in [["\(uses): false"], ["\(uses): NO"], ["\(uses): false", "\(code): 1a2b"], ["\(uses): true"],
+                      ["\(uses): YES"], ["\(code): 1a2b"], ["\(uses): true", "\(code):"], ["\(uses): true", "\(code): \"\""],
+                      ["\(uses): true", "\(code): $(EXPORT_CODE)"], ["\(uses): true", "\(uses): true", "\(code): 1a2b"],
+                      ["\(uses): maybe"]] {
+            XCTAssertNotNil(Self.exportComplianceProblem(lines), "\(lines)")
+        }
+    }
+
+    /// Why the target's trimmed project.yml lines hold an invalid export
+    /// compliance key combination, or nil when they hold none or YES and a code.
+    private static func exportComplianceProblem(_ target: [String]) -> String? {
+        func values(_ key: String) -> [String] {
+            target.filter { $0.hasPrefix(key + ":") }
+                .map { $0.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces) }
+        }
+        let uses = values("ITSAppUsesNonExemptEncryption"), codes = values("ITSEncryptionExportComplianceCode")
+        if uses.count > 1 || codes.count > 1 { return "a key is set twice" }
+        if let value = uses.first, value != "true" {
+            return value == "false" || value == "NO" ? "declares the app exempt" : "\(value) is not true"
+        }
+        if let value = codes.first {
+            let bare = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if bare.isEmpty || bare.contains("$(") || bare.contains("${") { return "the code is empty or unexpanded" }
+        }
+        switch (uses.isEmpty, codes.isEmpty) {
+        case (true, true), (false, false): return nil
+        case (false, true): return "YES without Apple's code (App Store Connect refuses it, 90592)"
+        case (true, false): return "a code without YES"
+        }
     }
 
     /// The iOS target's block of project.yml, each line trimmed.
