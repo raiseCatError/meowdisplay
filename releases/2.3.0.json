@@ -91,8 +91,15 @@
       "updatedAt": "2026-12-18T00:43:22Z"
     },
     "ios": {
-      "stage": "pending",
-      "sha": "87f450dacb60e935e2854a50152ef76024b25c97"
+      "stage": "built",
+      "sha": "87f450dacb60e935e2854a50152ef76024b25c97",
+      "build": 1,
+      "ipaSha256": "3b90476a29304f59979ec4f6f431fdcb227cf73df8f9300405eecfdb4e88de44",
+      "runId": 50180395880,
+      "blockers": [
+
+      ],
+      "updatedAt": "2026-12-18T00:46:02Z"
     },
     "android": {
       "stage": "pending",
@@ -170,6 +177,13 @@
       "platform": "mac",
       "from": "uploaded",
       "to": "approved"
+    },
+    {
+      "at": "2026-12-18T00:46:02Z",
+      "event": "platform",
+      "platform": "ios",
+      "from": "pending",
+      "to": "built"
     }
   ]
 }
