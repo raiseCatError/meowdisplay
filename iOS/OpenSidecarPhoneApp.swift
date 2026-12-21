@@ -4329,7 +4329,7 @@ struct VideoLayerView: UIViewRepresentable {
                     guard allowsInput, let held = heldPointerButtons[key] else { continue }
                     if !videoEnabled || held.windowTrackpad {
                         moveRelativeHardwarePointer(to: location, windowTrackpad: held.windowTrackpad)
-                    } else if let n = currentTransform.remotePoint(forView: location) {
+                    } else if let n = presentedTransform().remotePoint(forView: location) {
                         endAutoPanEligibility()
                         receiver.sendPointerMove(x: min(max(n.x, 0), 1), y: min(max(n.y, 0), 1))
                         // Auto-Pan: a mouse drag held at the edge of a zoomed view.
