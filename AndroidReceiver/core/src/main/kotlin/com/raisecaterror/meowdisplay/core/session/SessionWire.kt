@@ -122,6 +122,8 @@ object ReceiverMessages {
     fun keyframeRequest() = typeOnly("kf")
     fun closing() = typeOnly("closing")
     fun sleeping() = typeOnly("sleeping")
+    /** Wake Mac: the person asked for it. A sleeping Mac never wakes by itself (PROTOCOL.md 6.18.1). */
+    fun promoteInteractiveWake() = buildJsonObject { put("type", "promoteInteractiveWake") }
     fun allowInputRequest(allowed: Boolean) = buildJsonObject { put("type", "allowInputRequest"); put("allowed", allowed) }
     fun audioRequest(enabled: Boolean) = buildJsonObject { put("type", "audioRequest"); put("enabled", enabled) }
     fun videoRequest(enabled: Boolean) = buildJsonObject { put("type", "videoRequest"); put("enabled", enabled) }
@@ -167,6 +169,8 @@ sealed interface SenderMessage {
 
     /** The Mac's lock screen is up or gone (PROTOCOL.md 6.18). */
     data class MacLock(val notice: MacLockNotice) : SenderMessage
+    /** The Mac's displays went to sleep or woke; also sent once on every admission (PROTOCOL.md 6.18.1). */
+    data class MacDisplaySleep(val asleep: Boolean) : SenderMessage
     data class AudioState(val enabled: Boolean) : SenderMessage
     data class CodecState(val codec: StreamCodec) : SenderMessage
     data class DisplayPaused(val paused: Boolean) : SenderMessage
@@ -241,6 +245,7 @@ sealed interface SenderMessage {
                 }
                 "videoState" -> VideoState(obj.bool("enabled") ?: return null, obj.int("width"), obj.int("height"))
                 MacLockWire.TYPE -> MacLockNotice.parse(obj)?.let(::MacLock)
+                "macDisplaySleep" -> MacDisplaySleep(obj.bool("asleep") ?: return null)
                 "audioState" -> AudioState(obj.bool("enabled") ?: return null)
                 "streamCodecState" -> StreamCodec.of(obj.string("codec"))?.let(::CodecState)
                 "displayState" -> when (obj.string("state")) {
