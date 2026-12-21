@@ -102,6 +102,12 @@ else
   found=$(find "$app" -iname '*MeowTailnet*' -print -quit) || { echo "::error::could not search the app for MeowTailnet"; exit 1; }
   if [ -n "$found" ]; then echo "::error::the app carries MeowTailnet, but this source cannot verify it"; failures=$((failures + 1)); fi
 fi
+# The candidate's own source checks the notices its apps carry (release-mac.yml). Publishing and
+# recovery run on the bytes checked there, maybe from a later source with other notices.
+if [ "${MEOW_CHECK_NOTICES:-}" = 1 ]; then
+  if notices=$(python3 "$here/../ci/third_party_notices.py" app "$app"); then echo "ok   ${notices#ok }"
+  else echo "$notices"; failures=$((failures + 1)); fi
+fi
 echo "sha256 $(shasum -a 256 "$dmg" | cut -c1-64)  $(basename "$dmg")"
 [ "$failures" = 0 ] || { echo "::error::$failures check(s) failed for $dmg"; exit 1; }
 echo "verify-mac-artifact: PASS"

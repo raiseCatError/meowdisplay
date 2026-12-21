@@ -225,6 +225,10 @@ jobs:
         if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
         working-directory: AndroidReceiver
         run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
+      # Gradle checked the notices against the libraries it resolved; this checks the bundle has them.
+      - name: The bundle carries its license notices
+        if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
+        run: python3 scripts/ci/third_party_notices.py app AndroidReceiver/app/build/outputs/bundle/release/app-release.aab
       # The released Android receiver (2.0.0, what Google Play serves; docs/COMPATIBILITY.md)
       # against this change's shared vectors (fixtures/): the Mac must keep talking to the
       # receivers people already have. Its tag's own tests already cover the same vectors, so
@@ -422,6 +426,8 @@ jobs:
           key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
       - name: Resolve Swift packages
         run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
+      - name: The third-party notices are the resolved packages' own
+        run: python3 scripts/ci/third_party_notices.py check "$RUNNER_TEMP/spm"
 
       # For ios-duo only: the receiver and its UI tests for the Simulator, first in the job so
       # the Duo shards can start their tests sooner.
@@ -655,6 +661,8 @@ jobs:
           done
           # The Release apps carry none of the Debug-only QA hooks (RELEASE-READINESS section 4).
           scripts/ci/check-release-hooks.sh "$sender" "$receiver" "$ios"
+          # Each carries LICENSE and the third-party notices, and embeds nothing they leave out.
+          python3 scripts/ci/third_party_notices.py app "$sender" "$receiver" "$ios"
           {
             echo "sender=$sender"
             echo "receiver=$receiver"
@@ -700,22 +708,53 @@ jobs:
   # the second runs the slowest tests, the first everything else, so a new test lands in the
   # first. ios-duo below passes only when both shards did.
   #
-  # A shard compiles nothing: it boots the Duo at once and, while the simulator settles, waits
-  # for apple-builds to build the receiver and its UI tests for the simulator, then runs those
-  # products. The boot and the build still overlap, as #183 needs (tests that began minutes
-  # after a fresh boot failed with "Timed out while evaluating UI query"), but the build no
-  # longer competes with the simulator for this runner's 3 cores and 7 GB.
-  duo-tests:
+  # A shard compiles nothing: it runs the receiver and UI tests apple-builds built for the
+  # simulator, and starts once they are uploaded (duo-products). The tests begin only when the
+  # simulator has settled (#183: tests that began minutes after a fresh boot failed with "Timed
+  # out while evaluating UI query").
+  #
+  # duo-products waits for that upload on Linux. Shards that started with apple-builds held two
+  # of the account's few Macs while apple-builds itself waited for one, up to two hours, and
+  # gave up after 40 minutes (#442). It only holds the shards back: each shard still finds out
+  # which attempt's products to test, so a partial re-run never relies on an older answer.
+  duo-products:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
+    runs-on: ubuntu-latest
+    # The queue and build limits below, and some room.
+    timeout-minutes: 230
+    # actions: read lists this run's jobs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      # Until the upload, not until apple-builds has finished: its device and Mac receiver
+      # builds come after it. Fails, never waits forever, when the upload failed or was skipped,
+      # apple-builds ended without it, got no runner in three hours or ran past 40 minutes.
+      - name: Wait for the receiver build (apple-builds)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_QUEUE_SECONDS: 10800
+          WAIT_TIMEOUT_SECONDS: 2400
+          WAIT_INTERVAL_SECONDS: 20
+        run: python3 -I scripts/ci/wait_for_job.py apple-builds "Upload the simulator products" "$RUNNER_TEMP/products"
+
+  # Skipped, never run without products, when duo-products didn't pass; ios-duo then fails.
+  duo-tests:
+    needs: [changes, duo-products]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') && needs.duo-products.result == 'success' }}
     runs-on: xcode-27
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    # Boot 3, wait for the build 1-3, tests about 15 (one runner took 32 for the whole suite).
+    # Boot 3, settle 12, tests about 15 (one runner took 32 for the whole suite).
     timeout-minutes: 60
-    # actions: read lists this run's jobs, to wait for apple-builds.
+    # actions: read lists this run's jobs, to find apple-builds' latest upload.
     permissions:
       contents: read
       actions: read
@@ -751,11 +790,10 @@ jobs:
         run: |
           scripts/ci/duo-simulator.sh boot "${{ steps.duo.outputs.udid }}"
           echo "DUO_BOOTED_AT=$(date +%s)" >> "$GITHUB_ENV"
-      # Until apple-builds has uploaded the products, not until it has finished: its macOS
-      # receiver build comes after the upload. Fails, never waits forever, when the upload
-      # failed or was skipped, apple-builds ended without it, or nothing happened in time
-      # (scripts/ci/wait_for_job.py).
-      - name: Wait for the receiver build (apple-builds)
+      # The latest attempt's upload: there already, except on a re-run of failed jobs that builds
+      # the products again while duo-products keeps its earlier pass. Then this waits for them,
+      # and fails, never waits forever, as duo-products does (scripts/ci/wait_for_job.py).
+      - name: Find the receiver build (apple-builds)
         if: steps.select.outputs.empty == 'false'
         id: build
         env:
@@ -879,7 +917,8 @@ jobs:
     needs: [changes, apple-builds, duo-tests]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios_ui != 'false') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # The verdict may read the job list again for two minutes (duo_shards.SETTLE_SECONDS).
+    timeout-minutes: 10
     # actions: read lists this run's jobs.
     permissions:
       contents: read
@@ -929,7 +968,7 @@ jobs:
   # every later push to dev runs it again until it passes. Runs that were cancelled for a
   # newer push say nothing either way.
   integration-report:
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-tests, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-products, duo-tests, ios-duo]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -975,7 +1014,7 @@ jobs:
   # name on that commit: a "not a promotion" pass there must never answer for main.
   promotion-gate:
     name: ${{ ((github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/'))) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && 'promotion-gate' || 'promotion-gate (not a promotion)' }}
-    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-tests, ios-duo]
+    needs: [changes, release-tooling, press-kit, android, mac, mac-tests, apple-builds, tailnet-apps, duo-products, duo-tests, ios-duo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

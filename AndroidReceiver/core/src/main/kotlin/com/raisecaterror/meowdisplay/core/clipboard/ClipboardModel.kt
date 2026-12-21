@@ -179,7 +179,12 @@ class ClipboardModel(
         macFilesAllowed = r && m.bool("files") == true
         macMax = (m.long("max") ?: ClipboardWire.DEFAULT_MAX_BYTES.toLong()).coerceIn(0, ClipboardWire.SIZE_CHOICES.last().toLong()).toInt()
         (m["seen"] as? JsonObject)?.let { seen ->
-            sync.merge(seen.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.longOrNull?.let { k to it.coerceAtLeast(0) } }.toMap())   // a reconnect is never a copy
+            // A reconnect is never a copy. Bounded like an event's own counters (the Mac bounds
+            // ours the same way): this device puts them in its next copy's context.
+            sync.merge(seen.entries.take(64).mapNotNull { (k, v) ->
+                val n = (v as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+                if (k.length <= ClipboardWire.MAX_ORIGIN && n != null && n in 0..ClipboardWire.MAX_COUNTER) k to n else null
+            }.toMap())
             persist()
         }
         _ui.update { it.copy(macState = state, toDevice = r && m.bool("toDevice") == true, toMac = r && m.bool("toMac") == true,

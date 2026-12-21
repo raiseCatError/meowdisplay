@@ -327,6 +327,58 @@ class Verdict(unittest.TestCase):
         self.assertFalse(duo_shards.verdict([{**j, "run_attempt": None} if j["name"] == "apple-builds" else j
                                              for j in passing()], PLANS)[0])
 
+    def settle(self, *listings):
+        """(result, reads) of the settled verdict over these listings; the last one repeats."""
+        now, reads, pending = [0.0], [0], list(listings)
+
+        def list_jobs():
+            reads[0] += 1
+            return pending.pop(0) if len(pending) > 1 else pending[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        saved, duo_shards.sleep = duo_shards.sleep, sleep
+        try:
+            result = duo_shards.settled_verdict(list_jobs, PLANS, clock=lambda: now[0])
+        finally:
+            duo_shards.sleep = saved
+        self.assertLessEqual(now[0], duo_shards.SETTLE_SECONDS + duo_shards.SETTLE_INTERVAL_SECONDS)
+        return result, reads[0]
+
+    def test_a_job_list_that_is_behind_is_read_again(self):
+        # Run 50081591332: "duo-tests (1) is in_progress", then "apple-builds is missing", in a
+        # job that starts only after both had finished.
+        behind = [[j for j in passing() if j["name"] != "apple-builds"],
+                  [j for j in passing() if j["name"] != "duo-tests (2)"], []]
+        for name in ("apple-builds", "duo-tests (1)", "duo-tests (2)"):
+            for status in ("queued", "in_progress"):
+                behind.append([{**j, "status": status, "conclusion": None, "steps": []} if j["name"] == name else j
+                               for j in passing()])
+        for listing in behind:
+            with self.subTest(listing=[(j["name"], j["status"]) for j in listing]):
+                result, reads = self.settle(listing, listing, passing())
+                self.assertEqual((result[0], result[2], reads), (True, 1, 3))
+
+    def test_a_job_list_that_never_catches_up_fails(self):
+        for listing in ([], passing()[1:], [{**j, "status": "in_progress", "conclusion": None} for j in passing()]):
+            result, reads = self.settle(listing)
+            self.assertFalse(result[0])
+            self.assertIsNone(result[2])
+            self.assertGreater(reads, 2)
+
+    def test_a_decided_failure_is_not_waited_on(self):
+        failures = [passing(builds=2, shards=(2, 1), tested=1), passing() + [job("duo-tests (3)")]]
+        for name in ("apple-builds", "duo-tests (1)", "duo-tests (2)"):
+            for conclusion in ("failure", "cancelled", "skipped", "timed_out"):
+                # Also while another job still looks unfinished.
+                failures.append([job(name, conclusion)] + [
+                    {**j, "status": "in_progress", "conclusion": None} for j in passing() if j["name"] != name])
+        for listing in failures:
+            with self.subTest(listing=[(j["name"], j["conclusion"]) for j in listing]):
+                result, reads = self.settle(listing, passing())
+                self.assertEqual((result[0], reads), (False, 1))
+
     def test_the_cli_fails_closed(self):
         def broken(path):
             raise OSError("api down")
