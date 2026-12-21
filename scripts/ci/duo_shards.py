@@ -32,7 +32,9 @@ option), and each named method must have passed or skipped.
       with tests ran them (its UI test step succeeded) on the simulator
       products of apple-builds' latest attempt: the step's name carries the
       attempt it downloaded. A re-run that rebuilt the products can't keep a
-      pass for older ones. Writes products_attempt (apple-builds' attempt) to
+      pass for older ones. A listing where one of those jobs is missing or not
+      finished is read again for up to SETTLE_SECONDS: ios-duo runs after all
+      of them, so it is behind (#442). Writes products_attempt (apple-builds' attempt) to
       OUTPUT. Reads CHANGES, FULL, EVENT, REF, BASE, SELECTED (for each shard's plan),
       GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL.
 
@@ -105,6 +107,10 @@ ALLOWED_SKIPS = {
     "DemoModeSmokeTests/testTouchStyleShowsSmartTouchForClassicAndIsRemembered":
         "Input Mode is Trackpad on a phone; the test leaves it as it is",
 }
+# How long, and how often, `verify` reads the run's jobs again while a needed one still looks
+# missing or unfinished.
+SETTLE_SECONDS = 120
+SETTLE_INTERVAL_SECONDS = 10
 PLATFORM_REF = "refs/heads/dev"
 PLATFORM_MARK = "platform-suite"
 
@@ -181,6 +187,28 @@ def plan(shard: int, chosen: list[str], methods: list[str], platform: bool = Fal
     return {"args": " ".join(f"-only-testing:{TARGET}/{t}" for t in tests),
             "expect_classes": " ".join(classes_run), "expect_tests": " ".join(tests),
             "may_skip": " ".join(may_skip), "empty": "false" if tests else "true"}
+
+
+def unsettled(jobs: list[dict]) -> bool:
+    """True when a job ios-duo needs is missing or not finished in this listing, and none of them
+    ended in anything but success (that decides at once)."""
+    needed = {name: wait_for_job.find(jobs, name)
+              for name in (BUILDS_JOB, *(f"{SHARD_JOB} ({s})" for s in SHARDS))}
+    finished = [j for j in needed.values() if j and j.get("status") == "completed"]
+    return len(finished) < len(needed) and all(j.get("conclusion") == "success" for j in finished)
+
+
+def settled_verdict(list_jobs: Callable[[], list[dict]], plans: dict[int, dict[str, str]], *,
+                    clock: Callable[[], float] = time.monotonic) -> tuple[bool, str, int | None]:
+    """`verdict`, from a listing that has caught up. After SETTLE_SECONDS the last one decides."""
+    start = clock()
+    while True:
+        jobs = list_jobs()
+        result = verdict(jobs, plans)
+        if result[0] or not unsettled(jobs) or clock() - start >= SETTLE_SECONDS:
+            return result
+        print(f"the run's job list is behind ({result[1]}); reading it again")
+        sleep(SETTLE_INTERVAL_SECONDS)
 
 
 def verdict(jobs: list[dict], plans: dict[int, dict[str, str]]) -> tuple[bool, str, int | None]:
@@ -275,7 +303,8 @@ def main(argv: list[str], api: Callable[[str], dict] = github_api) -> int:
                                                                     if shard else "")
         elif len(argv) == 3 and argv[1] == "verify":
             methods = test_methods(read_sources())
-            passed, why, built = verdict(run_jobs(api), {s: plan(s, chosen, methods, platform) for s in SHARDS})
+            plans = {s: plan(s, chosen, methods, platform) for s in SHARDS}
+            passed, why, built = settled_verdict(lambda: run_jobs(api), plans)
             if not passed:
                 print(f"::error::ios-duo: {why}")
                 return 1
