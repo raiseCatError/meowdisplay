@@ -44,15 +44,16 @@ import com.raisecaterror.meowdisplay.core.session.DisplayMode
 fun MirrorUnavailableOffer(media: SessionHost) {
     val stream by media.session.streamSettings.collectAsState()
     val ui by media.ui.collectAsState()
-    var dismissedFor by remember { mutableStateOf<String?>(null) }
-    if (!stream.mirrorUnavailable || !ui.admitted || dismissedFor == ui.peerID) return
+    // Wait puts aside this offer, not the next one (another session, or the display went again).
+    var dismissed by remember(ui.peerID, stream.mirrorUnavailable) { mutableStateOf(false) }
+    if (!stream.mirrorUnavailable || !ui.admitted || dismissed) return
     AlertDialog(
-        onDismissRequest = { dismissedFor = ui.peerID },
+        onDismissRequest = { dismissed = true },
         title = { Text("Mirror isn't available yet") },
         // Says only what the Mac reported (#255): it can be asleep, waking or switched off.
         text = { Text("Your Mac hasn't reported a usable display. You can wait for it to become available or use Extend.") },
         confirmButton = { TextButton(onClick = { media.session.requestDisplayMode(DisplayMode.Extend) }) { Text("Use Extend") } },
-        dismissButton = { TextButton(onClick = { dismissedFor = ui.peerID }) { Text("Wait") } },
+        dismissButton = { TextButton(onClick = { dismissed = true }) { Text("Wait") } },
     )
 }
 
