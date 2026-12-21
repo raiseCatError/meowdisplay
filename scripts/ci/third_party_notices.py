@@ -76,7 +76,7 @@ PACKAGES = {
 # Third-party files kept in this repository, under a license whose text one of the packages carries.
 OWN_TREE = {"mac": [
     "Mac/CGVirtualDisplayPrivate.h is by Khaos Tian (https://github.com/KhaosT/CGVirtualDisplay), under the",
-    "Apache License, version 2.0: its text is under SwiftASN1 below. Only its opening comment was changed.",
+    "Apache License, version 2.0: its text is under SwiftASN1 below. Changed: the comments, and one property moved.",
 ], "ios": []}
 # What an app may embed besides Swift's own runtime libraries.
 FRAMEWORKS = {"mac": {"Sparkle.framework", "MeowTailnet.framework"}, "ios": {"MeowTailnet.framework"}}

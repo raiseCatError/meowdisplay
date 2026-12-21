@@ -9,7 +9,7 @@ The software below is included under its own terms. Built-In Tailscale carries i
 MeowTailnet.framework (NOTICES.txt).
 
 Mac/CGVirtualDisplayPrivate.h is by Khaos Tian (https://github.com/KhaosT/CGVirtualDisplay), under the
-Apache License, version 2.0: its text is under SwiftASN1 below. Only its opening comment was changed.
+Apache License, version 2.0: its text is under SwiftASN1 below. Changed: the comments, and one property moved.
 
 
 ==== Sparkle 2.10.1 (ab7d71291238df6e0492143b120c9b696a35f603)
