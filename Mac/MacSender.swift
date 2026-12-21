@@ -911,6 +911,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Gates only `scheduleReconnect`'s automatic in-place retry — see
     /// `ReconnectPolicy`.
     var autoReconnectEnabled = true
+    /// This Mac dials a discovered service on its own (Auto-Connect or a pipeline rebuild),
+    /// not for an explicit Connect. Set by `SenderController` before `beginStart()`; decides
+    /// whether a never-connected session ends when that service is withdrawn
+    /// (`ReconnectPolicy.endsWhenServiceWithdrawn`).
+    var startedAutomatically = false
     /// This logical session's invitation (pv 21). Set by `SenderController`
     /// before `beginStart()`, then `queue`-confined like the rest of the
     /// connection state. Its `id` is reused on every re-hello/in-place
@@ -4374,13 +4379,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// keeps it). Only meaningful once the connection is already down —
     /// a live connection outranks a flapping mDNS cache. Together they
     /// prove a WiFi receiver quit, where dials just stall instead of
-    /// being refused.
+    /// being refused. An automatic attempt that never connected ends too
+    /// (`ReconnectPolicy.endsWhenServiceWithdrawn`).
     func peerServiceWithdrawn() {
         let selfBox = self.selfBox
         queue.async {
-            guard let self = selfBox.currentOnQueue(), !self.stopped, self.everConnected,
-                  !self.transportController.isReady else { return }
-            self.reportGone("service withdrawn and connection down — receiver app is gone, ending session")
+            guard let self = selfBox.currentOnQueue(), !self.stopped,
+                  ReconnectPolicy.endsWhenServiceWithdrawn(
+                    connected: self.transportController.isReady, everConnected: self.everConnected,
+                    startedAutomatically: self.startedAutomatically, awaitingWake: self.awaitingWake) else { return }
+            self.reportGone(self.everConnected
+                ? "service withdrawn and connection down — receiver app is gone, ending session"
+                : "service withdrawn before the first connection — ending automatic attempt")
         }
     }
 
