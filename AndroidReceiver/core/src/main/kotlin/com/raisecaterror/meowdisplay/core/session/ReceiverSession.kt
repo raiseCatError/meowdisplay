@@ -60,6 +60,8 @@ sealed interface SessionEvent {
     data class AudioState(val enabled: Boolean) : SessionEvent
     /** The Mac's lock screen came up or went (`macLockState`): show nothing of the Mac while [notice] is locked. */
     data class MacLock(val notice: MacLockNotice) : SessionEvent
+    /** The Mac's displays sleep (`macDisplaySleep`): the session stays, but there is nothing to show. */
+    data class MacDisplaySleep(val asleep: Boolean) : SessionEvent
     data class CodecChanged(val codec: StreamCodec) : SessionEvent
     data class DisplayPaused(val paused: Boolean) : SessionEvent
     data class DisplayModeConfirmed(val mode: DisplayMode) : SessionEvent
@@ -477,6 +479,13 @@ class ReceiverSession(
         return send(ReceiverMessages.allowInputRequest(allowed))
     }
 
+    /** Wake Mac, only for a tap: wakes the displays of the Mac this session is with. */
+    @Synchronized
+    fun requestWake(): Boolean {
+        if (link == null || !admission.admitted) return false
+        return send(ReceiverMessages.promoteInteractiveWake())
+    }
+
     @Synchronized
     fun requestAudio(enabled: Boolean): Boolean {
         audioPreferred = enabled
@@ -662,6 +671,11 @@ class ReceiverSession(
                 // Lock: the last picture goes now, whatever else the Mac sent or didn't. Unlock restores nothing.
                 if (macLock.locked) video.reset()
                 if (changed || macLock.locked) deliver("macLock", SessionEvent.MacLock(message.notice))
+            }
+            is SenderMessage.MacDisplaySleep -> {
+                // The last picture goes now: a sleeping Mac must not leave a frozen frame behind.
+                if (message.asleep) video.reset()
+                deliver("macDisplaySleep", SessionEvent.MacDisplaySleep(message.asleep))
             }
             is SenderMessage.AudioState -> deliver("audioState", SessionEvent.AudioState(message.enabled))
             is SenderMessage.CodecState -> if (message.codec != video.codec) {
