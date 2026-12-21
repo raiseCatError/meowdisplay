@@ -142,6 +142,7 @@ final class ExactKeyModifiersTests: XCTestCase {
         // Never dialed: the endpoint only satisfies the initializer.
         sender = MacSender(transport: .tcp(.hostPort(host: "127.0.0.1", port: 9), tls: tls),
                            name: "Exact Modifier Test Phone", mode: .mirror)
+        sender?.privacyGate = MacPrivacyGate(.unlocked)   // also when the tests run on a locked Mac
     }
 
     override func tearDown() {
