@@ -150,6 +150,7 @@ jobs:
           (cd AndroidReceiver && ./gradlew --no-daemon :app:bundleRelease "-Pmeow.versionName=$VERSION" "-Pmeow.versionCode=$code")
           rm -f "$MEOW_UPLOAD_STORE_FILE"
           aab=AndroidReceiver/app/build/outputs/bundle/release/app-release.aab
+          python3 scripts/ci/third_party_notices.py app "$aab"
           # The bundle must be signed by exactly the expected upload key, never
           # by a key nobody registered with Play. Not `-strict`: an upload
           # certificate is self-signed, which -strict always rejects (exit 4).

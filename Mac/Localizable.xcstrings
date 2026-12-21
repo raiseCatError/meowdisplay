@@ -225,6 +225,9 @@
     "Bottom Right" : {
 
     },
+    "Built-In Tailscale" : {
+
+    },
     "caffeinate -i" : {
 
     },
@@ -426,6 +429,9 @@
     "Dock & Menu Bar" : {
 
     },
+    "Done" : {
+
+    },
     "Drop the connection and pair with the device again" : {
 
     },
@@ -586,6 +592,9 @@
 
     },
     "Let a device on Tailscale or another reachable address pair with this Mac, for about 3 minutes. Both devices must confirm the same code." : {
+
+    },
+    "Licenses" : {
 
     },
     "Local Network" : {
@@ -1165,6 +1174,9 @@
 
     },
     "The Mac ended this session." : {
+
+    },
+    "Third-Party Software" : {
 
     },
     "This device must be updated before pairing" : {
