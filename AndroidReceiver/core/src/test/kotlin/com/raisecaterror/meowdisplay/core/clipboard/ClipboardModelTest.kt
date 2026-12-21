@@ -35,6 +35,33 @@ class ClipboardModelTest {
         override fun set(key: String, value: String?) { if (value == null) m.remove(key) else m[key] = value }
     }
 
+    /** What the Mac says it has seen goes into this device's next copy, so it obeys the same bounds. */
+    @Test
+    fun aReconnectTakesOnlyCountersOtherDevicesAccept() {
+        val tmp = Files.createTempDirectory("clip-model").toFile()
+        val sent = mutableListOf<JsonObject>()
+        val model = ClipboardModel("moto-1", store, { sent.add(it); true }, { _, _ -> {} }, File(tmp, "t"))
+        model.setEnabled(true)
+        fun seenAfter(vararg entries: Pair<String, Any>): Map<String, Long> {
+            model.setAvailable(true)
+            model.handle(buildJsonObject {
+                put("type", "clip"); put("op", "state"); put("state", "ready")
+                put("seen", buildJsonObject {
+                    entries.forEach { (k, v) -> if (v is Long) put(k, v) else put(k, v.toString()) }
+                })
+            })
+            model.setAvailable(false)
+            model.setAvailable(true)
+            return sent.last()["seen"]!!.jsonObject.mapValues { it.value.jsonPrimitive.long }
+        }
+        val limit = 1L shl 53
+        assertEquals(mapOf("ok" to 7L, "limit" to limit), seenAfter(
+            "ok" to 7L, "limit" to limit, "over" to limit + 1, "max" to Long.MAX_VALUE,
+            "negative" to -1L, "text" to "9", "x".repeat(129) to 1L))
+        assertEquals("at most 64 entries", 64, seenAfter(*Array(100) { "peer-$it" to 1L }).keys.count { it.startsWith("peer-") })
+        tmp.deleteRecursively()
+    }
+
     @Test
     fun copiesBothWaysWithRangesAndNoEcho() {
         val tmp = Files.createTempDirectory("clip-model").toFile()
