@@ -59,6 +59,8 @@ data class ReceiverViewState(
     val videoEnabled: Boolean = true,
     /** The Mac's lock screen is up (`macLockState`): an opaque cover, nothing of the Mac shown. */
     val macLocked: Boolean = false,
+    /** The Mac's displays sleep (`macDisplaySleep`): an opaque cover with Wake Mac instead of a frozen picture. */
+    val macAsleep: Boolean = false,
     val paused: Boolean = false,
     val cursor: CursorState = CursorState(),
     val inputState: InputWireState = InputWireState.Off,
@@ -253,7 +255,7 @@ class ReceiverController(
                 lastCaretDisplayed = null
                 keyboardStateReported = false
                 setKeyboardRequested(false)
-                update { it.copy(cursor = CursorState(), prompt = null, macLocked = false, inputResetGeneration = it.inputResetGeneration + 1) }
+                update { it.copy(cursor = CursorState(), prompt = null, macLocked = false, macAsleep = false, inputResetGeneration = it.inputResetGeneration + 1) }
                 refreshConfig()
             }
             is SessionEvent.MacLock -> {
@@ -272,6 +274,13 @@ class ReceiverController(
                     update { it.copy(macLocked = false) }
                 }
                 refreshConfig()
+            }
+            is SessionEvent.MacDisplaySleep -> {
+                if (event.asleep) {
+                    releaseHeldInput()
+                    setKeyboardRequested(false)
+                }
+                update { it.copy(macAsleep = event.asleep) }
             }
             is SessionEvent.VideoState -> {
                 if (event.width != null && event.height != null) retainedVideo = CGSize(event.width!!.toDouble(), event.height!!.toDouble())
@@ -531,6 +540,9 @@ class ReceiverController(
         refreshConfig()
     }
 
+    /** Wake Mac on the asleep cover. The Mac answers by reporting its displays awake. */
+    fun wakeMac() { session.requestWake() }
+
     /** The sender the input view's mouse wheel uses; everything still passes the session gate. */
     fun surfaceSender() = session.input
 
@@ -602,7 +614,8 @@ class ReceiverController(
     private val SessionEvent.isDiagnostic: Boolean
         get() = this is SessionEvent.InputState || this is SessionEvent.Admitted || this is SessionEvent.Connected ||
             this is SessionEvent.Disconnected || this === SessionEvent.AdmissionWithdrawn || this is SessionEvent.DisplayPaused ||
-            this === SessionEvent.InputReset || this is SessionEvent.VideoState || this is SessionEvent.MacLock
+            this === SessionEvent.InputReset || this is SessionEvent.VideoState || this is SessionEvent.MacLock ||
+            this is SessionEvent.MacDisplaySleep
 
     private val SessionEvent.summary: String
         get() = when (this) {
@@ -611,6 +624,7 @@ class ReceiverController(
             is SessionEvent.DisplayPaused -> "paused=$paused"
             is SessionEvent.VideoState -> "enabled=$enabled"
             is SessionEvent.MacLock -> "state=${notice.state.wire}"
+            is SessionEvent.MacDisplaySleep -> "asleep=$asleep"
             else -> ""
         }
 
