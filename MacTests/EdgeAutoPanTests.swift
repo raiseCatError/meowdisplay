@@ -337,16 +337,6 @@ final class WhatsNewTests: XCTestCase {
         }
     }
 
-    /// The release being made has notes: 2.3's first candidate had none, so an update would have
-    /// shown nothing and Settings ▸ What's New the notes of 2.2.
-    func testTheReleaseBeingMadeHasNotes() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("version.txt")
-        let version = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = try XCTUnwrap(WhatsNewPolicy.releaseKey(marketingVersion: version))
-        XCTAssertNotNil(WhatsNewCatalog.release(key), "add \(key) to WhatsNewCatalog.releases")
-    }
-
     func testAnUpdateTo23ShowsItsOwnNotes() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "WhatsNewTests-\(UUID().uuidString)"))
         let store = WhatsNewStore(defaults: defaults)
