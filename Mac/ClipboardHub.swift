@@ -272,12 +272,7 @@ final class ClipboardHub: ObservableObject {
                             types: (m["types"] as? String).flatMap(ClipTypes.init(rawValue:)) ?? .all,
                             files: m["files"] as? Bool ?? true,
                             max: min(max(m["max"] as? Int ?? ClipboardWire.defaultMaxBytes, 0), ClipboardWire.sizeChoices.last!))
-            var seen: [String: UInt64] = [:]
-            for (k, v) in (m["seen"] as? [String: Any] ?? [:]).prefix(64) where k.count <= ClipboardWire.maxOriginLength {
-                // Bounded like an event's own counters, so the Mac never relays a context
-                // entry other devices would refuse.
-                if let n = v as? Int, n >= 0, n <= ClipboardWire.maxCounter { seen[k] = UInt64(n) }
-            }
+            let seen = ClipboardWire.seen(from: m["seen"])
             p.seen = seen
             // A reconnect is never a new copy: the device's own events it says it made are seen.
             // What it claims about other devices is not trusted.

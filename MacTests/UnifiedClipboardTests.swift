@@ -167,6 +167,22 @@ final class UnifiedClipboardTests: XCTestCase {
         XCTAssertEqual(last(out, 4)["decision"] as? String, "apply")
     }
 
+    /// What a reconnect says goes into the next copy's context, so it obeys an event's own bounds.
+    func testAReconnectTakesOnlyCountersOtherDevicesAccept() throws {
+        let limit = ClipboardWire.maxCounter
+        let claimed: [String: Any] = ["ok": 7, "limit": limit, "over": limit + 1, "max": Int.max, "negative": -1,
+                                      "text": "9", String(repeating: "x", count: 129): 1]
+        XCTAssertEqual(ClipboardWire.seen(from: claimed), ["ok": 7, "limit": UInt64(limit)])
+        XCTAssertEqual(ClipboardWire.seen(from: Dictionary(uniqueKeysWithValues: (0..<100).map { ("peer-\($0)", 1) })).count, 64)
+        XCTAssertEqual(ClipboardWire.seen(from: nil), [:])
+
+        var phone = ClipboardSync(origin: "phone")
+        phone.merge(seen: ClipboardWire.seen(from: claimed))
+        let header = try XCTUnwrap(phone.localCopy(contentHash: "a"))
+        XCTAssertNotNil(ClipEvent.parse(ClipEvent(header: header, at: 1, items: [], files: [ClipFile(path: ["Folder"], size: 0, dir: true)]).wire),
+                        "other devices accept the next copy")
+    }
+
     // MARK: Wire
 
     func testEventsRoundTripAndHostileOnesAreRefused() throws {

@@ -41,6 +41,17 @@ enum ClipboardWire {
     /// gets near it; a peer's `lc` near `Int.max` used to be adopted, and the next copy on
     /// this device then trapped converting its counter back to `Int`.
     static let maxCounter = 1 << 53
+
+    /// What the other side says it has seen, exchanged when a connection starts. Bounded like an
+    /// event's own counters: they go into this device's next copy, and one other devices refuse
+    /// would make them refuse that copy. Entries out of range are dropped.
+    static func seen(from value: Any?) -> [String: UInt64] {
+        var seen: [String: UInt64] = [:]
+        for (origin, count) in (value as? [String: Any] ?? [:]).prefix(64) where origin.count <= maxOriginLength {
+            if let n = count as? Int, n >= 0, n <= maxCounter { seen[origin] = UInt64(n) }
+        }
+        return seen
+    }
 }
 
 /// One clipboard representation, in a form every platform maps to its own types.
