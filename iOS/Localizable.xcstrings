@@ -52,6 +52,9 @@
     "Left Arrow" : {
 
     },
+    "Licenses" : {
+
+    },
     "Right Arrow" : {
 
     },
@@ -537,6 +540,9 @@
 
     },
     "Builds while you hold a title bar, then ticks when the window can move. Also confirms switching to Direct Touch." : {
+
+    },
+    "Built-In Tailscale" : {
 
     },
     "Button" : {
@@ -2064,6 +2070,9 @@
 
     },
     "Then wait %lld ms" : {
+
+    },
+    "Third-Party Software" : {
 
     },
     "This %@" : {

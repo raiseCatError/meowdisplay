@@ -225,6 +225,10 @@ jobs:
         if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
         working-directory: AndroidReceiver
         run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
+      # Gradle checked the notices against the libraries it resolved; this checks the bundle has them.
+      - name: The bundle carries its license notices
+        if: hashFiles('AndroidReceiver/settings.gradle.kts') != ''
+        run: python3 scripts/ci/third_party_notices.py app AndroidReceiver/app/build/outputs/bundle/release/app-release.aab
       # The released Android receiver (2.0.0, what Google Play serves; docs/COMPATIBILITY.md)
       # against this change's shared vectors (fixtures/): the Mac must keep talking to the
       # receivers people already have. Its tag's own tests already cover the same vectors, so
@@ -422,6 +426,8 @@ jobs:
           key: swiftpm-${{ runner.os }}-${{ steps.spm-key.outputs.key }}
       - name: Resolve Swift packages
         run: scripts/ci/resolve-packages.sh "$RUNNER_TEMP/spm" OpenSidecarMac
+      - name: The third-party notices are the resolved packages' own
+        run: python3 scripts/ci/third_party_notices.py check "$RUNNER_TEMP/spm"
 
       # For ios-duo only: the receiver and its UI tests for the Simulator, first in the job so
       # the Duo shards can start their tests sooner.
@@ -655,6 +661,8 @@ jobs:
           done
           # The Release apps carry none of the Debug-only QA hooks (RELEASE-READINESS section 4).
           scripts/ci/check-release-hooks.sh "$sender" "$receiver" "$ios"
+          # Each carries LICENSE and the third-party notices, and embeds nothing they leave out.
+          python3 scripts/ci/third_party_notices.py app "$sender" "$receiver" "$ios"
           {
             echo "sender=$sender"
             echo "receiver=$receiver"
