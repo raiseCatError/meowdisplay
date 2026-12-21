@@ -13,7 +13,8 @@ enum LocalNetworkAccess {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: State = .unknown
     nonisolated(unsafe) private static var lastCheck: TimeInterval = -.infinity
-    /// Told on the main queue when the state changes (the pairing advertisement carries it).
+    /// Told on the main queue when the state changes (Settings shows it and the pairing
+    /// advertisement carries it).
     nonisolated(unsafe) static var onChange: (@Sendable (State) -> Void)?
 
     static var state: State { lock.withLock { current } }
@@ -22,6 +23,14 @@ enum LocalNetworkAccess {
     static func classify(status: NWPath.Status, reason: NWPath.UnsatisfiedReason) -> State {
         if status == .satisfied { return .allowed }
         return reason == .localNetworkDenied ? .denied : .unknown
+    }
+
+    /// What Settings ▸ System shows for Local Network: `access`, or a Bonjour browser macOS
+    /// refused (`DiscoveryBrowserStateSummary.isPolicyDenied`). Discovered devices are no
+    /// evidence either way: having none nearby is normal, and Bonjour can list devices while
+    /// macOS blocks every connection to them.
+    static func shownState(access: State, browserDenied: Bool) -> State {
+        browserDenied ? .denied : access
     }
 
     /// An address on the subnet of `address`/`netmask` (IPv4, host order) that isn't `address`
@@ -69,7 +78,9 @@ enum LocalNetworkAccess {
         queue.asyncAfter(deadline: .now() + 2) { finish(.unknown) }
     }
 
-    private static func record(_ state: State) {
+    /// Keeps what a probe found. `.unknown` (no network, no answer) proves nothing, so it
+    /// leaves the last answer standing. Not private for tests only.
+    static func record(_ state: State) {
         guard state != .unknown else { return }
         let changed: Bool = lock.withLock {
             defer { current = state }

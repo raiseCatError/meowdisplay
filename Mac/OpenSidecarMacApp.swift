@@ -1271,6 +1271,14 @@ final class SenderController: ObservableObject {
     private var quicHintBrowser: NWBrowser?
     /// Dedupes the Bonjour browsers' state lines. Touched only on the main queue.
     private var browserStateLog = DiscoveryBrowserStateLog()
+    /// `LocalNetworkAccess.state`, published for Settings.
+    @Published private var localNetworkAccess = LocalNetworkAccess.state
+    /// macOS refuses the receiver browser: Local Network privacy, as Bonjour reports it.
+    @Published private var receiverBrowserDenied = false
+    /// Whether macOS lets this Mac connect to devices on the local network, as far as it is known.
+    var localNetworkState: LocalNetworkAccess.State {
+        LocalNetworkAccess.shownState(access: localNetworkAccess, browserDenied: receiverBrowserDenied)
+    }
     // Last receiver-originated Connect token handled per peer id, so a
     // browse re-fire with the same still-published token (mDNS is noisy)
     // doesn't redial a session that's already coming up.
@@ -1425,6 +1433,12 @@ final class SenderController: ObservableObject {
             self?.resolveSessionApproval(approval, decision: decision)
         }
         persistKnownIdentifiers()
+        LocalNetworkAccess.onChange = { [weak self] state in
+            MainActor.assumeIsolated {
+                self?.localNetworkAccess = state
+                self?.refreshSenderAdvertisement()
+            }
+        }
         startBrowsing()
         startReceiverPairingBrowsing()
         startPairingListener()
@@ -1490,13 +1504,18 @@ final class SenderController: ObservableObject {
         quicHintBrowser = browser
     }
 
-    /// Diagnostic only (#263): records `.waiting`/`.failed` so a browser that silently
-    /// found nothing leaves a trace. Never restarts or otherwise reacts to the state.
+    /// Records `.waiting`/`.failed` so a browser that silently found nothing leaves a trace
+    /// (#263), and whether macOS refuses the receiver browser (Settings shows it). Never
+    /// restarts a browser.
     private func logStateChanges(of browser: NWBrowser, role: DiscoveryBrowserRole) {
         browser.stateUpdateHandler = { [weak self] state in
             let summary = DiscoveryBrowserStateSummary(state)
             DispatchQueue.main.async {
-                guard let self, let line = self.browserStateLog.line(for: summary, role: role) else { return }
+                guard let self else { return }
+                if role == .receivers, self.receiverBrowserDenied != summary.isPolicyDenied {
+                    self.receiverBrowserDenied = summary.isPolicyDenied
+                }
+                guard let line = self.browserStateLog.line(for: summary, role: role) else { return }
                 Log.info(line)
             }
         }
@@ -1618,7 +1637,6 @@ final class SenderController: ObservableObject {
             let listener = try NWListener(using: parameters)
             listener.service = senderPairingService(localID: localID)
             pairingListener = listener
-            LocalNetworkAccess.onChange = { [weak self] _ in MainActor.assumeIsolated { self?.refreshSenderAdvertisement() } }
             #if DEBUG
             Log.info("pairing listener starting: type=_opendisplay-mac-pair._tcp id=\(localID) peerToPeer=true")
             #endif

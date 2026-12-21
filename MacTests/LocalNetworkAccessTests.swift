@@ -27,4 +27,53 @@ final class LocalNetworkAccessTests: XCTestCase {
         let fine = NearbyMacDirectory.groups(from: [.init(serviceName: "Mac", txt: ["id": id])])
         XCTAssertEqual(fine.first?.sessions.first?.localNetworkBlocked, false)
     }
+
+    // MARK: - What Settings shows (#446)
+
+    /// Unknown stays unknown: never shown as allowed or as blocked.
+    func testSettingsShowsTheAccessThatWasMeasured() {
+        for state in [LocalNetworkAccess.State.unknown, .allowed, .denied] {
+            XCTAssertEqual(LocalNetworkAccess.shownState(access: state, browserDenied: false), state)
+        }
+    }
+
+    /// Bonjour can say `ready` while every outgoing connection is blocked.
+    func testAReadyBrowserDoesNotClearADenial() {
+        let ready = DiscoveryBrowserStateSummary(phase: .ready)
+        XCTAssertEqual(LocalNetworkAccess.shownState(access: .denied, browserDenied: ready.isPolicyDenied), .denied)
+        XCTAssertEqual(LocalNetworkAccess.shownState(access: .unknown, browserDenied: ready.isPolicyDenied), .unknown,
+                       "a working browser doesn't prove outgoing connections are allowed")
+    }
+
+    func testABrowserMacOSRefusesIsADenial() {
+        let refused = DiscoveryBrowserStateSummary(
+            phase: .waiting, failure: .init(kind: .dns, code: DiscoveryBrowserStateSummary.policyDeniedCode))
+        for state in [LocalNetworkAccess.State.unknown, .allowed, .denied] {
+            XCTAssertEqual(LocalNetworkAccess.shownState(access: state, browserDenied: refused.isPolicyDenied), .denied)
+        }
+        let offline = DiscoveryBrowserStateSummary(phase: .waiting, failure: .init(kind: .posix, code: 50))
+        XCTAssertEqual(LocalNetworkAccess.shownState(access: .unknown, browserDenied: offline.isPolicyDenied), .unknown)
+    }
+
+    /// Access changed in System Settings while MeowDisplay runs: each new answer is told, both
+    /// ways, and a probe that learned nothing changes nothing.
+    @MainActor
+    func testAChangedAnswerIsToldWithoutARestart() async {
+        let before = LocalNetworkAccess.onChange
+        defer { LocalNetworkAccess.onChange = before }
+        LocalNetworkAccess.record(.allowed)
+        await Self.drainMainQueue()
+        nonisolated(unsafe) var told: [LocalNetworkAccess.State] = []
+        LocalNetworkAccess.onChange = { told.append($0) }
+        for answer in [LocalNetworkAccess.State.denied, .denied, .unknown, .allowed, .unknown] {
+            LocalNetworkAccess.record(answer)
+        }
+        await Self.drainMainQueue()
+        XCTAssertEqual(told, [.denied, .allowed])
+        XCTAssertEqual(LocalNetworkAccess.state, .allowed)
+    }
+
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
 }
