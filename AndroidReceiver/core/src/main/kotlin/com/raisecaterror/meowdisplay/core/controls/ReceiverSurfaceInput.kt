@@ -101,9 +101,28 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
         private set
     private var manualZoomMemory: ManualViewportState? = null
 
-    /** The transform every touch, the picture and the cursor use. */
+    /** Where the picture belongs. While it eases there, touches map through [touchTransform]. */
     val currentTransform: RemoteViewportTransform
         get() = VideoInteractionPolicy.viewportTransform(baseTransform, manualZoom, config.videoEnabled)
+
+    /** The placement the picture is easing to, and where it is drawn right now. */
+    private var easing: Pair<CGRect, RemoteViewportTransform>? = null
+
+    /**
+     * What a touch lands on: the picture as drawn while it eases (iOS `presentedTransform`),
+     * otherwise [currentTransform]. An ease to anywhere else than the current placement is over.
+     */
+    private val touchTransform: RemoteViewportTransform
+        get() {
+            val current = currentTransform
+            val (target, drawn) = easing ?: return current
+            return if (config.videoEnabled && drawn.isValid && target == current.displayedRect) drawn else current
+        }
+
+    /** The host draws the picture at [drawn] on its way to [target]; null [drawn]: it is there. */
+    fun pictureDrawn(target: CGRect, drawn: RemoteViewportTransform?) {
+        easing = drawn?.let { target to it }
+    }
 
     private val engine = PointerGestureEngine()
     private val admission = SurfaceTouchAdmission<Int>()
@@ -279,7 +298,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
             return
         }
         if (phase == SurfaceTouchPhase.Began && fingers.isEmpty()) {
-            val base = baseTransform.displayedRect
+            val base = if (manualZoom.isIdentity) touchTransform.displayedRect else baseTransform.displayedRect
             val first = changed.firstOrNull()
             sequenceSelectedPane = first != null && base.width > 0 && base.height > 0 &&
                 effects.workspaceTouch(CGPoint((first.point.x - base.minX) / base.width, (first.point.y - base.minY) / base.height))
@@ -317,11 +336,11 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
 
     /** Stylus hover (no contact): `pencil hover` plus proximity enter/leave. */
     /** A view point (dp) on the Mac's picture, normalized; null outside it. */
-    fun remotePoint(view: CGPoint): CGPoint? = currentTransform.remotePoint(view)?.takeIf { it.x in 0.0..1.0 && it.y in 0.0..1.0 }
+    fun remotePoint(view: CGPoint): CGPoint? = touchTransform.remotePoint(view)?.takeIf { it.x in 0.0..1.0 && it.y in 0.0..1.0 }
 
     fun hover(entering: Boolean?, point: CGPoint) {
         if (!config.allowsInput || config.senderPV < PENCIL_PV) return
-        val norm = currentTransform.remotePoint(point) ?: return
+        val norm = touchTransform.remotePoint(point) ?: return
         when (entering) {
             true -> input.proximity(true, norm.x, norm.y)
             false -> input.proximity(false, norm.x, norm.y)
@@ -332,7 +351,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
     // MARK: - Admission and blocked attempts
 
     private fun admits(point: CGPoint): Boolean =
-        (config.videoEnabled && config.inputMode != PointerInputMode.Direct) || currentTransform.containsViewPoint(point)
+        (config.videoEnabled && config.inputMode != PointerInputMode.Direct) || touchTransform.containsViewPoint(point)
 
     private fun trackBlockedSequence(phase: SurfaceTouchPhase, changed: List<SurfaceTouch>) {
         if (phase == SurfaceTouchPhase.Began) {
@@ -362,7 +381,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
         }
         if (time > 0) lastTime = time
         for (touch in touches) {
-            val norm = currentTransform.remotePoint(touch.point)
+            val norm = touchTransform.remotePoint(touch.point)
             dispatch(engine.handle(PointerTouchSample(touch.id, samplePhase, touch.point, norm, time)))
         }
     }
@@ -514,7 +533,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
     }
 
     private fun workspacePinch(state: TwoFingerState, began: Boolean, ended: Boolean): Boolean {
-        val t = currentTransform
+        val t = touchTransform
         val a = t.remotePoint(state.initialMidpoint) ?: return false
         val b = t.remotePoint(state.midpoint) ?: return state.workspace
         val pinch = state.session.intent == TwoFingerGestureIntent.ViewportZoomPan
@@ -569,7 +588,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
         lastPan = CGPoint.zero
         // Direct Touch places the Mac cursor over the scroll target once; Trackpad never moves it.
         if (config.inputMode.seedsAbsoluteScrollTarget) {
-            currentTransform.remotePoint(state.initialMidpoint)?.let { input.touch("moved", it.x, it.y) }
+            touchTransform.remotePoint(state.initialMidpoint)?.let { input.touch("moved", it.x, it.y) }
         }
     }
 
@@ -703,7 +722,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
                     if (!systemOwned && config.videoEnabled) {
                         if (config.workspaceZoom) {
                             dropHeldRightTaps(time)
-                            currentTransform.remotePoint(center)?.let(effects::workspaceViewReset)
+                            touchTransform.remotePoint(center)?.let(effects::workspaceViewReset)
                         } else if (config.localNavigationAllowed) {
                             toggleViewportResetRestore()
                         }
@@ -798,7 +817,7 @@ class ReceiverSurfaceInput(private val input: ReceiverInputSender, private val e
 
     private fun handlePen(phase: SurfaceTouchPhase, touch: SurfaceTouch) {
         if (config.senderPV < PENCIL_PV) return
-        val norm = currentTransform.remotePoint(touch.point) ?: return
+        val norm = touchTransform.remotePoint(touch.point) ?: return
         val wirePhase = when (phase) {
             SurfaceTouchPhase.Began -> "down".also { penDown = touch.id }
             SurfaceTouchPhase.Moved -> if (penDown == touch.id) "move" else return

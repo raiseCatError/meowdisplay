@@ -98,6 +98,35 @@ class ReceiverSurfaceInputTest {
     }
 
     @Test
+    fun aTouchWhileThePictureEasesLandsOnWhatIsDrawnUnderTheFinger() {
+        val target = surface.currentTransform
+        val rect = target.displayedRect
+        // The picture is still a tenth of its height below where it is going.
+        val drawn = RemoteViewportTransform(target.remoteCrop, CGRect(rect.minX, rect.minY + rect.height / 10, rect.width, rect.height))
+        fun firstMoveY(): Double = link.sent.first { it["type"]!!.jsonPrimitive.content == "pointer" }.num("y").also { link.sent.clear() }
+
+        surface.pictureDrawn(rect, drawn)
+        tap(500.0, 300.0, 1.0)
+        surface.poll(1.5)
+        assertEquals(0.4, firstMoveY(), 1e-9)
+        assertEquals("the pane under the finger, too", 0.4, effects.paneTouches.last().y, 1e-9)
+        assertEquals(0.4, surface.remotePoint(CGPoint(500.0, 300.0))!!.y, 1e-9)
+
+        // It arrived.
+        surface.pictureDrawn(rect, null)
+        tap(500.0, 300.0, 3.0)
+        surface.poll(3.5)
+        assertEquals(0.5, firstMoveY(), 1e-9)
+
+        // The picture was placed somewhere else since: an ease that never reported its end counts no more.
+        surface.pictureDrawn(rect, drawn)
+        surface.updateBase(RemoteViewportCalculator.normal(CGRect(0.0, 0.0, 1000.0, 700.0), video), video)
+        tap(500.0, 350.0, 5.0)
+        surface.poll(5.5)
+        assertEquals(0.5, firstMoveY(), 1e-9)
+    }
+
+    @Test
     fun twoFingerScrollSendsMacPixelsWithNaturalSignAndSeedsTheCursorInDirectTouch() {
         twoFingerMove(CGPoint(400.0, 300.0) to CGPoint(600.0, 300.0), CGPoint(400.0, 330.0) to CGPoint(600.0, 330.0))
         assertEquals("touch", link.sent.first { it["type"]!!.jsonPrimitive.content in setOf("touch", "scroll") }["type"]!!.jsonPrimitive.content)
