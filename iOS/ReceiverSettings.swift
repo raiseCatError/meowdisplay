@@ -1788,6 +1788,12 @@ private struct AboutSettingsPage: View {
                 Link(destination: ProjectLinks.privacyPolicy) {
                     Label("Privacy Policy", systemImage: "hand.raised")
                 }
+                NavigationLink {
+                    LicensesView()
+                } label: {
+                    Label("Licenses", systemImage: "doc.text")
+                }
+                .settingsAnchor("licenses")
                 if let support = ProjectLinks.support {
                     Link(destination: support) {
                         Label("Support MeowDisplay", systemImage: "heart")

@@ -54,6 +54,8 @@ internal fun HelpPage() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
+    var showsLicenses by remember { mutableStateOf(false) }
+    if (showsLicenses) LicensesDialog { showsLicenses = false }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("How to Connect")
         connectionHelp.forEach { (title, body) ->
@@ -85,6 +87,7 @@ internal fun HelpPage() {
         }
         TextButton(onClick = { open(context, ProjectLinks.GITHUB) }) { Text("MeowDisplay on GitHub") }
         TextButton(onClick = { open(context, ProjectLinks.PRIVACY) }) { Text("Privacy Policy") }
+        TextButton(onClick = { showsLicenses = true }) { Text("Licenses") }
         TextButton(onClick = { openAppSettings(context) }) { Text("Android Settings for MeowDisplay") }
         Text(ProjectLinks.TAGLINE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp))

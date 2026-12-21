@@ -16,6 +16,7 @@ struct SystemSettingsView: View {
     @AppStorage(CatMode.enabledDefaultsKey) private var catModeEnabledStorage = false
     @AppStorage(CatMode.tapCountDefaultsKey) private var catModeTapCount = 0
     @State private var showCatModeUnlockedAlert = false
+    @State private var showLicenses = false
 
     private var catModeEnabled: Bool {
         CatMode.resolveEnabled(requestedEnabled: catModeEnabledStorage, unlocked: catModeUnlocked)
@@ -180,6 +181,12 @@ struct SystemSettingsView: View {
                 Link(destination: ProjectLinks.gitHub) {
                     Label("MeowDisplay on GitHub", systemImage: "link")
                 }
+                Button {
+                    showLicenses = true
+                } label: {
+                    Label("Licenses", systemImage: "doc.text")
+                }
+                .sheet(isPresented: $showLicenses) { LicensesView() }
                 if let support = ProjectLinks.support {
                     Link(destination: support) {
                         Label("Support MeowDisplay", systemImage: "heart")

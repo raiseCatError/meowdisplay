@@ -20,6 +20,7 @@ private struct ReceiverSystemPage: View {
     let controller: ReceiverController
     let updater: SPUStandardUpdaterController?
     @AppStorage("showAnalytics") private var showAnalytics = false
+    @State private var showLicenses = false
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -72,6 +73,12 @@ private struct ReceiverSystemPage: View {
                 Link(destination: ProjectLinks.gitHub) {
                     Label("MeowDisplay on GitHub", systemImage: "link")
                 }
+                Button {
+                    showLicenses = true
+                } label: {
+                    Label("Licenses", systemImage: "doc.text")
+                }
+                .sheet(isPresented: $showLicenses) { LicensesView() }
                 if let support = ProjectLinks.support {
                     Link(destination: support) {
                         Label("Support MeowDisplay", systemImage: "heart")

@@ -373,6 +373,7 @@ jobs:
         run: |
           set -euo pipefail
           . scripts/release/baseline.env
+          export MEOW_CHECK_NOTICES=1
           scripts/release/published-baseline.sh "$RUNNER_TEMP/baseline"
           scripts/release/verify-mac-artifact.sh "dist/$SENDER_DMG" sender "$VERSION" "$VERSION" "$RUNNER_TEMP/baseline"
           scripts/release/verify-mac-artifact.sh "dist/$RECEIVER_DMG" receiver "$VERSION" "$VERSION" "$RUNNER_TEMP/baseline"
