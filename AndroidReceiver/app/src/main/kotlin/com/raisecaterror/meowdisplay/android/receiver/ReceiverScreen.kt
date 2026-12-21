@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -255,6 +256,9 @@ fun ReceiverScreen(
         val shownHeight by animateFloatAsState(frame.height.toFloat(), easing, label = "pictureHeight")
         val shownFrame = if (frame.isEmpty) frame else CGRect(shownX.toDouble(), shownY.toDouble(), shownWidth.toDouble(), shownHeight.toDouble())
         val shown = if (shownFrame == frame) transform else RemoteViewportTransform(transform.remoteCrop, shownFrame, transform.rotationRadians)
+        // A touch during the ease lands on what is under the finger, not where that is going.
+        val eased = shown.takeIf { state.transformAnimated && it !== transform }
+        SideEffect { controller.surface.pictureDrawn(frame, eased) }
         // The picture. The SurfaceView is always composed: the decoder needs its surface to produce the
         // first frame that sizes it, and recreating it mid-session is avoided. Until a size is known it
         // fills the window. It can't rotate, so it is sized and placed to the zoomed frame (viewport
