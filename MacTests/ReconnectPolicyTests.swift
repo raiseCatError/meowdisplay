@@ -102,4 +102,21 @@ final class ReconnectPolicyTests: XCTestCase {
         XCTAssertFalse(SessionServiceMatch.matches(advertisedID: nil, advertisedName: nil,
                                                    peerID: nil, sessionNames: ["iPhone"]))
     }
+
+    /// A Connect replaces an attempt under the same name only when both devices are known.
+    func testOnlyTwoKnownDifferentIDsAreAnotherDevice() {
+        XCTAssertTrue(SessionServiceMatch.isAnotherDevice("install-a", "install-b"))
+        XCTAssertFalse(SessionServiceMatch.isAnotherDevice("install-a", "install-a"))
+        XCTAssertFalse(SessionServiceMatch.isAnotherDevice(nil, "install-b"))
+        XCTAssertFalse(SessionServiceMatch.isAnotherDevice("install-a", nil))
+        XCTAssertFalse(SessionServiceMatch.isAnotherDevice(nil, nil))
+    }
+
+    /// An unrelated Bonjour change must not end a Remote Access session that is reconnecting.
+    func testOnlyAWiFiRouteDependsOnTheService() {
+        XCTAssertTrue(SessionServiceMatch.dependsOnService(onUSB: false, wifiServiceName: "iPhone"))
+        XCTAssertFalse(SessionServiceMatch.dependsOnService(onUSB: false, wifiServiceName: nil), "Remote Access")
+        XCTAssertFalse(SessionServiceMatch.dependsOnService(onUSB: true, wifiServiceName: "iPhone"), "moved to USB")
+        XCTAssertFalse(SessionServiceMatch.dependsOnService(onUSB: true, wifiServiceName: nil))
+    }
 }

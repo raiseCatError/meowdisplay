@@ -319,6 +319,11 @@ final class DeviceSession: ObservableObject, Identifiable {
     // after a failover — the name is then the only link between the session
     // and its service row.
     var wifiServiceName: String?
+    /// Whether this session's route is its device's Bonjour service: not a cable, and not
+    /// Remote Access, which has none (`wifiServiceName` is set only for a Wi-Fi route).
+    var dependsOnWiFiService: Bool {
+        SessionServiceMatch.dependsOnService(onUSB: onUSB, wifiServiceName: wifiServiceName)
+    }
     var usbPairingAttempted = false
 
     // The actual established route, reported from NWConnection.currentPath.
@@ -2781,13 +2786,17 @@ final class SenderController: ObservableObject {
     /// service returns). Debounced
     /// 3s: an mDNS record can drop briefly during a WiFi roam — only a
     /// withdrawal that persists counts. One-shot, guarded re-check, so
-    /// overlapping browse events at worst repeat an idempotent call.
+    /// overlapping browse events at worst repeat an idempotent call. A Remote
+    /// Access session has no service here, so this says nothing about it: it
+    /// keeps its reconnect grace.
     private func endSessionsWhoseServiceVanished() {
-        for session in sessions where !session.onUSB {
+        for session in sessions where session.dependsOnWiFiService {
             guard wifiService(for: session) == nil else { continue }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak session] in
                 guard let self, let session,
                       self.sessions.contains(where: { $0 === session }),
+                      // A cable plugged in meanwhile carries the session now.
+                      session.dependsOnWiFiService,
                       self.wifiService(for: session) == nil else { return }
                 session.sender.peerServiceWithdrawn()
             }
@@ -2951,16 +2960,25 @@ final class SenderController: ObservableObject {
     func connect(to target: ConnectionTarget, userInitiated: Bool = false,
                  awaitingWake: Bool = false, initiator: SessionRole = .sender,
                  needsSenderApproval: Bool = false, continuation: SessionContinuation? = nil) -> Bool {
-        if let existing = session(for: target.sessionID), !existing.failed {
-            // Already dialling or connected: a repeated tap changes nothing,
-            // so say so in the log the issue asks testers to capture.
-            if userInitiated {
-                Log.info("connectDebug: explicitConnectAbsorbedByExistingSession session=\(existing.id) "
-                    + "authenticated=\(existing.applicationAuthenticated)")
-            }
-            return true
-        }
         let logicalID = logicalID(for: target)
+        if let existing = session(for: target.sessionID), !existing.failed {
+            // The same name isn't the same device (`SessionServiceMatch`): an
+            // attempt for a device that left must not absorb this one's Connect.
+            if userInitiated, !existing.applicationAuthenticated,
+               SessionServiceMatch.isAnotherDevice(existing.deviceID ?? existing.intendedPeerID,
+                                                   intendedPeerID(for: target, logicalID: logicalID)) {
+                Log.info("connectDebug: explicitConnectReplacedAnotherDevicesAttempt session=\(existing.id)")
+                end(existing)
+            } else {
+                // Already dialling or connected: a repeated tap changes nothing,
+                // so say so in the log the issue asks testers to capture.
+                if userInitiated {
+                    Log.info("connectDebug: explicitConnectAbsorbedByExistingSession session=\(existing.id) "
+                        + "authenticated=\(existing.applicationAuthenticated)")
+                }
+                return true
+            }
+        }
         let targetIdentifiers = identifiers(for: target)
         let attempt: AutoConnectPolicy.Attempt
         if userInitiated {

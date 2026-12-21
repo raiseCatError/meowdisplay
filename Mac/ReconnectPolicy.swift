@@ -63,4 +63,16 @@ enum SessionServiceMatch {
         guard let advertisedName else { return false }
         return sessionNames.contains(advertisedName)
     }
+
+    /// Whether two peer IDs are known and differ. An unknown ID proves nothing.
+    static func isAnotherDevice(_ sessionPeerID: String?, _ targetPeerID: String?) -> Bool {
+        guard let sessionPeerID, let targetPeerID else { return false }
+        return sessionPeerID != targetPeerID
+    }
+
+    /// Whether a withdrawn service says anything about a session. Not one on a cable, and not
+    /// one on Remote Access: that never had a service, so its absence is no news.
+    static func dependsOnService(onUSB: Bool, wifiServiceName: String?) -> Bool {
+        !onUSB && wifiServiceName != nil
+    }
 }
