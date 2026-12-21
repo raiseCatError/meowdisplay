@@ -1271,14 +1271,9 @@ final class SenderController: ObservableObject {
     private var quicHintBrowser: NWBrowser?
     /// Dedupes the Bonjour browsers' state lines. Touched only on the main queue.
     private var browserStateLog = DiscoveryBrowserStateLog()
-    /// `LocalNetworkAccess.state`, published for Settings.
-    @Published private var localNetworkAccess = LocalNetworkAccess.state
-    /// macOS refuses the receiver browser: Local Network privacy, as Bonjour reports it.
-    @Published private var receiverBrowserDenied = false
+    @Published private var localNetworkEvidence = LocalNetworkAccess.Evidence(access: LocalNetworkAccess.state)
     /// Whether macOS lets this Mac connect to devices on the local network, as far as it is known.
-    var localNetworkState: LocalNetworkAccess.State {
-        LocalNetworkAccess.shownState(access: localNetworkAccess, browserDenied: receiverBrowserDenied)
-    }
+    var localNetworkState: LocalNetworkAccess.State { localNetworkEvidence.state }
     // Last receiver-originated Connect token handled per peer id, so a
     // browse re-fire with the same still-published token (mDNS is noisy)
     // doesn't redial a session that's already coming up.
@@ -1435,7 +1430,7 @@ final class SenderController: ObservableObject {
         persistKnownIdentifiers()
         LocalNetworkAccess.onChange = { [weak self] state in
             MainActor.assumeIsolated {
-                self?.localNetworkAccess = state
+                self?.localNetworkEvidence.measured(state)
                 self?.refreshSenderAdvertisement()
             }
         }
@@ -1512,8 +1507,8 @@ final class SenderController: ObservableObject {
             let summary = DiscoveryBrowserStateSummary(state)
             DispatchQueue.main.async {
                 guard let self else { return }
-                if role == .receivers, self.receiverBrowserDenied != summary.isPolicyDenied {
-                    self.receiverBrowserDenied = summary.isPolicyDenied
+                if role == .receivers, self.localNetworkEvidence.browserDenied != summary.isPolicyDenied {
+                    self.localNetworkEvidence.browserChanged(policyDenied: summary.isPolicyDenied)
                 }
                 guard let line = self.browserStateLog.line(for: summary, role: role) else { return }
                 Log.info(line)

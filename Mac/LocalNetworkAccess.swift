@@ -25,12 +25,28 @@ enum LocalNetworkAccess {
         return reason == .localNetworkDenied ? .denied : .unknown
     }
 
-    /// What Settings ▸ System shows for Local Network: `access`, or a Bonjour browser macOS
-    /// refused (`DiscoveryBrowserStateSummary.isPolicyDenied`). Discovered devices are no
-    /// evidence either way: having none nearby is normal, and Bonjour can list devices while
-    /// macOS blocks every connection to them.
-    static func shownState(access: State, browserDenied: Bool) -> State {
-        browserDenied ? .denied : access
+    /// What is known about Local Network access, for Settings ▸ System: the last measured
+    /// access, and whether macOS refuses the receiver browser
+    /// (`DiscoveryBrowserStateSummary.isPolicyDenied`). Discovered devices and a browser that
+    /// works are no evidence either way: having no device nearby is normal, and Bonjour can list
+    /// devices while macOS blocks every connection to them.
+    struct Evidence: Equatable, Sendable {
+        private(set) var access: State
+        private(set) var browserDenied = false
+
+        init(access: State = .unknown) { self.access = access }
+
+        var state: State { browserDenied ? .denied : access }
+
+        /// A new answer from `check`. Access that was just measured is newer than a refusal the
+        /// browser reported before, and a refused browser may never report again (#263).
+        mutating func measured(_ state: State) {
+            guard state != .unknown else { return }
+            access = state
+            if state == .allowed { browserDenied = false }
+        }
+
+        mutating func browserChanged(policyDenied: Bool) { browserDenied = policyDenied }
     }
 
     /// An address on the subnet of `address`/`netmask` (IPv4, host order) that isn't `address`
