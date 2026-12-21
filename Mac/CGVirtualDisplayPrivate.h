@@ -2,7 +2,9 @@
 //  CGVirtualDisplayPrivate.h
 //
 //  Reverse-engineered interface of the private CoreGraphics virtual display
-//  API. Originally published by Khaos Tian (VirtualDisplayExp) and used in
+//  API. Originally published by Khaos Tian (VirtualDisplayExp,
+//  https://github.com/KhaosT/CGVirtualDisplay) under the Apache License 2.0;
+//  only this comment was changed. Also used in
 //  DeskPad, BetterDisplay et al. Private API: capped at 60 Hz and may break
 //  across macOS versions — personal/sideloaded use only.
 //

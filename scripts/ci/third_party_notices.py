@@ -73,6 +73,11 @@ PACKAGES = {
         Text("brg_endian.h (in XKCP)", "Sources/CXKCP/FIPS202-opt64/brg_endian.h", comment=True)),
         vendored=("Sources/CCryptoBoringSSL/hash.txt", BORINGSSL)),
 }
+# Third-party files kept in this repository, under a license whose text one of the packages carries.
+OWN_TREE = {"mac": [
+    "Mac/CGVirtualDisplayPrivate.h is by Khaos Tian (https://github.com/KhaosT/CGVirtualDisplay), under the",
+    "Apache License, version 2.0: its text is under SwiftASN1 below. Only its opening comment was changed.",
+], "ios": []}
 # What an app may embed besides Swift's own runtime libraries.
 FRAMEWORKS = {"mac": {"Sparkle.framework", "MeowTailnet.framework"}, "ios": {"MeowTailnet.framework"}}
 
@@ -152,6 +157,8 @@ def render(app: str, packages: Path, resolved: dict[str, tuple[str, str]]) -> st
         "The software below is included under its own terms. Built-In Tailscale carries its notices in",
         "MeowTailnet.framework (NOTICES.txt).",
     ]
+    if OWN_TREE[app]:
+        lines += ["", *OWN_TREE[app]]
     for identity in sorted(resolved):
         package, (version, commit), checkout = PACKAGES[identity], resolved[identity], checkouts[identity]
         if app not in package.apps:

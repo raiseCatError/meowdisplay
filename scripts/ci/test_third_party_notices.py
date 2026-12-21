@@ -226,6 +226,13 @@ class BuiltApps(unittest.TestCase):
         with self.assertRaisesRegex(notices.Problem, "is not an Android bundle"):
             notices.check_app(bundle)
 
+    def test_the_private_display_header_is_credited(self):
+        mac, ios = (path.read_text(encoding="utf-8") for path in (notices.NOTICES["mac"], notices.NOTICES["ios"]))
+        credit = "https://github.com/KhaosT/CGVirtualDisplay"
+        self.assertIn(credit, mac)
+        self.assertNotIn(credit, ios)   # the iPhone app has no virtual display
+        self.assertIn(credit, (ROOT / "Mac/CGVirtualDisplayPrivate.h").read_text(encoding="utf-8"))
+
     def test_a_folder_that_is_no_app_fails(self):
         with self.assertRaisesRegex(notices.Problem, "is not an app"):
             notices.check_app(self.root)
