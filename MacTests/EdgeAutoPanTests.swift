@@ -337,17 +337,57 @@ final class WhatsNewTests: XCTestCase {
         }
     }
 
-    /// Brief: a few highlights, a short "Also New" list, one sentence each; Beta stays labelled.
-    func testTheAnnouncementStaysBriefAndHonest() throws {
-        let release = try XCTUnwrap(WhatsNewCatalog.release("2.2"))
-        for platform in WhatsNewPlatform.allCases {
-            XCTAssertTrue((2...4).contains(release.highlights(for: platform).count), "\(platform) highlights")
-            XCTAssertLessThanOrEqual(release.more(for: platform).count, 4, "\(platform) also new")
-            for item in release.items(for: platform) {
-                XCTAssertLessThanOrEqual(item.detail.count, 130, "\(item.id) is one short sentence")
-                XCTAssertFalse(item.title.isEmpty)
+    /// The release being made has notes: 2.3's first candidate had none, so an update would have
+    /// shown nothing and Settings ▸ What's New the notes of 2.2.
+    func testTheReleaseBeingMadeHasNotes() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("version.txt")
+        let version = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = try XCTUnwrap(WhatsNewPolicy.releaseKey(marketingVersion: version))
+        XCTAssertNotNil(WhatsNewCatalog.release(key), "add \(key) to WhatsNewCatalog.releases")
+    }
+
+    func testAnUpdateTo23ShowsItsOwnNotes() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WhatsNewTests-\(UUID().uuidString)"))
+        let store = WhatsNewStore(defaults: defaults)
+        store.markSeen("2.2")
+        XCTAssertEqual(store.evaluate(marketingVersion: "2.3.0", usedBefore: true), "2.3")
+        store.markSeen("2.3")
+        XCTAssertNil(store.evaluate(marketingVersion: "2.3.1", usedBefore: true))
+    }
+
+    /// Brief: a few highlights, a short "Also New" list, one sentence each.
+    func testTheAnnouncementsStayBrief() {
+        for release in WhatsNewCatalog.releases {
+            for platform in WhatsNewPlatform.allCases {
+                let name = "\(release.version) on \(platform)"
+                XCTAssertTrue((2...4).contains(release.highlights(for: platform).count), "\(name) highlights")
+                XCTAssertLessThanOrEqual(release.more(for: platform).count, 4, "\(name) also new")
+                for item in release.items(for: platform) {
+                    XCTAssertLessThanOrEqual(item.detail.count, 130, "\(item.id) is one short sentence")
+                    XCTAssertFalse(item.title.isEmpty)
+                }
             }
         }
+    }
+
+    /// What is off by default says so, and platform limits are named.
+    func testTheNotesOf23SayWhatIsOptional() throws {
+        let release = try XCTUnwrap(WhatsNewCatalog.release("2.3"))
+        let byID = Dictionary(uniqueKeysWithValues: release.items.map { ($0.id, $0) })
+        for optional in ["builtInTailscale", "liquidGlass", "experimental"] {
+            XCTAssertTrue(byID[optional]?.detail.contains("Optional") == true, optional)
+        }
+        for glass in ["liquidGlass", "devicesMac"] {
+            XCTAssertTrue(byID[glass]?.detail.contains("iOS or iPadOS 26 or later") == true, glass)
+        }
+        XCTAssertFalse(release.items(for: .mac).contains { $0.id == "liquidGlass" })
+        XCTAssertFalse(release.items(for: .phone).contains { ["restart", "experimental"].contains($0.id) })
+    }
+
+    /// Beta stays labelled, and optional features say so.
+    func testTheNotesOf22StayHonest() throws {
+        let release = try XCTUnwrap(WhatsNewCatalog.release("2.2"))
         let byID = Dictionary(uniqueKeysWithValues: release.items.map { ($0.id, $0) })
         for beta in ["overview", "arrange", "arrangeMac"] {
             XCTAssertTrue(byID[beta]?.title.contains("Beta") == true, "\(beta) keeps its Beta label")
@@ -397,10 +437,11 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertEqual(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "2.2")
         store.markSeen("2.2")                                   // Continue
         XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "relaunch")
-        XCTAssertNil(store.evaluate(marketingVersion: "0.0.0", usedBefore: true), "another QA build of it")
         XCTAssertNil(store.evaluate(marketingVersion: "2.1.0", usedBefore: true), "downgrade")
         XCTAssertEqual(store.lastSeen, "2.2", "the downgrade didn't step the mark back")
         XCTAssertNil(store.evaluate(marketingVersion: "2.2.0", usedBefore: true), "and upgrading again")
+        store.markSeen(try XCTUnwrap(WhatsNewCatalog.latest).version)
+        XCTAssertNil(store.evaluate(marketingVersion: "0.0.0", usedBefore: true), "another QA build of the newest")
     }
 }
 
