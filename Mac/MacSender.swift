@@ -9727,6 +9727,11 @@ extension MacSender {
         }
     }
 
+    /// Fixes the displays' sleep state for every later snapshot, whatever this Mac's own displays do.
+    func setDisplaysAsleepForTesting(_ asleep: Bool) async throws {
+        try await onQueue { $0.displaysAsleepForTesting = asleep }
+    }
+
     /// The admission step for `generation` (first or re-admission) with the displays' sleep state fixed.
     func runAdmissionForTesting(generation: UInt64, first: Bool, displaysAsleep: Bool) async throws {
         try await onQueue { sender in

@@ -141,6 +141,8 @@ final class AndroidReceiverCompatibilityTests: XCTestCase {
         // As on CI's runners, which may not record the screen: what the sender sends must not
         // depend on whether capture comes up, or when.
         try await sender.refuseCaptureForTesting()
+        // Accepting the invitation reports it, and the Mac running the tests may be asleep or locked.
+        try await sender.setDisplaysAsleepForTesting(false)
 
         // A first connection: the hello is verified, the session not admitted yet.
         let generation = try await sender.helloWithoutAdmissionForTesting(
