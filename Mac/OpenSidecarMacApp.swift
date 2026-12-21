@@ -2776,7 +2776,9 @@ final class SenderController: ObservableObject {
     /// faster than WiFi dial timeouts can notice (dials to a withdrawn
     /// service stall rather than getting refused). Report the withdrawal to
     /// each live WiFi session's sender; it only acts if its connection is
-    /// already down too, which together proves the app is gone. Debounced
+    /// already down too, which together proves the app is gone, or if this
+    /// Mac's own attempt never connected (auto-connect dials again when the
+    /// service returns). Debounced
     /// 3s: an mDNS record can drop briefly during a WiFi roam — only a
     /// withdrawal that persists counts. One-shot, guarded re-check, so
     /// overlapping browse events at worst repeat an idempotent call.
@@ -2795,11 +2797,10 @@ final class SenderController: ObservableObject {
     /// The discovered WiFi service belonging to this session's device.
     private func wifiService(for session: DeviceSession) -> NWBrowser.Result? {
         discovered.first { result in
-            if let id = txtID(of: result), let deviceID = session.deviceID {
-                return id == deviceID
-            }
-            let name = serviceName(of: result)
-            return name != nil && (name == session.wifiServiceName || name == session.name)
+            SessionServiceMatch.matches(
+                advertisedID: txtID(of: result), advertisedName: serviceName(of: result),
+                peerID: session.deviceID ?? session.intendedPeerID,
+                sessionNames: [session.wifiServiceName, session.name].compactMap { $0 })
         }
     }
 
@@ -3172,6 +3173,8 @@ final class SenderController: ObservableObject {
         case .usb, .wifi: remoteRoute = false
         }
         sender.isRemoteSession = remoteRoute
+        // A remote route has no Bonjour service whose withdrawal could end the attempt.
+        sender.startedAutomatically = !userInitiated && !remoteRoute
         sender.onWelcomed = { PrivacyShield.shared.connected(id, remote: remoteRoute) }
         // Explicit actions start a fresh invitation; a pipeline rebuilt by
         // `restartAll()` keeps its session's invitation so the receiver
