@@ -84,6 +84,9 @@
     "Active Display" : {
 
     },
+    "Allowed" : {
+      "comment" : "VoiceOver: this permission is granted."
+    },
     "Control Profile" : {
 
     },
@@ -543,6 +546,9 @@
     "Keep Remote Connections Ready" : {
 
     },
+    "macOS is blocking MeowDisplay from connecting to devices over Wi-Fi. Turn on MeowDisplay under Privacy & Security → Local Network." : {
+
+    },
     "Natural Vertical Scrolling" : {
 
     },
@@ -706,6 +712,15 @@
 
     },
     "Control Declined" : {
+
+    },
+    "Not allowed" : {
+      "comment" : "VoiceOver: this permission is not granted."
+    },
+    "Not checked" : {
+      "comment" : "VoiceOver: whether this permission is granted is not known yet."
+    },
+    "Not checked yet. This needs a Wi-Fi or Ethernet network. If a device doesn't connect, check that MeowDisplay is on under Privacy & Security → Local Network." : {
 
     },
     "Not Granted" : {
@@ -961,9 +976,6 @@
 
     },
     "Required for touch input from the device." : {
-
-    },
-    "Required for Wi-Fi mode. If no device appears in the Devices list, allow MeowDisplay under Privacy & Security → Local Network on this Mac AND on the device — and keep the MeowDisplay app open there." : {
 
     },
     "Required to capture the display." : {

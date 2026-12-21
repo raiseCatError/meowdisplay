@@ -13,7 +13,8 @@ enum LocalNetworkAccess {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: State = .unknown
     nonisolated(unsafe) private static var lastCheck: TimeInterval = -.infinity
-    /// Told on the main queue when the state changes (the pairing advertisement carries it).
+    /// Told on the main queue when the state changes (Settings shows it and the pairing
+    /// advertisement carries it).
     nonisolated(unsafe) static var onChange: (@Sendable (State) -> Void)?
 
     static var state: State { lock.withLock { current } }
@@ -22,6 +23,30 @@ enum LocalNetworkAccess {
     static func classify(status: NWPath.Status, reason: NWPath.UnsatisfiedReason) -> State {
         if status == .satisfied { return .allowed }
         return reason == .localNetworkDenied ? .denied : .unknown
+    }
+
+    /// What is known about Local Network access, for Settings ▸ System: the last measured
+    /// access, and whether macOS refuses the receiver browser
+    /// (`DiscoveryBrowserStateSummary.isPolicyDenied`). Discovered devices and a browser that
+    /// works are no evidence either way: having no device nearby is normal, and Bonjour can list
+    /// devices while macOS blocks every connection to them.
+    struct Evidence: Equatable, Sendable {
+        private(set) var access: State
+        private(set) var browserDenied = false
+
+        init(access: State = .unknown) { self.access = access }
+
+        var state: State { browserDenied ? .denied : access }
+
+        /// A new answer from `check`. Access that was just measured is newer than a refusal the
+        /// browser reported before, and a refused browser may never report again (#263).
+        mutating func measured(_ state: State) {
+            guard state != .unknown else { return }
+            access = state
+            if state == .allowed { browserDenied = false }
+        }
+
+        mutating func browserChanged(policyDenied: Bool) { browserDenied = policyDenied }
     }
 
     /// An address on the subnet of `address`/`netmask` (IPv4, host order) that isn't `address`
@@ -69,7 +94,9 @@ enum LocalNetworkAccess {
         queue.asyncAfter(deadline: .now() + 2) { finish(.unknown) }
     }
 
-    private static func record(_ state: State) {
+    /// Keeps what a probe found. `.unknown` (no network, no answer) proves nothing, so it
+    /// leaves the last answer standing. Not private for tests only.
+    static func record(_ state: State) {
         guard state != .unknown else { return }
         let changed: Bool = lock.withLock {
             defer { current = state }

@@ -27,4 +27,89 @@ final class LocalNetworkAccessTests: XCTestCase {
         let fine = NearbyMacDirectory.groups(from: [.init(serviceName: "Mac", txt: ["id": id])])
         XCTAssertEqual(fine.first?.sessions.first?.localNetworkBlocked, false)
     }
+
+    // MARK: - What Settings shows (#446)
+
+    private typealias Evidence = LocalNetworkAccess.Evidence
+    private let refused = DiscoveryBrowserStateSummary(
+        phase: .waiting, failure: .init(kind: .dns, code: DiscoveryBrowserStateSummary.policyDeniedCode))
+
+    /// Unknown stays unknown: never shown as allowed or as blocked.
+    func testSettingsShowsTheAccessThatWasMeasured() {
+        XCTAssertEqual(Evidence().state, .unknown)
+        for state in [LocalNetworkAccess.State.allowed, .denied] {
+            var evidence = Evidence()
+            evidence.measured(state)
+            XCTAssertEqual(evidence.state, state)
+            evidence.measured(.unknown)
+            XCTAssertEqual(evidence.state, state, "a check that learned nothing changes nothing")
+        }
+    }
+
+    /// Bonjour can say `ready` while every outgoing connection is blocked.
+    func testAReadyBrowserIsNoEvidenceOfAccess() {
+        let ready = DiscoveryBrowserStateSummary(phase: .ready)
+        var evidence = Evidence(access: .denied)
+        evidence.browserChanged(policyDenied: ready.isPolicyDenied)
+        XCTAssertEqual(evidence.state, .denied)
+        var unmeasured = Evidence()
+        unmeasured.browserChanged(policyDenied: ready.isPolicyDenied)
+        XCTAssertEqual(unmeasured.state, .unknown)
+    }
+
+    func testABrowserMacOSRefusesIsADenial() {
+        for access in [LocalNetworkAccess.State.unknown, .allowed, .denied] {
+            var evidence = Evidence(access: access)
+            evidence.browserChanged(policyDenied: refused.isPolicyDenied)
+            XCTAssertEqual(evidence.state, .denied)
+        }
+        let offline = DiscoveryBrowserStateSummary(phase: .waiting, failure: .init(kind: .posix, code: 50))
+        var evidence = Evidence()
+        evidence.browserChanged(policyDenied: offline.isPolicyDenied)
+        XCTAssertEqual(evidence.state, .unknown, "no network is not a denial")
+    }
+
+    /// Access is turned on in System Settings, but the refused browser never reports again (#263).
+    func testNewlyMeasuredAccessOutranksAnOldBrowserRefusal() {
+        var evidence = Evidence(access: .denied)
+        evidence.browserChanged(policyDenied: true)
+        evidence.measured(.unknown)
+        XCTAssertEqual(evidence.state, .denied)
+        evidence.measured(.allowed)
+        XCTAssertEqual(evidence.state, .allowed)
+        // Turned off again: whichever notices first is enough.
+        evidence.browserChanged(policyDenied: true)
+        XCTAssertEqual(evidence.state, .denied)
+    }
+
+    /// The browser works again before the next check: what was measured still decides.
+    func testARecoveredBrowserLeavesTheMeasuredDenial() {
+        var evidence = Evidence()
+        evidence.measured(.denied)
+        evidence.browserChanged(policyDenied: true)
+        evidence.browserChanged(policyDenied: false)
+        XCTAssertEqual(evidence.state, .denied)
+    }
+
+    /// Access changed in System Settings while MeowDisplay runs: each new answer is told, both
+    /// ways, and a probe that learned nothing changes nothing.
+    @MainActor
+    func testAChangedAnswerIsToldWithoutARestart() async {
+        let before = LocalNetworkAccess.onChange
+        defer { LocalNetworkAccess.onChange = before }
+        LocalNetworkAccess.record(.allowed)
+        await Self.drainMainQueue()
+        nonisolated(unsafe) var told: [LocalNetworkAccess.State] = []
+        LocalNetworkAccess.onChange = { told.append($0) }
+        for answer in [LocalNetworkAccess.State.denied, .denied, .unknown, .allowed, .unknown] {
+            LocalNetworkAccess.record(answer)
+        }
+        await Self.drainMainQueue()
+        XCTAssertEqual(told, [.denied, .allowed])
+        XCTAssertEqual(LocalNetworkAccess.state, .allowed)
+    }
+
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
 }
