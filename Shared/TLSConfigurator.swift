@@ -1,3 +1,7 @@
+// Adapted from gcobc12677's work for OpenDisplay (GPL-3.0),
+// https://github.com/peetzweg/opendisplay/pull/151 (commit f829fba9).
+// Added to MeowDisplay on 16 September 2026 and modified since.
+//
 // Compiled into BOTH the Mac and iOS targets (see project.yml `sources`).
 // Shared but NOT Foundation-only: imports Network, Security, CryptoKit.
 
