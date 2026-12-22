@@ -4,6 +4,8 @@ MeowDisplay itself is licensed under the GNU General Public License, version 3 (
 Source code: https://github.com/raiseCatError/meowdisplay
 It began as a fork of OpenDisplay (https://github.com/peetzweg/opendisplay) by Philip Poloczek.
 Original work Copyright (c) 2026 Philip Poloczek.
+The TLS setup is adapted from work by gcobc12677 for OpenDisplay
+(https://github.com/peetzweg/opendisplay/pull/151), GPL-3.0.
 
 The libraries below are included under the Apache License, version 2.0:
 
