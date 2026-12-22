@@ -2752,6 +2752,10 @@ final class SenderController: ObservableObject {
 
     /// Re-evaluate a USB session still retrying inside its disconnect grace
     /// when the equivalent WiFi Bonjour service appears after the detach.
+    ///
+    /// Adapted from kdbhalala's work for OpenDisplay (GPL-3.0),
+    /// https://github.com/peetzweg/opendisplay/pull/246 (commit d47e281a).
+    /// Added to MeowDisplay on 14 September 2026 and modified since.
     private func failoverPendingSessions() {
         guard autoConnectEnabled else { return }
         let attachedUDIDs = Set(usbDevices.map(\.udid))
@@ -2820,6 +2824,8 @@ final class SenderController: ObservableObject {
         })
         for s in sessions {
             guard case .wifi(let result) = s.target else { continue }
+            // Moving the session to the cable is adapted from the same request
+            // (commit d9ece4bd), see failoverPendingSessions.
             let matchingUSB = usbDevices.first { sameDevice(result, $0) }
             if let matchingUSB, !s.onUSB, !s.failed {
                 // A USB session may already have been created before its
