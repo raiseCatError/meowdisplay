@@ -561,6 +561,69 @@ final class MacSenderInputRevocationTests: XCTestCase {
         XCTAssertNil(sent.last(type: MacLockWire.type))
     }
 
+    /// A device asks for clipboard sharing once, right after the welcome. When that overtakes its
+    /// acceptance of the invitation, or the Mac is locked, the request waits instead of being lost
+    /// for the whole session. Nothing reaches the clipboard hub before both allow it.
+    func testAClipboardJoinBeforeAdmissionOrWhileLockedIsHandedOverOnce() async throws {
+        let sender = try XCTUnwrap(sender)
+        let heard = ClipboardOps()
+        nonisolated(unsafe) let target = sender
+        await MainActor.run { target.onClipboardMessage = { _, message in heard.add(message["op"] as? String ?? "") } }
+        let hello: [String: Any] = ["type": "hello", "pixelsWide": 2532, "pixelsHigh": 1170, "scale": 3.0,
+                                    "device": "iPhone", "id": Self.peerID, "pv": WireProtocol.version]
+        func connect() async throws {
+            _ = try await sender.helloWithoutAdmissionForTesting(
+                helloJSON: try JSONSerialization.data(withJSONObject: hello),
+                pinnedSPKI: Data([0x30, 0x59]), eventSink: events, sent: sent.record)
+        }
+        // The sender's queue first, then the main actor it hands clipboard messages to.
+        func settle() async throws {
+            try await sender.settleForTesting()
+            await Task { @MainActor in }.value
+        }
+        let join: [String: Any] = ["type": ClipboardWire.type, "op": "join", "on": true]
+
+        try await connect()
+        try await receive(sender, join)
+        try await receive(sender, ["type": ClipboardWire.type, "op": "event"])
+        try await settle()
+        XCTAssertEqual(heard.ops, [], "not admitted yet: nothing is handed over")
+        try await sender.acceptInvitationForTesting()
+        try await settle()
+        XCTAssertEqual(heard.ops, ["join"], "admitted: the request, and only the request, arrives")
+
+        // The next connection starts while the Mac is locked: admitted, but it waits for the unlock.
+        try await sender.loseConnectionForTesting()
+        privacyGate.set(.locked)
+        sender.macPrivacyChanged(.locked)
+        try await connect()
+        try await receive(sender, join)
+        try await sender.acceptInvitationForTesting()
+        try await receive(sender, join)
+        try await settle()
+        XCTAssertEqual(heard.ops, ["join"], "locked: still waiting")
+        privacyGate.set(.unlocked)
+        sender.macPrivacyChanged(.unlocked)
+        try await settle()
+        XCTAssertEqual(heard.ops, ["join", "join"], "unlocked: handed over once")
+
+        // Turned off again before the unlock, or asked on a connection that is gone: nothing left to hand over.
+        try await sender.loseConnectionForTesting()
+        try await connect()
+        try await receive(sender, join)
+        try await receive(sender, ["type": ClipboardWire.type, "op": "leave"])
+        try await sender.acceptInvitationForTesting()
+        try await settle()
+        try await sender.loseConnectionForTesting()
+        try await connect()
+        try await receive(sender, join)
+        try await sender.loseConnectionForTesting()
+        try await connect()
+        try await sender.acceptInvitationForTesting()
+        try await settle()
+        XCTAssertEqual(heard.ops, ["join", "join"])
+    }
+
     /// #255: the view may drive capture recovery only while it is live, and only once capture
     /// was established for the session. Before that, Mirror startup (waiting for a display, or its
     /// Extend offer) owns the first start. Every way the view ends stops it at once.
@@ -1377,4 +1440,11 @@ private final class SentMessages: @unchecked Sendable {
                 .map { ($0["allowed"] as? Bool, $0["state"] as? String) }
         }
     }
+}
+
+private final class ClipboardOps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var heard: [String] = []
+    func add(_ op: String) { lock.withLock { heard.append(op) } }
+    var ops: [String] { lock.withLock { heard } }
 }
