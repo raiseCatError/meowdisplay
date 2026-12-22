@@ -4,6 +4,11 @@ MeowDisplay itself is licensed under the GNU General Public License, version 3 (
 Source code: https://github.com/raiseCatError/meowdisplay
 It began as a fork of OpenDisplay (https://github.com/peetzweg/opendisplay) by Philip Poloczek.
 Original work Copyright (c) 2026 Philip Poloczek.
+The device identity store and TLS setup are adapted from work by gcobc12677 for OpenDisplay
+(https://github.com/peetzweg/opendisplay/pull/151), GPL-3.0.
+Moving a session between cable and Wi-Fi is adapted from work by kdbhalala for OpenDisplay
+(https://github.com/peetzweg/opendisplay/pull/246), and the rules for restarting a listener from
+OpenAirDisplay by nmt3325 (https://github.com/nmt3325/openairdisplay), both GPL-3.0.
 
 The software below is included under its own terms. Built-In Tailscale carries its notices in
 MeowTailnet.framework (NOTICES.txt).

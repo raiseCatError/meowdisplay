@@ -117,7 +117,8 @@ class Packages(unittest.TestCase):
         self.assertNotIn("sparkle", ios.lower())
         for text in (mac, ios):
             for expected in ("NOTICE.txt of swift-asn1", "LICENSE.txt of swift-certificates", "Copyright swift-crypto",
-                             "Rich Felker", "the fiat-crypto authors", "Philip Poloczek"):
+                             "Rich Felker", "the fiat-crypto authors", "Philip Poloczek", "gcobc12677",
+                             "kdbhalala", "nmt3325"):
                 self.assertIn(expected, text)
             self.assertNotIn("int x;", text)
 

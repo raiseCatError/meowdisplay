@@ -723,7 +723,14 @@ MeowDisplay is licensed under [GPL-3.0](LICENSE). It began as a fork of
 [OpenDisplay](https://github.com/peetzweg/opendisplay) by Philip Poloczek,
 which provided the original display, capture, encoding and receiver
 foundation. Original work Copyright (c) 2026 Philip Poloczek; this fork's
-changes are contributed under the same license. If you distribute a modified
+changes are contributed under the same license. The device identity store and
+TLS setup are adapted from
+[work by gcobc12677](https://github.com/peetzweg/opendisplay/pull/151) for
+OpenDisplay, also under GPL-3.0. Smaller parts are adapted, under the same
+license, from [work by kdbhalala](https://github.com/peetzweg/opendisplay/pull/246)
+for OpenDisplay (moving a session between cable and Wi-Fi) and from
+[OpenAirDisplay](https://github.com/nmt3325/openairdisplay) by nmt3325
+(the rules for restarting a listener). If you distribute a modified
 version, it must remain open source under the same license with attribution
 intact.
 
