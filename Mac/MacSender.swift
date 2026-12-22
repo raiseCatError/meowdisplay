@@ -929,6 +929,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// A `promoteInteractiveWake` that arrived before its connection was
     /// admitted; performed on admission of that same connection.
     private var pendingPromoteGeneration: UInt64?
+    /// A clipboard `join` that arrived before its connection was admitted, or while this Mac was
+    /// locked. A device asks once per connection, right after the welcome, so its request can
+    /// overtake its own acceptance. Handed over once both allow it, on that same connection only.
+    private var heldClipboardJoin: (generation: UInt64, message: [String: Any])?
     /// The invitation intent of the most recently admitted connection,
     /// recorded at its admission. `StartWakePolicy` reads it for exactly that
     /// generation, so an earlier connection's manual intent never reaches a
@@ -2058,6 +2062,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.sendLockState()
             if !state.allowsContent { self.sendJSONObject(["type": WireMessage.inputReset]) }
             self.sendVideoState()
+            self.deliverHeldClipboardJoin()
         }
     }
 
@@ -6337,6 +6342,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 pendingPromoteGeneration = activeConnectionGeneration
                 Log.info("wakeDebug: promoteInteractiveWake held until the session is admitted")
             }
+            if type == ClipboardWire.type,
+               sessionAuthorization.snapshot.verifiedGeneration == activeConnectionGeneration {
+                holdClipboardJoin(obj)
+            }
             return
         }
         // While the Privacy Shield asks for the login password, nothing a device sends may change
@@ -6834,11 +6843,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case ClipboardWire.type:
             // Admitted sessions only (gate above); every mode. The hub on the main actor decides.
             // Nothing goes to or comes from the Mac's clipboard while it's locked.
-            guard privacyGate.allowsContent else { return }
-            let box = WorkspaceMessageBox(value: obj)
-            let generation = activeConnectionGeneration
-            let selfBox = self.selfBox
-            Task { @MainActor in selfBox.resolve()?.onClipboardMessage?(generation, box.value) }
+            guard privacyGate.allowsContent else { return holdClipboardJoin(obj) }
+            deliverClipboardMessage(obj)
         case WindowFrameWire.request:
             // Fill Window on Mac / Restore Previous Size on Mac (admitted sessions only, gate above): the
             // only change to a real Mac window's size, from a pane's explicit menu item. Needs control
@@ -7243,6 +7249,30 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // so the receiver never learned the Mac was locked: it showed the
         // video-off trackpad, or waited on "Switching to Full Desktop…".
         if !privacyGate.allowsContent { sendLockState() }
+        deliverHeldClipboardJoin()
+    }
+
+    /// On `queue`: keeps only the latest `join`, and a `leave` drops it. Nothing else waits.
+    private func holdClipboardJoin(_ message: [String: Any]) {
+        switch message["op"] as? String {
+        case "join": heldClipboardJoin = (activeConnectionGeneration, message)
+        case "leave": heldClipboardJoin = nil
+        default: break
+        }
+    }
+
+    /// On `queue`: called on admission and on unlock.
+    private func deliverHeldClipboardJoin() {
+        guard let held = heldClipboardJoin, sessionAuthorization.isAdmitted, privacyGate.allowsContent else { return }
+        heldClipboardJoin = nil
+        if held.generation == activeConnectionGeneration { deliverClipboardMessage(held.message) }
+    }
+
+    private func deliverClipboardMessage(_ message: [String: Any]) {
+        let box = WorkspaceMessageBox(value: message)
+        let generation = activeConnectionGeneration
+        let selfBox = self.selfBox
+        Task { @MainActor in selfBox.resolve()?.onClipboardMessage?(generation, box.value) }
     }
 
     /// On `queue`, admitted connections only: this Mac's Tailscale addresses (PROTOCOL.md 6.17),
