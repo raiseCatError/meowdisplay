@@ -31,6 +31,36 @@ final class ClipboardLoopTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmp)
     }
 
+    /// The Mac takes copies only under the id the device connected with, so the model must use
+    /// that id by itself. The other tests name both sides and can't tell.
+    func testACopyUnderTheDevicesOwnIDReachesTheMac() throws {
+        let defaults = UserDefaults(suiteName: suite)!
+        let peerID = StreamReceiver.installID
+        let hub = ClipboardHub(defaults: defaults, pasteboard: pb, origin: "mac-1", staging: tmp.appendingPathComponent("mac"))
+        hub.anySessionHasEffectiveInput = { false }
+        hub.enabled = true
+        ClipboardDevicePolicyStore.setPolicy(ClipboardDevicePolicy(access: .always), peerID: peerID, anySessionHasEffectiveInput: false, defaults: defaults)
+        let phone = ClipboardModel(defaults: defaults, tempRoot: tmp.appendingPathComponent("phone"))
+        var ref: ClipboardPeerRef!
+        ref = ClipboardPeerRef(sessionID: "s1", peerID: peerID, name: "Phone", generation: 1, send: { m in
+            let box = ClipboardMessage(obj: m)
+            DispatchQueue.main.async { phone.handle(box) }
+        })
+        phone.send = { m in
+            let box = ClipboardMessage(obj: m)
+            DispatchQueue.main.async { hub.handle(ref, box.obj) }
+            return true
+        }
+        phone.enabled = true
+        phone.setAvailable(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(phone.canSendToMac)
+
+        phone.sendLocal(ClipLocalContent(items: [[(.text, Data("from the phone".utf8))]], files: []))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(pb.string(forType: .string), "from the phone")
+    }
+
     func testPhoneAndMacShareCopiesBothWays() throws {
         let defaults = UserDefaults(suiteName: suite)!
         let hub = ClipboardHub(defaults: defaults, pasteboard: pb, origin: "mac-1", staging: tmp.appendingPathComponent("mac"))
