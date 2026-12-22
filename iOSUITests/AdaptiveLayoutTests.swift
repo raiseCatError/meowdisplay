@@ -1079,8 +1079,9 @@ final class AdaptiveLayoutTests: XCTestCase {
             let window = app.receiverWindow.frame
             XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(done.frame),
                           "Continue \(done.frame) inside \(window) (\(orientation.rawValue))")
+            // The newest release's last row on iPhone and iPad (scripts/ci/test_whats_new.py compares them).
             let last = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", "Mac Asleep")).firstMatch
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Network Details")).firstMatch
             XCTAssertTrue(last.waitForExistence(timeout: 5))
             // The bar Continue sits on: the list scrolls under it, so its top is the line to clear.
             let bar = app.otherElements["whatsNewBar"]

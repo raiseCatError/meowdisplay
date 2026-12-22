@@ -47,6 +47,7 @@ struct WhatsNewRelease: Equatable, Sendable {
 
 enum WhatsNewCatalog {
     private static let devices: Set<WhatsNewPlatform> = [.phone, .pad]
+    private static let everywhere = Set(WhatsNewPlatform.allCases)
 
     /// Keep each list short: three or four highlights a person will notice, then a few lines.
     /// Beta features say so; optional ones say they are optional. Features the app already
@@ -109,6 +110,54 @@ enum WhatsNewCatalog {
                          title: String(localized: "On iPhone and iPad", comment: "What's New 2.2"),
                          detail: String(localized: "Auto-Pan, Display Overview (Beta) and Rearrange Controls. Update MeowDisplay there too.",
                                         comment: "What's New 2.2"),
+                         platforms: [.mac], isHighlight: false),
+        ]),
+        WhatsNewRelease(version: "2.3", items: [
+            // Everywhere
+            WhatsNewItem(id: "builtInTailscale", symbol: "network",
+                         title: String(localized: "Built-In Tailscale", comment: "What's New 2.3"),
+                         detail: String(localized: "Optional: connect from other networks without the Tailscale app. Turn it on in Settings ▸ Remote Access, on both devices.",
+                                        comment: "What's New 2.3"),
+                         platforms: everywhere),
+            // iPhone and iPad
+            WhatsNewItem(id: "connectWithoutAddress", symbol: "laptopcomputer",
+                         title: String(localized: "Connect without an Address", comment: "What's New 2.3"),
+                         detail: String(localized: "With Built-In Tailscale on both devices, Connect finds your paired Mac for you.",
+                                        comment: "What's New 2.3"),
+                         platforms: devices),
+            WhatsNewItem(id: "liquidGlass", symbol: "circle.lefthalf.filled",
+                         title: String(localized: "Liquid Glass", comment: "What's New 2.3"),
+                         detail: String(localized: "Optional, on iOS or iPadOS 26 or later: Settings ▸ General ▸ Appearance. Classic stays the default.",
+                                        comment: "What's New 2.3"),
+                         platforms: devices),
+            // Everywhere
+            WhatsNewItem(id: "remoteVideo", symbol: "play.rectangle",
+                         title: String(localized: "Steadier Remote Video", comment: "What's New 2.3"),
+                         detail: String(localized: "Less delay on slow remote connections, with MeowDisplay 2.3 on both devices.",
+                                        comment: "What's New 2.3"),
+                         platforms: everywhere),
+            // Mac
+            WhatsNewItem(id: "restart", symbol: "arrow.clockwise",
+                         title: String(localized: "Restart MeowDisplay", comment: "What's New 2.3"),
+                         detail: String(localized: "Next to Quit in Settings and in the app menu. It asks first if a device is connected.",
+                                        comment: "What's New 2.3"),
+                         platforms: [.mac]),
+            WhatsNewItem(id: "experimental", symbol: "testtube.2",
+                         title: String(localized: "Experimental Settings", comment: "What's New 2.3"),
+                         detail: String(localized: "Optional: Sharpen Still Screens and Keep Remote Connections Ready, in Settings ▸ Streaming.",
+                                        comment: "What's New 2.3"),
+                         platforms: [.mac], isHighlight: false),
+            // Everywhere
+            WhatsNewItem(id: "networkDetails", symbol: "eye.slash",
+                         title: String(localized: "Network Details", comment: "What's New 2.3"),
+                         detail: String(localized: "Remote Access hides addresses until you choose Show Network Details.",
+                                        comment: "What's New 2.3"),
+                         platforms: everywhere, isHighlight: false),
+            // Mac
+            WhatsNewItem(id: "devicesMac", symbol: "ipad.and.iphone",
+                         title: String(localized: "On iPhone and iPad", comment: "What's New 2.3"),
+                         detail: String(localized: "Liquid Glass, on iOS or iPadOS 26 or later. Update MeowDisplay there too.",
+                                        comment: "What's New 2.3"),
                          platforms: [.mac], isHighlight: false),
         ]),
     ]

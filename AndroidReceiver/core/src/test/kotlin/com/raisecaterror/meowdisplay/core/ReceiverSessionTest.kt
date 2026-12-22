@@ -639,6 +639,35 @@ class ReceiverSessionTest {
     }
 
     @Test
+    fun aSleepingMacDropsThePictureAndWakesOnlyWhenAsked() {
+        val link = admitted()
+        session.onFrame(link, keyframe())
+        events.clear(); link.sent.clear()
+        session.say(link, """{"type":"macDisplaySleep","asleep":true}""")
+        session.say(link, """{"type":"macDisplaySleep"}""")
+        assertEquals(listOf(SessionEvent.MacDisplaySleep(true)), events.filterIsInstance<SessionEvent.MacDisplaySleep>())
+        assertFalse("nothing wakes the Mac by itself", link.types().contains("promoteInteractiveWake"))
+        assertTrue(session.requestWake())
+        assertEquals(1, link.types().count { it == "promoteInteractiveWake" })
+        // Awake: the first frame after it is a keyframe.
+        session.say(link, """{"type":"macDisplaySleep","asleep":false}""")
+        session.onFrame(link, keyframe())
+        assertEquals(1, videoEvents())
+    }
+
+    /** The snapshot of a session that starts while the Mac sleeps, and no request before it is admitted. */
+    @Test
+    fun theSleepSnapshotWaitsForAdmissionAndSoDoesWakeMac() {
+        val link = connect(MAC_A)
+        session.say(link, """{"type":"macDisplaySleep","asleep":true}""")
+        assertEquals(0, events.count { it is SessionEvent.MacDisplaySleep })
+        assertFalse(session.requestWake())
+        session.say(link, invite("s1"))
+        assertEquals(1, events.count { it is SessionEvent.MacDisplaySleep })
+        assertTrue(session.requestWake())
+    }
+
+    @Test
     fun aMalformedNoticeNeitherLocksNorUnlocks() {
         val link = admitted()
         session.say(link, """{"type":"macLockState","state":"locked"}""")

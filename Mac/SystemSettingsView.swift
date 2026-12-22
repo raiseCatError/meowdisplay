@@ -16,6 +16,7 @@ struct SystemSettingsView: View {
     @AppStorage(CatMode.enabledDefaultsKey) private var catModeEnabledStorage = false
     @AppStorage(CatMode.tapCountDefaultsKey) private var catModeTapCount = 0
     @State private var showCatModeUnlockedAlert = false
+    @State private var showLicenses = false
 
     private var catModeEnabled: Bool {
         CatMode.resolveEnabled(requestedEnabled: catModeEnabledStorage, unlocked: catModeUnlocked)
@@ -37,6 +38,16 @@ struct SystemSettingsView: View {
         }
     }
 
+    /// Keeps the Local Network row current while it is on screen, so a change made in System
+    /// Settings shows without a restart. The check sends nothing, and it adds no permission
+    /// prompt: MeowDisplay already browses for devices from launch, which is what makes macOS ask.
+    private func checkLocalNetworkWhileShown() async {
+        while !Task.isCancelled {
+            LocalNetworkAccess.check(minimumInterval: 5)
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
     var body: some View {
         Form {
             Section("Permissions") {
@@ -54,15 +65,16 @@ struct SystemSettingsView: View {
                     anchor: "Privacy_Accessibility",
                     request: { permissions.requestAccessibility() }
                 )
-                // macOS offers no API to query Local Network access, so
-                // infer from discovery results and let the user check.
                 permissionRow(
                     "Local Network",
-                    granted: !controller.discovered.isEmpty,
-                    uncertain: controller.discovered.isEmpty,
-                    help: "Required for Wi-Fi mode. If no device appears in the Devices list, allow MeowDisplay under Privacy & Security → Local Network on this Mac AND on the device — and keep the MeowDisplay app open there.",
+                    granted: controller.localNetworkState == .allowed,
+                    uncertain: controller.localNetworkState == .unknown,
+                    help: controller.localNetworkState == .denied
+                        ? "macOS is blocking MeowDisplay from connecting to devices over Wi-Fi. Turn on MeowDisplay under Privacy & Security → Local Network."
+                        : "Not checked yet. This needs a Wi-Fi or Ethernet network. If a device doesn't connect, check that MeowDisplay is on under Privacy & Security → Local Network.",
                     anchor: "Privacy_LocalNetwork"
                 )
+                .task { await checkLocalNetworkWhileShown() }
                 WakeForNetworkAccessRow()
             }
 
@@ -180,6 +192,12 @@ struct SystemSettingsView: View {
                 Link(destination: ProjectLinks.gitHub) {
                     Label("MeowDisplay on GitHub", systemImage: "link")
                 }
+                Button {
+                    showLicenses = true
+                } label: {
+                    Label("Licenses", systemImage: "doc.text")
+                }
+                .sheet(isPresented: $showLicenses) { LicensesView() }
                 if let support = ProjectLinks.support {
                     Link(destination: support) {
                         Label("Support MeowDisplay", systemImage: "heart")
@@ -218,7 +236,8 @@ struct SystemSettingsView: View {
         HStack(alignment: .firstTextBaseline) {
             Image(systemName: uncertain ? "questionmark.circle.fill"
                             : granted ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(uncertain ? .orange : granted ? .green : .red)
+                .foregroundStyle(uncertain ? Color.secondary : granted ? .green : .red)
+                .accessibilityLabel(Text(uncertain ? "Not checked" : granted ? "Allowed" : "Not allowed"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if uncertain || !granted {

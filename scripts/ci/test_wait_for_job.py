@@ -51,8 +51,9 @@ class FakeRun:
     def sleep(self, seconds):
         self.now += seconds
 
-    def wait(self, timeout=600, interval=15):
+    def wait(self, timeout=600, interval=15, queue_timeout=None):
         return wait_for_job.wait("apple-builds", STEP, self.list_jobs, timeout=timeout, interval=interval,
+                                 queue_timeout=queue_timeout,
                                  clock=lambda: self.now, sleep=self.sleep, log=lambda _: None)
 
 
@@ -136,6 +137,44 @@ class Wait(unittest.TestCase):
         self.assertIn("did not finish", why)
         self.assertLessEqual(run.now, 120 + 15)
 
+    def test_a_queue_longer_than_the_time_limit_is_waited_out(self):
+        # Run 50081591332: apple-builds had no runner for longer than the build may take.
+        for state in wait_for_job.QUEUED:
+            with self.subTest(state=state):
+                run = FakeRun([[job(state, None)]] * 200 + [[job("in_progress", None)]] * 20 + [[job()]])
+                passed, _, attempt = run.wait(timeout=600, queue_timeout=10800)
+                self.assertEqual((passed, attempt), (True, 1))
+                self.assertGreater(run.now, 600)
+
+    def test_a_build_with_a_runner_still_times_out(self):
+        run = FakeRun([[job("queued", None)]] * 10 + [[job("in_progress", None)]])
+        passed, why, attempt = run.wait(timeout=600, queue_timeout=10800)
+        self.assertEqual((passed, attempt), (False, None))
+        self.assertIn("did not finish within 600 s", why)
+        self.assertLessEqual(run.now, 150 + 600 + 15)
+
+    def test_a_job_that_never_gets_a_runner_fails(self):
+        run = FakeRun([[job("queued", None)]])
+        passed, why, _ = run.wait(timeout=600, queue_timeout=1800)
+        self.assertFalse(passed)
+        self.assertIn("got no runner within 1800 s", why)
+        self.assertLessEqual(run.now, 1800 + 15)
+
+    def test_a_queued_job_that_fails_is_cancelled_or_is_skipped_fails_at_once(self):
+        for conclusion in ["failure", "cancelled", "skipped"]:
+            with self.subTest(conclusion=conclusion):
+                run = FakeRun([[job("queued", None)], [job(conclusion=conclusion, steps=[])]])
+                self.assertFalse(run.wait(queue_timeout=10800)[0])
+                self.assertEqual(run.polls, 2)
+
+    def test_a_listing_that_drops_the_job_for_a_moment_is_not_the_end(self):
+        run = FakeRun([[job("queued", None)]] * 40 + [[]] * 5 + [[job("in_progress", None)], [job()]])
+        self.assertTrue(run.wait(queue_timeout=10800)[0])
+        gone = FakeRun([[job("queued", None)]] * 40 + [[]])
+        passed, why, _ = gone.wait(queue_timeout=10800)
+        self.assertFalse(passed)
+        self.assertIn("not part of this run", why)
+
     def test_transient_api_errors_are_retried_and_persistent_ones_fail(self):
         passed, _, _ = FakeRun([OSError("502")] * 3 + [[job()]]).wait()
         self.assertTrue(passed)
@@ -198,7 +237,26 @@ class Workflow(unittest.TestCase):
         self.assertNotRegex(duo, r"xcodebuild (build|build-for-testing|test)\b(?!-without-building)")
         self.assertIn("xcodebuild test-without-building", duo)
         self.assertIn('-xctestrun "$XCTESTRUN"', duo)
-        self.assertNotIn("needs: [", duo.split("\n")[0])
+
+    def test_no_mac_is_held_until_the_products_are_uploaded(self):
+        gate, duo = self.block("duo-products"), self.block("duo-tests")
+        self.assertIn("    runs-on: ubuntu-latest\n", gate)
+        self.assertIn(f"python3 -I scripts/ci/wait_for_job.py apple-builds \"{STEP}\" ", gate)
+        self.assertIn("actions: read", gate)
+        # Only its result counts: which products to test, each shard finds out itself.
+        self.assertNotIn("outputs:", gate)
+        self.assertNotIn("GITHUB_OUTPUT", gate)
+        # Not apple-builds: a shard would then wait for its later builds too.
+        self.assertIn("    needs: [changes, duo-products]\n", duo)
+        self.assertIn("&& needs.duo-products.result == 'success' }}\n", duo)
+        limits = {k: int(v) for k, v in re.findall(r"(WAIT_\w+_SECONDS|timeout-minutes): (\d+)", gate)}
+        self.assertGreater(limits["timeout-minutes"] * 60, limits["WAIT_QUEUE_SECONDS"] + limits["WAIT_TIMEOUT_SECONDS"])
+        build_limit = int(re.search(r"^    timeout-minutes: (\d+)$", self.block("apple-builds"), re.M).group(1))
+        self.assertGreater(limits["WAIT_TIMEOUT_SECONDS"], build_limit * 60)
+        # ios-duo reads the shards' result, so shards that never ran fail it.
+        verdict = self.block("ios-duo")
+        self.assertIn("RESULT: ${{ needs.duo-tests.result }}", verdict)
+        self.assertIn('[[ "$RESULT" == success ]] ||', verdict)
 
     def test_apple_builds_uploads_under_its_own_attempt(self):
         builds = self.block("apple-builds")

@@ -119,7 +119,8 @@ final class ClipboardModel: ObservableObject {
 
     init(defaults: UserDefaults = .standard, origin: String? = nil, tempRoot: URL? = nil) {
         self.defaults = defaults
-        self.origin = origin ?? TrustStore.receiverRole.installID() ?? "device"
+        // The id this device's hello and pairing give the Mac: it takes copies only under that name.
+        self.origin = origin ?? StreamReceiver.installID
         enabled = defaults.bool(forKey: K.enabled)
         direction = ClipDirection(rawValue: defaults.string(forKey: K.direction) ?? "") ?? .both
         types = ClipTypes(rawValue: defaults.string(forKey: K.types) ?? "") ?? .all
@@ -203,8 +204,8 @@ final class ClipboardModel: ObservableObject {
         macMax = min(max(m["max"] as? Int ?? ClipboardWire.defaultMaxBytes, 0), ClipboardWire.sizeChoices.last!)
         always = (m["duration"] as? String) == "always"
         macRead = m["macRead"] as? String ?? "allowed"
-        if let seen = m["seen"] as? [String: Any] {
-            sync.merge(seen: seen.compactMapValues { ($0 as? Int).map { UInt64(max(0, $0)) } })   // a reconnect is never a copy
+        if m["seen"] is [String: Any] {
+            sync.merge(seen: ClipboardWire.seen(from: m["seen"]))   // a reconnect is never a copy
             persist()
         }
         if !r { cancelJob() }

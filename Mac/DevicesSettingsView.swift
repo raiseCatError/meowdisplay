@@ -165,7 +165,10 @@ struct DevicesSettingsView: View {
                 // here.
                 let nearby = controller.deviceEntries.filter { controller.pairedPeerID(for: $0) == nil }
                 if nearby.isEmpty {
-                    Text("No devices found — plug one in via USB, or open the MeowDisplay app on a device on this Wi-Fi network.")
+                    // Blocked, an empty list says nothing about which devices are there.
+                    Text(controller.localNetworkState == .denied
+                         ? "macOS is blocking MeowDisplay from connecting to devices over Wi-Fi. Turn on MeowDisplay under Privacy & Security → Local Network."
+                         : "No devices found — plug one in via USB, or open the MeowDisplay app on a device on this Wi-Fi network.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -319,6 +319,11 @@ final class DeviceSession: ObservableObject, Identifiable {
     // after a failover — the name is then the only link between the session
     // and its service row.
     var wifiServiceName: String?
+    /// Whether this session's route is its device's Bonjour service: not a cable, and not
+    /// Remote Access, which has none (`wifiServiceName` is set only for a Wi-Fi route).
+    var dependsOnWiFiService: Bool {
+        SessionServiceMatch.dependsOnService(onUSB: onUSB, wifiServiceName: wifiServiceName)
+    }
     var usbPairingAttempted = false
 
     // The actual established route, reported from NWConnection.currentPath.
@@ -1271,6 +1276,9 @@ final class SenderController: ObservableObject {
     private var quicHintBrowser: NWBrowser?
     /// Dedupes the Bonjour browsers' state lines. Touched only on the main queue.
     private var browserStateLog = DiscoveryBrowserStateLog()
+    @Published private var localNetworkEvidence = LocalNetworkAccess.Evidence(access: LocalNetworkAccess.state)
+    /// Whether macOS lets this Mac connect to devices on the local network, as far as it is known.
+    var localNetworkState: LocalNetworkAccess.State { localNetworkEvidence.state }
     // Last receiver-originated Connect token handled per peer id, so a
     // browse re-fire with the same still-published token (mDNS is noisy)
     // doesn't redial a session that's already coming up.
@@ -1425,6 +1433,12 @@ final class SenderController: ObservableObject {
             self?.resolveSessionApproval(approval, decision: decision)
         }
         persistKnownIdentifiers()
+        LocalNetworkAccess.onChange = { [weak self] state in
+            MainActor.assumeIsolated {
+                self?.localNetworkEvidence.measured(state)
+                self?.refreshSenderAdvertisement()
+            }
+        }
         startBrowsing()
         startReceiverPairingBrowsing()
         startPairingListener()
@@ -1490,13 +1504,18 @@ final class SenderController: ObservableObject {
         quicHintBrowser = browser
     }
 
-    /// Diagnostic only (#263): records `.waiting`/`.failed` so a browser that silently
-    /// found nothing leaves a trace. Never restarts or otherwise reacts to the state.
+    /// Records `.waiting`/`.failed` so a browser that silently found nothing leaves a trace
+    /// (#263), and whether macOS refuses the receiver browser (Settings shows it). Never
+    /// restarts a browser.
     private func logStateChanges(of browser: NWBrowser, role: DiscoveryBrowserRole) {
         browser.stateUpdateHandler = { [weak self] state in
             let summary = DiscoveryBrowserStateSummary(state)
             DispatchQueue.main.async {
-                guard let self, let line = self.browserStateLog.line(for: summary, role: role) else { return }
+                guard let self else { return }
+                if role == .receivers, self.localNetworkEvidence.browserDenied != summary.isPolicyDenied {
+                    self.localNetworkEvidence.browserChanged(policyDenied: summary.isPolicyDenied)
+                }
+                guard let line = self.browserStateLog.line(for: summary, role: role) else { return }
                 Log.info(line)
             }
         }
@@ -1618,7 +1637,6 @@ final class SenderController: ObservableObject {
             let listener = try NWListener(using: parameters)
             listener.service = senderPairingService(localID: localID)
             pairingListener = listener
-            LocalNetworkAccess.onChange = { [weak self] _ in MainActor.assumeIsolated { self?.refreshSenderAdvertisement() } }
             #if DEBUG
             Log.info("pairing listener starting: type=_opendisplay-mac-pair._tcp id=\(localID) peerToPeer=true")
             #endif
@@ -2752,6 +2770,10 @@ final class SenderController: ObservableObject {
 
     /// Re-evaluate a USB session still retrying inside its disconnect grace
     /// when the equivalent WiFi Bonjour service appears after the detach.
+    ///
+    /// Adapted from kdbhalala's work for OpenDisplay (GPL-3.0),
+    /// https://github.com/peetzweg/opendisplay/pull/246 (commit d47e281a).
+    /// Added to MeowDisplay on 14 September 2026 and modified since.
     private func failoverPendingSessions() {
         guard autoConnectEnabled else { return }
         let attachedUDIDs = Set(usbDevices.map(\.udid))
@@ -2776,16 +2798,22 @@ final class SenderController: ObservableObject {
     /// faster than WiFi dial timeouts can notice (dials to a withdrawn
     /// service stall rather than getting refused). Report the withdrawal to
     /// each live WiFi session's sender; it only acts if its connection is
-    /// already down too, which together proves the app is gone. Debounced
+    /// already down too, which together proves the app is gone, or if this
+    /// Mac's own attempt never connected (auto-connect dials again when the
+    /// service returns). Debounced
     /// 3s: an mDNS record can drop briefly during a WiFi roam — only a
     /// withdrawal that persists counts. One-shot, guarded re-check, so
-    /// overlapping browse events at worst repeat an idempotent call.
+    /// overlapping browse events at worst repeat an idempotent call. A Remote
+    /// Access session has no service here, so this says nothing about it: it
+    /// keeps its reconnect grace.
     private func endSessionsWhoseServiceVanished() {
-        for session in sessions where !session.onUSB {
+        for session in sessions where session.dependsOnWiFiService {
             guard wifiService(for: session) == nil else { continue }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak session] in
                 guard let self, let session,
                       self.sessions.contains(where: { $0 === session }),
+                      // A cable plugged in meanwhile carries the session now.
+                      session.dependsOnWiFiService,
                       self.wifiService(for: session) == nil else { return }
                 session.sender.peerServiceWithdrawn()
             }
@@ -2795,11 +2823,10 @@ final class SenderController: ObservableObject {
     /// The discovered WiFi service belonging to this session's device.
     private func wifiService(for session: DeviceSession) -> NWBrowser.Result? {
         discovered.first { result in
-            if let id = txtID(of: result), let deviceID = session.deviceID {
-                return id == deviceID
-            }
-            let name = serviceName(of: result)
-            return name != nil && (name == session.wifiServiceName || name == session.name)
+            SessionServiceMatch.matches(
+                advertisedID: txtID(of: result), advertisedName: serviceName(of: result),
+                peerID: session.deviceID ?? session.intendedPeerID,
+                sessionNames: [session.wifiServiceName, session.name].compactMap { $0 })
         }
     }
 
@@ -2820,6 +2847,8 @@ final class SenderController: ObservableObject {
         })
         for s in sessions {
             guard case .wifi(let result) = s.target else { continue }
+            // Moving the session to the cable is adapted from the same request
+            // (commit d9ece4bd), see failoverPendingSessions.
             let matchingUSB = usbDevices.first { sameDevice(result, $0) }
             if let matchingUSB, !s.onUSB, !s.failed {
                 // A USB session may already have been created before its
@@ -2950,16 +2979,25 @@ final class SenderController: ObservableObject {
     func connect(to target: ConnectionTarget, userInitiated: Bool = false,
                  awaitingWake: Bool = false, initiator: SessionRole = .sender,
                  needsSenderApproval: Bool = false, continuation: SessionContinuation? = nil) -> Bool {
-        if let existing = session(for: target.sessionID), !existing.failed {
-            // Already dialling or connected: a repeated tap changes nothing,
-            // so say so in the log the issue asks testers to capture.
-            if userInitiated {
-                Log.info("connectDebug: explicitConnectAbsorbedByExistingSession session=\(existing.id) "
-                    + "authenticated=\(existing.applicationAuthenticated)")
-            }
-            return true
-        }
         let logicalID = logicalID(for: target)
+        if let existing = session(for: target.sessionID), !existing.failed {
+            // The same name isn't the same device (`SessionServiceMatch`): an
+            // attempt for a device that left must not absorb this one's Connect.
+            if userInitiated, !existing.applicationAuthenticated,
+               SessionServiceMatch.isAnotherDevice(existing.deviceID ?? existing.intendedPeerID,
+                                                   intendedPeerID(for: target, logicalID: logicalID)) {
+                Log.info("connectDebug: explicitConnectReplacedAnotherDevicesAttempt session=\(existing.id)")
+                end(existing)
+            } else {
+                // Already dialling or connected: a repeated tap changes nothing,
+                // so say so in the log the issue asks testers to capture.
+                if userInitiated {
+                    Log.info("connectDebug: explicitConnectAbsorbedByExistingSession session=\(existing.id) "
+                        + "authenticated=\(existing.applicationAuthenticated)")
+                }
+                return true
+            }
+        }
         let targetIdentifiers = identifiers(for: target)
         let attempt: AutoConnectPolicy.Attempt
         if userInitiated {
@@ -3172,6 +3210,8 @@ final class SenderController: ObservableObject {
         case .usb, .wifi: remoteRoute = false
         }
         sender.isRemoteSession = remoteRoute
+        // A remote route has no Bonjour service whose withdrawal could end the attempt.
+        sender.startedAutomatically = !userInitiated && !remoteRoute
         sender.onWelcomed = { PrivacyShield.shared.connected(id, remote: remoteRoute) }
         // Explicit actions start a fresh invitation; a pipeline rebuilt by
         // `restartAll()` keeps its session's invitation so the receiver

@@ -50,10 +50,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -101,6 +103,11 @@ import com.raisecaterror.meowdisplay.core.controls.SmartTouchFeedback
 import com.raisecaterror.meowdisplay.core.controls.StagePeekEdge
 import com.raisecaterror.meowdisplay.core.controls.WindowSwitcherStyle
 import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
 
 /** Everything the screen learned about the window this frame, in dp. */
 data class ReceiverWindow(
@@ -255,6 +262,9 @@ fun ReceiverScreen(
         val shownHeight by animateFloatAsState(frame.height.toFloat(), easing, label = "pictureHeight")
         val shownFrame = if (frame.isEmpty) frame else CGRect(shownX.toDouble(), shownY.toDouble(), shownWidth.toDouble(), shownHeight.toDouble())
         val shown = if (shownFrame == frame) transform else RemoteViewportTransform(transform.remoteCrop, shownFrame, transform.rotationRadians)
+        // A touch during the ease lands on what is under the finger, not where that is going.
+        val eased = shown.takeIf { state.transformAnimated && it !== transform }
+        SideEffect { controller.surface.pictureDrawn(frame, eased) }
         // The picture. The SurfaceView is always composed: the decoder needs its surface to produce the
         // first frame that sizes it, and recreating it mid-session is avoided. Until a size is known it
         // fills the window. It can't rotate, so it is sized and placed to the zoomed frame (viewport
@@ -348,9 +358,13 @@ fun ReceiverScreen(
         // The Mac is locked: an opaque cover over everything of the Mac. It takes the touches, so none
         // reaches the lock screen; the controls tray (Disconnect, Settings) stays above it.
         if (state.macLocked) MacLockedCover()
+        // Asleep: the same, with the one action that wakes it. Over the locked cover, since a Mac
+        // that sleeps has to wake before anyone can unlock it.
+        if (state.macAsleep) MacAsleepCover(macName, showsAction = !pictureInPicture, wake = controller::wakeMac)
+        val covered = state.macLocked || state.macAsleep
 
         if (pictureInPicture) return@BoxWithConstraints
-        if (workspace != null && !state.macLocked) {
+        if (workspace != null && !covered) {
             val wsUi by workspace.ui.collectAsState()
             LaunchedEffect(frame, folds, transform) {
                 if (!frame.isEmpty) workspace.updateSpace(WSize(minOf(frame.width, widthDp), minOf(frame.height, heightDp)), hingeFor(folds, transform))
@@ -383,7 +397,7 @@ fun ReceiverScreen(
 
         // Stage Peek: in every mode (browsing never switches modes; only a tap or a drop does), above
         // the controls. Only its edge strip takes touches until it opens; the picture never moves.
-        if (workspace != null && immersive && !state.macLocked && prefs.windowSwitcher == WindowSwitcherStyle.StagePeek) {
+        if (workspace != null && immersive && !covered && prefs.windowSwitcher == WindowSwitcherStyle.StagePeek) {
             val wsUi by workspace.ui.collectAsState()
             val peekFrame = canvas ?: windowRect
             val peekSafe = CGRect(
@@ -632,6 +646,51 @@ private fun MacLockedCover() {
         Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("This Mac is locked", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Text("Unlock it at the Mac to carry on.", color = Color.White.copy(alpha = 0.7f), fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
+private enum class WakePhase { Idle, Waiting, Failed }
+
+/** iOS `MacWakeRequest.timeout`: nothing asks again by itself. */
+private const val WAKE_TIMEOUT_MS = 12_000L
+
+/**
+ * The Mac's displays sleep (#255, iOS `MacAsleepCover`). The session is still connected; the cover
+ * goes when the Mac reports its displays awake, and with it any request in progress.
+ */
+@Composable
+private fun MacAsleepCover(macName: String, showsAction: Boolean, wake: () -> Unit) {
+    var phase by remember { mutableStateOf(WakePhase.Idle) }
+    if (phase == WakePhase.Waiting) LaunchedEffect(Unit) { delay(WAKE_TIMEOUT_MS); phase = WakePhase.Failed }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
+                val name = if (macName == "your Mac") "Your Mac" else macName
+                Text("$name is asleep", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                if (showsAction) {
+                    Text("You’re still connected. Wake it to continue where you left off.", color = Color.White.copy(alpha = 0.7f), fontSize = 15.sp, textAlign = TextAlign.Center)
+                }
+            }
+            if (!showsAction) return@Column
+            Button(onClick = { phase = WakePhase.Waiting; wake() }, enabled = phase != WakePhase.Waiting) {
+                Text(when (phase) { WakePhase.Idle -> "Wake Mac"; WakePhase.Waiting -> "Waking…"; WakePhase.Failed -> "Try Again" })
+            }
+            if (phase == WakePhase.Failed) {
+                Text(
+                    "The Mac didn’t wake. Try again, or wake it at the Mac.", color = Color(0xFFFFB74D), fontSize = 15.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
     }
 }

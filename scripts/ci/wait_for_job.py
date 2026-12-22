@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Wait, inside a Tests job, for a step of another job of the same run to pass.
 
-ios-duo boots its simulator while apple-builds builds the receiver for it, then
-calls this to wait for the upload of those products and learn which attempt's
-artifact to use:
+The Duo jobs use the products apple-builds uploads. duo-products, on Linux, calls
+this so that no Mac is held while apple-builds waits for one of its own (#442).
+Each Duo shard calls it again to learn which attempt's artifact to use:
 
   wait_for_job.py JOB STEP OUTPUT
 
@@ -15,12 +15,14 @@ an earlier attempt's passed JOB, built from the same commit.
 
 It fails closed (exit 1, OUTPUT untouched) when STEP failed or was skipped,
 JOB ended without STEP passing (failed, cancelled, skipped), JOB never
-appeared, nothing finished within the time limit, or the API kept failing. It
-never reports success it didn't see.
+appeared or disappeared, nothing finished within the time limit, or the API kept
+failing. It never reports success it didn't see.
 
 Reads GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_API_URL, and
-optionally WAIT_TIMEOUT_SECONDS (default 2400) and WAIT_INTERVAL_SECONDS
-(default 15).
+optionally WAIT_TIMEOUT_SECONDS (default 2400), WAIT_INTERVAL_SECONDS (default
+15) and WAIT_QUEUE_SECONDS. With WAIT_QUEUE_SECONDS, JOB may wait that long for a
+runner, and the time limit counts from when it has one; without it the time limit
+covers both.
 """
 from __future__ import annotations
 
@@ -32,9 +34,12 @@ import time
 import urllib.request
 from typing import Callable, Optional
 
-# How long a job may be absent from the run before that counts as never appearing:
-# jobs that need the same job as this one are created together, but not atomically.
+# How long a job may be absent from the run before that counts as not being part of it:
+# jobs that need the same job as this one are created together, but not atomically, and a
+# listing can leave out a job that an earlier one had (#442).
 MISSING_GRACE_SECONDS = 180
+# The states of a job that has no runner yet.
+QUEUED = ("queued", "waiting", "pending", "requested")
 # Consecutive API failures tolerated (transient 5xx and timeouts) before giving up.
 MAX_API_ERRORS = 8
 
@@ -64,10 +69,11 @@ def completed_upload(job: dict, step: str) -> Optional[tuple[str, int]]:
 
 
 def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float, interval: float,
-         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+         queue_timeout: Optional[float] = None, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
          log: Callable[[str], None] = print) -> tuple[bool, str, Optional[int]]:
     """(passed, why, attempt). list_jobs() returns the run's latest jobs or raises."""
-    start = clock()
+    start = last_seen = clock()
+    started = None if queue_timeout is not None else start  # what the time limit counts from
     errors = 0
     last_state = None
     while True:
@@ -83,7 +89,7 @@ def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float,
             log(f"reading the run's jobs failed ({error}); retrying")
         else:
             if job is None:
-                if elapsed >= MISSING_GRACE_SECONDS:
+                if clock() - last_seen >= MISSING_GRACE_SECONDS:
                     return False, f"{name} is not part of this run", None
             elif (upload := completed_upload(job, step)) is not None or job.get("status") == "completed":
                 done, attempt = upload if upload is not None else (None, None)
@@ -93,11 +99,16 @@ def wait(name: str, step: str, list_jobs: Callable[[], list], *, timeout: float,
                     return False, why, None
                 return True, f"{name}'s step \"{step}\" passed (attempt {attempt}) after {int(elapsed)} s", attempt
             else:
-                state = job.get("status")
+                state, last_seen = job.get("status"), clock()
+                if state not in QUEUED and started is None:
+                    started = last_seen
                 if state != last_state:
                     log(f"{name} is {state}; waiting ({int(elapsed)} s so far)")
                     last_state = state
-        if elapsed >= timeout:
+        if started is None:
+            if elapsed >= queue_timeout:
+                return False, f"{name} got no runner within {int(queue_timeout)} s", None
+        elif clock() - started >= timeout:
             return False, f"{name} did not finish within {int(timeout)} s", None
         sleep(interval)
 
@@ -122,7 +133,8 @@ def main(argv: list[str]) -> int:
         passed, why, attempt = wait(
             name, step, github_jobs,
             timeout=float(os.environ.get("WAIT_TIMEOUT_SECONDS", "2400")),
-            interval=float(os.environ.get("WAIT_INTERVAL_SECONDS", "15")))
+            interval=float(os.environ.get("WAIT_INTERVAL_SECONDS", "15")),
+            queue_timeout=float(queue) if (queue := os.environ.get("WAIT_QUEUE_SECONDS")) else None)
     except Exception as error:  # noqa: BLE001 - a broken wait is a failed wait
         passed, why, attempt = False, f"the wait could not run: {error}", None
     if not passed:

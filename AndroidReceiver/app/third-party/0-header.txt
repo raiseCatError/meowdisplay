@@ -1,0 +1,22 @@
+Third-party software in MeowDisplay for Android
+
+MeowDisplay itself is licensed under the GNU General Public License, version 3 (LICENSE, in this app).
+Source code: https://github.com/raiseCatError/meowdisplay
+It began as a fork of OpenDisplay (https://github.com/peetzweg/opendisplay) by Philip Poloczek.
+Original work Copyright (c) 2026 Philip Poloczek.
+The TLS setup is adapted from work by gcobc12677 for OpenDisplay
+(https://github.com/peetzweg/opendisplay/pull/151), GPL-3.0.
+
+The libraries below are included under the Apache License, version 2.0:
+
+- AndroidX (androidx.*): Copyright The Android Open Source Project
+- Kotlin (org.jetbrains.kotlin): Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
+- kotlinx.coroutines: Copyright 2016-2025 JetBrains s.r.o and contributors
+- kotlinx.serialization: Copyright 2017-2019 JetBrains s.r.o and respective authors and developers
+- JetBrains annotations: Copyright JetBrains s.r.o.
+- ListenableFuture (Guava): Copyright The Guava Authors
+- JSpecify: Copyright The JSpecify Authors
+
+Parts of the Kotlin standard library come from other projects: Guava (Copyright 2011 The Guava
+Authors) and Google Web Toolkit (Copyright 2007-08 Google Inc.) under the Apache License, ThreeTen
+(kotlin.time) and Boost (kotlin.math) under the licenses at the end.
