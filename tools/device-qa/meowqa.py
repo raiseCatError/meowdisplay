@@ -279,6 +279,10 @@ def cmd_install(args):
         xcrun("devicectl", "device", "copy", "from", "--device", udid, "--domain-type", "appDataContainer",
               "--domain-identifier", IPHONE_APP[1], "--source", "Library", "--destination", os.path.join(data, "Library"),
               check=False, timeout=300)
+        # The copy can stop early and still leave some files, so look for the settings before replacing the app.
+        prefs = os.path.join(data, "Library", "Preferences", IPHONE_APP[1] + ".plist")
+        if not os.path.exists(prefs) and iphone_app_build(udid):
+            raise RuntimeError("the phone app's settings were not copied (unlock the phone and try again); not installing")
         print("phone app data copied to %s (it includes the built-in Tailscale node's key: keep it private)" % data)
         xcrun("devicectl", "device", "install", "app", "--device", udid, os.path.join(args.qa, IPHONE_APP[0]), timeout=600)
         print("iPhone now has %s" % json.dumps(iphone_app_build(udid)))

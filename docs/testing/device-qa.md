@@ -114,7 +114,8 @@ bundle and report; `summary.md` and `results.json` cover the run.
 Build only what changed: a Mac-only change needs `--apps sender`, and the installed iPhone app keeps
 its build. `install` copies the app it replaces into `--rollback` first (and the phone's app data,
 which includes the built-in Tailscale node key: keep that folder private), and refuses a Mac app
-whose signing requirement differs from the installed one.
+whose signing requirement differs from the installed one, or a phone whose app settings could not be
+copied.
 
 ## Before a run
 
