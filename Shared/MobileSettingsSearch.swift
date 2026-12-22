@@ -188,6 +188,7 @@ enum MobileSettingsSearchIndex {
         // About
         .init("version", String(localized: "Version"), .about, keywords: ["about", "github", "mac app"]),
         .init("rate", String(localized: "Rate MeowDisplay"), .about, keywords: ["review", "app store", "stars"]),
+        .init("licenses", String(localized: "Licenses"), .about, keywords: ["license", "open source", "acknowledgements", "third-party", "credits"]),
         .init("whatsNew", String(localized: "What's New"), .about, keywords: ["release notes", "new features", "update", "changes"]),
         // Developer (DEBUG builds only — filtered with its category)
         .init("notchDebug", String(localized: "Notch Debug Overlay"), .developer, keywords: ["debug"]),

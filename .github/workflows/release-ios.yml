@@ -304,6 +304,7 @@ jobs:
           else
             scripts/tailscale/verify-app-bundle.sh absent "${apps[0]}"
           fi
+          python3 scripts/ci/third_party_notices.py app "${apps[0]}"
           { echo "ipa_sha256=$IPA_SHA256"; echo "build=$BUILD"; } >> "$GITHUB_OUTPUT"
       # Export compliance, on the bytes the step above verified: neither key until Apple issues the code,
       # then YES and that code; never NO (scripts/ci/export_compliance.py). YES without the code is

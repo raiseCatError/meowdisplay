@@ -3,7 +3,8 @@ import Foundation
 /// Small, pure state machine for `StreamReceiver` listener restarts.
 ///
 /// Adapted from the listener lifecycle fix in nmt3325/openairdisplay
-/// (GPL-3.0). Keeping the timing and generation bookkeeping outside
+/// (GPL-3.0), commit e3ee6ec5. Added to MeowDisplay on 14 September 2026.
+/// Keeping the timing and generation bookkeeping outside
 /// Network.framework makes the race handling deterministic and unit-testable
 /// without introducing a listener manager.
 struct StreamListenerRestartState {

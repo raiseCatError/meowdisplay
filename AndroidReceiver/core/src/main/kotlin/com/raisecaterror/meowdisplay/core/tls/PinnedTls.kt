@@ -19,6 +19,11 @@ import javax.net.ssl.X509TrustManager
  * the peer's leaf SubjectPublicKeyInfo DER must equal a stored pin byte for
  * byte. TLS 1.3 only (downgrade-proof), the listener requires a client
  * certificate, and there is never a plaintext fallback.
+ *
+ * Ported from Shared/TLSConfigurator.swift, which is adapted from gcobc12677's
+ * work for OpenDisplay (GPL-3.0),
+ * https://github.com/peetzweg/opendisplay/pull/151 (commit f829fba9).
+ * Added to MeowDisplay on 27 October 2026 and modified since.
  */
 object PinnedTls {
     const val PROTOCOL = "TLSv1.3"

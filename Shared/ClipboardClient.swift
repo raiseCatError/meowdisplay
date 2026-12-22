@@ -119,7 +119,8 @@ final class ClipboardModel: ObservableObject {
 
     init(defaults: UserDefaults = .standard, origin: String? = nil, tempRoot: URL? = nil) {
         self.defaults = defaults
-        self.origin = origin ?? TrustStore.receiverRole.installID() ?? "device"
+        // The id this device's hello and pairing give the Mac: it takes copies only under that name.
+        self.origin = origin ?? StreamReceiver.installID
         enabled = defaults.bool(forKey: K.enabled)
         direction = ClipDirection(rawValue: defaults.string(forKey: K.direction) ?? "") ?? .both
         types = ClipTypes(rawValue: defaults.string(forKey: K.types) ?? "") ?? .all

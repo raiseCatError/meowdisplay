@@ -89,6 +89,10 @@ targets:
           - "*.entitlements"
           - "*.xcstrings"
           - Assets.xcassets
+      # LICENSE and the third-party notices ship in every app
+      # (scripts/ci/third_party_notices.py).
+      - path: LICENSE
+        buildPhase: resources
     dependencies:
       - package: Sparkle
       - package: SwiftCertificates
@@ -179,6 +183,10 @@ targets:
       - Mac/LogPolicies.swift
       - Mac/CheckForUpdatesView.swift
       - Mac/NativeSearchField.swift
+      # LICENSE and the third-party notices ship in every app
+      # (scripts/ci/third_party_notices.py).
+      - path: LICENSE
+        buildPhase: resources
     dependencies:
       - package: Sparkle
       - package: SwiftCertificates
@@ -508,6 +516,7 @@ targets:
       - Shared/StreamDiagnosticsColour.swift
       # Bounded numbers from a peer (#123): the wiring and diagnostics parsers.
       - Shared/PeerNumber.swift
+      - Shared/LicensesView.swift
       # Performance Lab (#123): model, fixture schedule, frame-ID reader,
       # run controller and the synthetic self-test.
       - Shared/PerformanceLabFrameID.swift
@@ -547,6 +556,10 @@ targets:
       # 2.40.0 put it in no build phase at all, so say it explicitly (the
       # `iOS` entry above and this one resolve to a single build file).
       - path: iOS/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # LICENSE and the third-party notices ship in every app
+      # (scripts/ci/third_party_notices.py).
+      - path: LICENSE
         buildPhase: resources
     dependencies:
       - package: SwiftCertificates

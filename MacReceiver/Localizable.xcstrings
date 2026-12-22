@@ -91,6 +91,9 @@
     "Bring the video window back if you closed it — the stream keeps running either way." : {
 
     },
+    "Built-In Tailscale" : {
+
+    },
     "Can't Connect" : {
 
     },
@@ -235,6 +238,9 @@
     "Displays" : {
       "comment" : "Settings sidebar category."
     },
+    "Done" : {
+
+    },
     "Edit" : {
 
     },
@@ -326,6 +332,9 @@
 
     },
     "Left" : {
+
+    },
+    "Licenses" : {
 
     },
     "Connection Log" : {
@@ -722,6 +731,9 @@
 
     },
     "The stream opens here in full screen. The green traffic light switches to a window, and MeowDisplay remembers your choice." : {
+
+    },
+    "Third-Party Software" : {
 
     },
     "This Mac" : {
