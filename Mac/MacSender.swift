@@ -7255,7 +7255,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// On `queue`: keeps only the latest `join`, and a `leave` drops it. Nothing else waits.
     private func holdClipboardJoin(_ message: [String: Any]) {
         switch message["op"] as? String {
-        case "join": heldClipboardJoin = (activeConnectionGeneration, message)
+        case "join":
+            heldClipboardJoin = (activeConnectionGeneration, message)
+            Log.info("clipboard: join held until the session is admitted and this Mac is unlocked")
         case "leave": heldClipboardJoin = nil
         default: break
         }
@@ -7265,7 +7267,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func deliverHeldClipboardJoin() {
         guard let held = heldClipboardJoin, sessionAuthorization.isAdmitted, privacyGate.allowsContent else { return }
         heldClipboardJoin = nil
-        if held.generation == activeConnectionGeneration { deliverClipboardMessage(held.message) }
+        guard held.generation == activeConnectionGeneration else { return }
+        Log.info("clipboard: held join handed over")
+        deliverClipboardMessage(held.message)
     }
 
     private func deliverClipboardMessage(_ message: [String: Any]) {
